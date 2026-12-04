@@ -1,6 +1,6 @@
 import { THINKING_LEVELS, thinkingLevelToBudgetTokens } from "../../core/types.js";
 import type { AgentController, SlashCommand } from "../../plugins/types.js";
-import { ansi, truncateInline } from "./ansi.js";
+import { ansi, displayWidth, padEndDisplayWidth, truncateDisplayWidth } from "./ansi.js";
 
 export interface SlashSuggestion {
   /** Display label shown in hint menu, e.g. "/models" or "/thinking high" */
@@ -271,7 +271,9 @@ export function getSlashSuggestions(
 }
 
 /**
- * Formats slash command suggestions into compact aligned terminal lines.
+ * Formats slash command suggestions into compact aligned single-row terminal lines.
+ * Every returned line is guaranteed to fit strictly within `maxWidth` visual columns
+ * (accounting for CJK double-width characters) so terminal soft-wrapping never breaks cursor math.
  */
 export function formatSlashHintLines(
   result: SlashSuggestionResult,
@@ -279,29 +281,34 @@ export function formatSlashHintLines(
 ): string[] {
   if (result.items.length === 0) return [];
 
+  const safeWidth = Math.max(16, Math.floor(maxWidth));
+  const innerBudget = safeWidth - 2; // 2-space left indent
+
   const leftTexts = result.items.map((item) =>
     item.usage ? `${item.label} ${item.usage}` : item.label,
   );
-  const padWidth = Math.min(36, Math.max(...leftTexts.map((t) => t.length), 12) + 2);
+  const maxLeftCap = Math.max(10, Math.min(34, Math.floor(innerBudget * 0.52)));
+  const naturalPad = Math.max(...leftTexts.map((t) => displayWidth(t)), 10) + 2;
+  const padWidth = Math.min(maxLeftCap, naturalPad);
 
   const lines = result.items.map((item, idx) => {
     const rawLeft = leftTexts[idx] ?? item.label;
-    const padded = rawLeft.length < padWidth ? rawLeft.padEnd(padWidth, " ") : `${rawLeft}  `;
-    const descBudget = Math.max(20, maxWidth - padded.length - 4);
-    const desc = truncateInline(item.description, descBudget);
+    const clippedLeft = truncateDisplayWidth(rawLeft, Math.max(8, padWidth - 2));
+    const descBudget = innerBudget - padWidth;
+    if (descBudget < 6) {
+      return `  ${ansi.cyan(truncateDisplayWidth(rawLeft, innerBudget))}`;
+    }
+    const padded = padEndDisplayWidth(clippedLeft, padWidth);
+    const desc = truncateDisplayWidth(item.description, descBudget);
     return `  ${ansi.cyan(padded)}${ansi.dim(desc)}`;
   });
 
   const hidden = result.totalMatched - result.items.length;
-  if (hidden > 0) {
-    lines.push(
-      ansi.gray(
-        `  ... +${hidden} more commands (continue typing to filter, Tab to complete, Esc to hide)`,
-      ),
-    );
-  } else {
-    lines.push(ansi.gray("  (Tab to complete, Esc to hide)"));
-  }
+  const footerText =
+    hidden > 0
+      ? `... +${hidden} more (type to filter, Tab to complete, Esc to hide)`
+      : "(Tab to complete, Esc to hide)";
+  lines.push(`  ${ansi.gray(truncateDisplayWidth(footerText, innerBudget))}`);
 
   return lines;
 }

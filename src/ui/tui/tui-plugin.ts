@@ -6,55 +6,68 @@ import {
 } from "node:readline";
 import type { AgentEvent, ToolApprovalDecision, ToolApprovalRequest } from "../../core/types.js";
 import type { AgentController, AgentPlugin, FrontendAdapter } from "../../plugins/types.js";
-import { ansi, horizontalRule, truncateInline } from "./ansi.js";
+import { ansi, displayWidth, horizontalRule, truncateInline } from "./ansi.js";
+import { StreamingMarkdownRenderer } from "./markdown.js";
 import { createSlashCompleter, formatSlashHintLines, getSlashSuggestions } from "./slash-hints.js";
 
 export interface TuiFrontendOptions {
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
+  /** Optional explicit color toggle for Markdown rendering (defaults to TTY detection) */
+  color?: boolean;
 }
 
 const PROMPT_PLAIN = "ateam> ";
 
-/**
- * Approximates terminal display width for cursor column restoration (wide CJK chars = 2 cols).
- */
-function displayWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (
-      (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x2e80 && code <= 0xa4cf) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xfe10 && code <= 0xfe6f) ||
-      (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0x20000 && code <= 0x3fffd)
-    ) {
-      width += 2;
-    } else {
-      width += 1;
-    }
-  }
-  return width;
+interface PromptGeometry {
+  cols: number;
+  rowsBelowCursor: number;
+  endCol: number;
+  cursorCol: number;
+}
+
+function computePromptGeometry(line: string, cursor: number, cols: number): PromptGeometry {
+  const safeCols = Math.max(20, cols);
+  const promptWidth = displayWidth(PROMPT_PLAIN);
+  const totalWidth = promptWidth + displayWidth(line);
+  const cursorOffset = promptWidth + displayWidth(line.slice(0, cursor));
+
+  const lastRow = totalWidth > 0 ? Math.floor((totalWidth - 1) / safeCols) : 0;
+  const cursorRow = Math.floor(cursorOffset / safeCols);
+  const rowsBelowCursor = Math.max(0, lastRow - cursorRow);
+  const endCol =
+    totalWidth > 0 && totalWidth % safeCols === 0 ? safeCols : (totalWidth % safeCols) + 1;
+  const cursorCol = (cursorOffset % safeCols) + 1;
+
+  return {
+    cols: safeCols,
+    rowsBelowCursor,
+    endCol,
+    cursorCol,
+  };
 }
 
 /**
  * Lightweight native terminal TUI frontend (zero React/Ink, pi-tui inspired).
- * Registered as the default "tui" FrontendAdapter plugin; GUI/Web frontends implement
- * the exact same FrontendAdapter interface over AgentController + AgentEventBus.
+ * Features streaming rich Markdown rendering, resize-safe slash command hints,
+ * mid-turn steering, and interactive tool approvals.
  */
 export class TuiFrontendAdapter implements FrontendAdapter {
   readonly name = "tui";
-  readonly description = "Lightweight native terminal TUI with streaming, steering, and approvals";
+  readonly description =
+    "Lightweight native terminal TUI with rich Markdown streaming, steering, and approvals";
 
   private readonly input: NodeJS.ReadableStream;
   private readonly output: NodeJS.WritableStream;
+  private readonly mdRenderer: StreamingMarkdownRenderer;
+
   private rl: ReadlineInterface | null = null;
   private unsubscribe: (() => void) | null = null;
   private keypressListener: ((str: string, key?: Key) => void) | null = null;
+  private resizeListener: (() => void) | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingApprovalResolver: ((answer: string) => void) | null = null;
+
   private inThinking = false;
   private inAssistantText = false;
   private lastInterruptAt = 0;
@@ -63,6 +76,20 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   constructor(options: TuiFrontendOptions = {}) {
     this.input = options.input ?? process.stdin;
     this.output = options.output ?? process.stdout;
+    this.mdRenderer = new StreamingMarkdownRenderer({
+      color: options.color,
+      getWidth: () => this.getColumns(),
+    });
+  }
+
+  private getColumns(): number {
+    const outCols = (this.output as NodeJS.WriteStream).columns;
+    return Math.max(20, outCols || process.stdout.columns || 80);
+  }
+
+  private getRows(): number {
+    const outRows = (this.output as NodeJS.WriteStream).rows;
+    return Math.max(8, outRows || process.stdout.rows || 24);
   }
 
   private write(text: string): void {
@@ -75,8 +102,15 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
   private clearSlashHints(): void {
     if (this.renderedHintLines <= 0) return;
-    // Clear everything below current cursor line without moving cursor
-    this.write("\x1b[J");
+    if (this.rl) {
+      const geom = computePromptGeometry(this.rl.line, this.rl.cursor, this.getColumns());
+      const down = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
+      const up = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}A` : "";
+      // Clear strictly after the end of the prompt line(s) so mid-line cursors never erase user text
+      this.write(`${down}\x1b[${geom.endCol}G\x1b[J${up}\x1b[${geom.cursorCol}G`);
+    } else {
+      this.write("\x1b[J");
+    }
     this.renderedHintLines = 0;
   }
 
@@ -87,29 +121,40 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       return;
     }
 
+    const cols = this.getColumns();
+    const rows = this.getRows();
+    const maxItems = Math.max(2, Math.min(8, rows - 5));
+
     const result = getSlashSuggestions(
       line,
       controller.listCommands(),
       controller.listProviders(),
-      8,
+      maxItems,
     );
-    const hintLines = formatSlashHintLines(result);
+    // Clamp strictly to cols - 1 so no hint line ever soft-wraps onto a second physical row
+    const hintLines = formatSlashHintLines(result, Math.max(16, cols - 1));
+    const geom = computePromptGeometry(line, rl.cursor, cols);
 
-    // Clear previous hints below current line
-    this.write("\x1b[J");
+    const downSeq = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
+    const upSeq = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}A` : "";
+    const moveToPromptEnd = `${downSeq}\x1b[${geom.endCol}G`;
 
     if (hintLines.length === 0) {
+      const restore = `${upSeq}\x1b[${geom.cursorCol}G`;
+      this.write(`${moveToPromptEnd}\x1b[J${restore}`);
       this.renderedHintLines = 0;
       return;
     }
 
+    // Build atomic frame so partial writes never flash or misalign the cursor
+    let frame = `${moveToPromptEnd}\x1b[J`;
     for (const h of hintLines) {
-      this.write(`\r\n\x1b[K${h}`);
+      frame += `\r\n\x1b[K${h}`;
     }
 
-    // Move back up to the prompt line and restore horizontal cursor column
-    const col = displayWidth(PROMPT_PLAIN) + displayWidth(line.slice(0, rl.cursor)) + 1;
-    this.write(`\x1b[${hintLines.length}A\x1b[${col}G`);
+    const upRows = hintLines.length + geom.rowsBelowCursor;
+    frame += `\x1b[${upRows}A\x1b[${geom.cursorCol}G`;
+    this.write(frame);
     this.renderedHintLines = hintLines.length;
   }
 
@@ -152,6 +197,26 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       };
       this.keypressListener = onKeypress;
       this.input.on("keypress", onKeypress);
+
+      // Re-clear & re-render hints cleanly whenever the terminal window is resized
+      const onResize = () => {
+        if (this.renderedHintLines > 0) {
+          this.write("\x1b[J");
+          this.renderedHintLines = 0;
+        }
+        if (this.resizeTimer) {
+          clearTimeout(this.resizeTimer);
+        }
+        this.resizeTimer = setTimeout(() => {
+          this.resizeTimer = null;
+          if (!this.rl || this.pendingApprovalResolver || controller.isRunning()) return;
+          if (this.rl.line.startsWith("/")) {
+            this.renderSlashHints(controller, this.rl);
+          }
+        }, 40);
+      };
+      this.resizeListener = onResize;
+      this.output.on("resize", onResize);
     }
 
     await new Promise<void>((resolve) => {
@@ -229,7 +294,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
             controller.listProviders(),
             20,
           );
-          for (const h of formatSlashHintLines(result)) {
+          for (const h of formatSlashHintLines(result, Math.max(16, this.getColumns() - 1))) {
             this.writeLine(h);
           }
           rl.prompt();
@@ -268,6 +333,14 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
   async stop(): Promise<void> {
     this.clearSlashHints();
+    if (this.resizeTimer) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
+    if (this.resizeListener) {
+      this.output.off("resize", this.resizeListener);
+      this.resizeListener = null;
+    }
     if (this.keypressListener) {
       this.input.off("keypress", this.keypressListener);
       this.keypressListener = null;
@@ -284,7 +357,8 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     const info = controller.getSessionInfo();
     const mcps = controller.listMcpServers();
     const mcpConnected = mcps.filter((m) => m.connected).length;
-    this.writeLine(horizontalRule());
+    const ruleWidth = Math.min(this.getColumns(), 96);
+    this.writeLine(horizontalRule(ruleWidth));
     this.writeLine(
       `${ansi.bold(ansi.cyan("ateam"))} ${ansi.dim("— A Simple General-Purpose Agent")}`,
     );
@@ -296,7 +370,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         "Type /help for commands. While busy: type to steer, '>> msg' to queue follow-up, Ctrl+C to abort.",
       ),
     );
-    this.writeLine(horizontalRule());
+    this.writeLine(horizontalRule(ruleWidth));
   }
 
   private async askApproval(req: ToolApprovalRequest): Promise<ToolApprovalDecision> {
@@ -322,9 +396,15 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   }
 
   private flushTextState(): void {
-    if (this.inThinking || this.inAssistantText) {
+    if (this.inThinking) {
       this.writeLine("");
       this.inThinking = false;
+    }
+    if (this.inAssistantText) {
+      const remaining = this.mdRenderer.flush();
+      if (remaining) {
+        this.write(remaining);
+      }
       this.inAssistantText = false;
     }
   }
@@ -332,26 +412,32 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private renderEvent(event: AgentEvent): void {
     switch (event.type) {
       case "turn_start":
+        this.mdRenderer.reset();
         this.writeLine("");
         break;
 
       case "thinking_delta":
         if (!this.inThinking) {
           this.flushTextState();
-          this.write(ansi.dim(ansi.italic("[thinking] ")));
+          this.writeLine(ansi.dim(ansi.italic("┄ thinking")));
+          this.write(ansi.dim(ansi.italic("  ")));
           this.inThinking = true;
         }
-        this.write(ansi.dim(ansi.italic(event.delta)));
+        this.write(ansi.dim(ansi.italic(event.delta.replace(/\n/g, "\n  "))));
         break;
 
-      case "message_delta":
+      case "message_delta": {
         if (this.inThinking) {
-          this.writeLine("");
+          this.writeLine("\n");
           this.inThinking = false;
         }
         this.inAssistantText = true;
-        this.write(event.delta);
+        const rendered = this.mdRenderer.push(event.delta);
+        if (rendered) {
+          this.write(rendered);
+        }
         break;
+      }
 
       case "message_end":
         this.flushTextState();
@@ -360,14 +446,14 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       case "tool_start":
         this.flushTextState();
         this.writeLine(
-          `${ansi.cyan("⚙")} ${ansi.bold(event.toolName)} ${ansi.dim(truncateInline(JSON.stringify(event.args), 100))}`,
+          `${ansi.cyan("⚙")} ${ansi.bold(event.toolName)} ${ansi.dim(truncateInline(JSON.stringify(event.args), Math.max(40, this.getColumns() - 20)))}`,
         );
         break;
 
       case "tool_end": {
         const icon = event.result.isError ? ansi.red("✗") : ansi.green("✓");
         const truncBadge = event.result.truncated ? ansi.yellow(" [truncated]") : "";
-        const preview = truncateInline(event.result.content, 110);
+        const preview = truncateInline(event.result.content, Math.max(40, this.getColumns() - 26));
         this.writeLine(
           `  ${icon} ${ansi.dim(`${event.durationMs}ms`)}${truncBadge} ${ansi.gray(preview)}`,
         );

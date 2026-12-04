@@ -199,10 +199,31 @@ export {
   type PendingApprovalItem,
 } from "./ui/gui/server.js";
 export {
+  type AnsiStyler,
+  ansi,
+  createAnsi,
+  displayWidth,
+  horizontalRule,
+  padEndDisplayWidth,
+  stripAnsi,
+  truncateDisplayWidth,
+  truncateInline,
+} from "./ui/tui/ansi.js";
+export {
+  formatInlineMarkdown,
+  renderTerminalMarkdown,
+  type StreamingMarkdownOptions,
+  StreamingMarkdownRenderer,
+} from "./ui/tui/markdown.js";
+export {
   createSlashCompleter,
   formatSlashHintLines,
   getSlashSuggestions,
   type SlashSuggestion,
   type SlashSuggestionResult,
 } from "./ui/tui/slash-hints.js";
-export { defaultTuiPlugin, TuiFrontendAdapter } from "./ui/tui/tui-plugin.js";
+export {
+  defaultTuiPlugin,
+  TuiFrontendAdapter,
+  type TuiFrontendOptions,
+} from "./ui/tui/tui-plugin.js";

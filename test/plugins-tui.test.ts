@@ -9,7 +9,13 @@ import { SessionRuntime } from "../src/core/session-runtime.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
 import { builtinCommandsPlugin } from "../src/plugins/builtin-commands.js";
 import type { AgentPlugin } from "../src/plugins/types.js";
-import { createSlashCompleter, getSlashSuggestions } from "../src/ui/tui/slash-hints.js";
+import { displayWidth, stripAnsi } from "../src/ui/tui/ansi.js";
+import { StreamingMarkdownRenderer } from "../src/ui/tui/markdown.js";
+import {
+  createSlashCompleter,
+  formatSlashHintLines,
+  getSlashSuggestions,
+} from "../src/ui/tui/slash-hints.js";
 import { defaultTuiPlugin, TuiFrontendAdapter } from "../src/ui/tui/tui-plugin.js";
 
 describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
@@ -221,6 +227,158 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
 
       expect(rendered).toContain("ateam");
       expect(rendered).toContain("Available commands:");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("renders streaming rich Markdown (headings, code blocks, tables, lists, inline styles) cleanly", () => {
+    const renderer = new StreamingMarkdownRenderer({
+      color: true,
+      getWidth: () => 72,
+    });
+
+    const md = [
+      "# 标题 Title",
+      "",
+      "支持 **加粗**、*斜体*、`inline_code` 与 [链接](https://example.com)。",
+      "",
+      "> 引用段落内容",
+      "",
+      "- [x] 已完成任务",
+      "- [ ] 待办事项",
+      "- 普通列表",
+      "",
+      "| 层级 | 说明 |",
+      "| --- | --- |",
+      "| L1 | 会话记忆 |",
+      "| L2 | 工作区记忆 |",
+      "",
+      "```ts",
+      'const greeting = "hello";',
+      "// comment line",
+      "```",
+    ].join("\n");
+
+    // Feed in small irregular streaming chunks to verify mid-token buffering
+    let output = "";
+    for (let i = 0; i < md.length; i += 7) {
+      output += renderer.push(md.slice(i, i + 7));
+    }
+    output += renderer.flush();
+
+    const plain = stripAnsi(output);
+    expect(output).toContain("\x1b[1m"); // bold ANSI
+    expect(output).toContain("\x1b[35mconst\x1b[39m"); // syntax-highlighted keyword
+    expect(plain).toContain("▌ 标题 Title");
+    expect(plain).toContain("┃ 引用段落内容");
+    expect(plain).toContain("☑ 已完成任务");
+    expect(plain).toContain("☐ 待办事项");
+    expect(plain).toContain("• 普通列表");
+    expect(plain).toContain("┌");
+    expect(plain).toContain("工作区记忆");
+    expect(plain).toContain("╭─ ts");
+    expect(plain).toContain("╰──");
+  });
+
+  it("strictly clamps slash hint lines to terminal width and reflows cleanly on resize", async () => {
+    const suggestions = {
+      items: [
+        {
+          label: "/memory save workspace",
+          usage: "<text>",
+          description: "保存一条较长的 L2 工作区持久化记忆内容用于后续跨会话自动召回",
+          completion: "/memory save workspace ",
+        },
+        {
+          label: "/models",
+          usage: "[provider | --all | --remote]",
+          description: "List available models from config or fetch remotely from provider API",
+          completion: "/models ",
+        },
+      ],
+      totalMatched: 14,
+    };
+
+    for (const width of [36, 48, 64, 88]) {
+      const lines = formatSlashHintLines(suggestions, width);
+      expect(lines.length).toBe(3);
+      for (const line of lines) {
+        expect(displayWidth(line)).toBeLessThanOrEqual(width);
+      }
+    }
+
+    // Verify TTY resize event clears and cleanly re-renders hints at the narrower width
+    const homeDir = makeTempDir("ateam-resize-home-");
+    const wsRoot = makeTempDir("ateam-resize-ws-");
+    const mockProvider: LLMProvider = {
+      name: "mock",
+      protocol: "mock",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        yield { type: "text_delta", delta: "ok" };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultProvider: "mock", defaultModel: "m1" },
+      }),
+      plugins: [
+        builtinCommandsPlugin,
+        {
+          name: "mock-p",
+          setup(api) {
+            api.registerProvider("mock", mockProvider);
+          },
+        },
+      ],
+      connectMcp: false,
+    });
+
+    try {
+      const input = new PassThrough() as PassThrough & { isTTY?: boolean };
+      input.isTTY = true;
+      const output = new PassThrough() as PassThrough & { columns?: number; rows?: number };
+      output.columns = 96;
+      output.rows = 24;
+
+      const chunks: string[] = [];
+      output.on("data", (chunk) => {
+        chunks.push(chunk.toString("utf8"));
+      });
+
+      const tui = new TuiFrontendAdapter({ input, output });
+      const runPromise = tui.start(runtime);
+
+      input.write("/");
+      await new Promise((r) => setTimeout(r, 20));
+      const beforeResizeCount = chunks.length;
+
+      // Shrink window dramatically and emit resize
+      output.columns = 42;
+      output.rows = 10;
+      output.emit("resize");
+      await new Promise((r) => setTimeout(r, 80));
+
+      const afterResizeOutput = chunks.slice(beforeResizeCount).join("");
+      expect(afterResizeOutput).toContain("\x1b[J");
+      // Every newly rendered hint line must fit strictly inside cols - 1 (41)
+      const hintLinesAfterResize = afterResizeOutput
+        .split("\r\n")
+        .slice(1)
+        .map((l) => stripAnsi(l));
+      expect(hintLinesAfterResize.length).toBeGreaterThan(0);
+      for (const h of hintLinesAfterResize) {
+        expect(displayWidth(h)).toBeLessThanOrEqual(41);
+      }
+
+      input.write("\n/exit\n");
+      input.end();
+      await runPromise;
     } finally {
       await runtime.dispose();
     }
