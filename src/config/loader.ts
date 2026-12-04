@@ -129,7 +129,9 @@ export interface LoadConfigOptions {
   configPath?: string;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
-  overrides?: Partial<AgentConfig>;
+  overrides?: Omit<Partial<AgentConfig>, "permissions"> & {
+    permissions?: Partial<AgentConfig["permissions"]>;
+  };
 }
 
 function readJsonFileIfExists(filePath: string): Record<string, unknown> {

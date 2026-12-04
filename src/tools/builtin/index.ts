@@ -9,24 +9,34 @@ import {
 } from "node:fs";
 import { dirname, relative } from "node:path";
 import { z } from "zod";
-import type { ToolDefinition } from "../../core/types.js";
-import { resolveScopedPath } from "../../core/workspace.js";
+import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
+import { inspectScopedPath, resolveScopedPath } from "../../core/workspace.js";
 
 const ReadParams = z.object({
   path: z
     .string()
-    .describe("File path relative to workspace root (or session scratch artifact path)"),
+    .describe(
+      "File path relative to workspace root, session scratch artifact path, or an external path (requires explicit user approval)",
+    ),
   offset: z.number().int().min(1).optional().describe("1-based starting line number"),
   limit: z.number().int().min(1).max(2000).optional().describe("Maximum number of lines to read"),
 });
 
 const WriteParams = z.object({
-  path: z.string().describe("Target file path relative to workspace root"),
+  path: z
+    .string()
+    .describe(
+      "Target file path relative to workspace root or external path (external writes require explicit user approval)",
+    ),
   content: z.string().describe("Full file content to write"),
 });
 
 const EditParams = z.object({
-  path: z.string().describe("Target file path relative to workspace root"),
+  path: z
+    .string()
+    .describe(
+      "Target file path relative to workspace root or external path (external edits require explicit user approval)",
+    ),
   oldText: z.string().min(1).describe("Exact substring to replace"),
   newText: z.string().describe("Replacement text"),
   replaceAll: z
@@ -59,7 +69,12 @@ const GlobParams = z.object({
 
 const GrepParams = z.object({
   pattern: z.string().min(1).describe("Regular expression pattern to search for"),
-  path: z.string().optional().describe("Optional subdirectory or file relative to workspace"),
+  path: z
+    .string()
+    .optional()
+    .describe(
+      "Optional subdirectory or file relative to workspace (or external path with explicit approval)",
+    ),
   maxMatches: z
     .number()
     .int()
@@ -126,6 +141,8 @@ function walkFiles(rootDir: string, currentDir: string, out: string[], limit: nu
   }
   for (const entry of entries) {
     if (out.length >= limit) return;
+    // Never blindly follow symlinks during recursive workspace walks (prevents symlink escape)
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name)) continue;
       walkFiles(rootDir, `${currentDir}/${entry.name}`, out, limit);
@@ -135,16 +152,27 @@ function walkFiles(rootDir: string, currentDir: string, out: string[], limit: nu
   }
 }
 
+function resolveToolPath(
+  targetPath: string,
+  ctx: ToolExecutionContext,
+  extraAllowedRoots: string[] = [],
+): string {
+  if (ctx.allowOutsideWorkspace) {
+    return inspectScopedPath(targetPath, ctx.workspaceRoot, extraAllowedRoots).realPath;
+  }
+  return resolveScopedPath(targetPath, ctx.workspaceRoot, extraAllowedRoots);
+}
+
 export function createBuiltinTools(): ToolDefinition[] {
   const readTool: ToolDefinition<typeof ReadParams> = {
     name: "read",
     description:
-      "Read a text file with line numbers. Supports offset (1-based) and limit for reading slices of large files or truncated tool output artifacts.",
+      "Read a text file with line numbers. Supports offset (1-based) and limit for reading slices of large files, scratch artifacts, or external files (with explicit approval).",
     category: "read",
     parameters: ReadParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof ReadParams>;
-      const filePath = resolveScopedPath(args.path, ctx.workspaceRoot, [ctx.scratchDir]);
+      const filePath = resolveToolPath(args.path, ctx, [ctx.scratchDir]);
       const raw = readFileSync(filePath, "utf8");
       const lines = raw.split("\n");
       const start = Math.max(1, args.offset ?? 1);
@@ -158,12 +186,13 @@ export function createBuiltinTools(): ToolDefinition[] {
 
   const writeTool: ToolDefinition<typeof WriteParams> = {
     name: "write",
-    description: "Create or overwrite a file inside the workspace.",
+    description:
+      "Create or overwrite a file (inside workspace, or outside workspace with explicit user approval).",
     category: "write",
     parameters: WriteParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof WriteParams>;
-      const filePath = resolveScopedPath(args.path, ctx.workspaceRoot);
+      const filePath = resolveToolPath(args.path, ctx);
       mkdirSync(dirname(filePath), { recursive: true });
       writeFileSync(filePath, args.content, "utf8");
       const bytes = Buffer.byteLength(args.content, "utf8");
@@ -173,12 +202,13 @@ export function createBuiltinTools(): ToolDefinition[] {
 
   const editTool: ToolDefinition<typeof EditParams> = {
     name: "edit",
-    description: "Replace exact text in an existing workspace file.",
+    description:
+      "Replace exact text in an existing file (inside workspace, or outside workspace with explicit user approval).",
     category: "write",
     parameters: EditParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof EditParams>;
-      const filePath = resolveScopedPath(args.path, ctx.workspaceRoot);
+      const filePath = resolveToolPath(args.path, ctx);
       const content = readFileSync(filePath, "utf8");
       const occurrences = content.split(args.oldText).length - 1;
       if (occurrences === 0) {
@@ -305,9 +335,7 @@ export function createBuiltinTools(): ToolDefinition[] {
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof GrepParams>;
       const maxMatches = args.maxMatches ?? 50;
-      const target = args.path
-        ? resolveScopedPath(args.path, ctx.workspaceRoot)
-        : ctx.workspaceRoot;
+      const target = args.path ? resolveToolPath(args.path, ctx) : ctx.workspaceRoot;
 
       let regex: RegExp;
       try {

@@ -98,6 +98,8 @@ export interface ToolExecutionContext {
   workspaceRoot: string;
   scratchDir: string;
   signal: AbortSignal;
+  /** True ONLY when ToolAuthorizer explicitly authorized accessing a path outside workspaceRoot */
+  allowOutsideWorkspace?: boolean;
   emitUpdate?: (chunk: string) => void;
 }
 

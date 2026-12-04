@@ -326,6 +326,9 @@ export function MessageList({
                 </div>
                 <span className="pill warning">{item.request.category}</span>
               </div>
+              {item.request.reason && (
+                <div className="sidebar-card-desc">{item.request.reason}</div>
+              )}
               <pre className="tool-pre mono">{JSON.stringify(item.request.args, null, 2)}</pre>
               <div className="approval-actions">
                 <button

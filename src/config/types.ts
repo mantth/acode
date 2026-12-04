@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { PermissionPolicy, ToolCategory } from "../core/types.js";
 
 export const ProviderProtocolSchema = z.enum([
   "openai-compat",
@@ -97,11 +96,19 @@ export const PermissionsConfigSchema = z.object({
   memory: PermissionPolicySchema.default("allow"),
   write: PermissionPolicySchema.default("ask"),
   execute: PermissionPolicySchema.default("ask"),
+  /** Policy for verified read-only shell commands inside the workspace (e.g. ls, git status, rg) */
+  executeReadOnly: PermissionPolicySchema.default("ask"),
   network: PermissionPolicySchema.default("ask"),
   mcp: PermissionPolicySchema.default("ask"),
   custom: PermissionPolicySchema.default("ask"),
+  /** Policy for reading files outside workspaceRoot (default: ask for explicit approval) */
+  outsideWorkspaceRead: PermissionPolicySchema.default("ask"),
+  /** Policy for writing/editing files outside workspaceRoot (default: ask for explicit approval) */
+  outsideWorkspaceWrite: PermissionPolicySchema.default("ask"),
+  /** Optional trusted external directory roots treated as allowed without external escalation */
+  allowedExternalRoots: z.array(z.string()).default([]),
 });
-export type PermissionsConfig = Record<ToolCategory, PermissionPolicy>;
+export type PermissionsConfig = z.infer<typeof PermissionsConfigSchema>;
 
 export const SubAgentsConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -162,9 +169,13 @@ export const AgentConfigSchema = z.object({
     memory: "allow",
     write: "ask",
     execute: "ask",
+    executeReadOnly: "ask",
     network: "ask",
     mcp: "ask",
     custom: "ask",
+    outsideWorkspaceRead: "ask",
+    outsideWorkspaceWrite: "ask",
+    allowedExternalRoots: [],
   }),
   subAgents: SubAgentsConfigSchema.default({
     enabled: true,

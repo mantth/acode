@@ -38,6 +38,7 @@ export interface AgentLoopDependencies {
     allowed: boolean;
     reason?: string;
     modifiedArgs?: Record<string, unknown>;
+    allowOutsideWorkspace?: boolean;
   }>;
   onAfterToolCall?: (
     req: ToolApprovalRequest,
@@ -523,10 +524,14 @@ export class AgentLoop {
     });
 
     let effectiveArgs = tc.arguments;
+    let allowOutsideWorkspace = false;
     if (this.deps.onBeforeToolCall) {
       const check = await this.deps.onBeforeToolCall(approvalReq);
       if (check.modifiedArgs) {
         effectiveArgs = check.modifiedArgs;
+      }
+      if (check.allowOutsideWorkspace) {
+        allowOutsideWorkspace = true;
       }
       if (!check.allowed) {
         const denied: ToolResultContentBlock = {
@@ -555,6 +560,7 @@ export class AgentLoop {
       workspaceRoot: this.deps.workspaceRoot,
       scratchDir: this.deps.scratchDir,
       signal,
+      allowOutsideWorkspace,
       emitUpdate: (chunk) => {
         eventBus.emit({
           type: "tool_update",

@@ -576,6 +576,9 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     this.writeLine(
       `${ansi.yellow("⚠ Tool Approval Required:")} ${ansi.bold(req.toolName)} ${ansi.dim(`[${req.category}]`)}`,
     );
+    if (req.reason) {
+      this.writeLine(ansi.yellow(`  Reason: ${req.reason}`));
+    }
     this.writeLine(ansi.dim(`  Args: ${truncateInline(JSON.stringify(req.args), 160)}`));
     this.write(ansi.yellow("  Allow? [y]es / [s]ession / [n]o: "));
 

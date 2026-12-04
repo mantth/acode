@@ -129,9 +129,13 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
       memory: "allow",
       write: "allow",
       execute: "allow",
+      executeReadOnly: "allow",
       network: "allow",
       mcp: "allow",
       custom: "allow",
+      outsideWorkspaceRead: "allow",
+      outsideWorkspaceWrite: "allow",
+      allowedExternalRoots: [],
     };
   }
 

@@ -100,7 +100,11 @@ export class SessionRuntime implements AgentController {
     this.contextBuilder = container.contextBuilder;
     this.compactor = container.compactor;
     this.requestPipeline = container.requestPipeline;
-    this.authorizer = new ToolAuthorizer(container.config, container.pluginHost);
+    this.authorizer = new ToolAuthorizer(
+      container.config,
+      container.pluginHost,
+      container.workspace,
+    );
 
     this.activeSession = session;
     this.activeProviderName = session.provider;

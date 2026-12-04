@@ -47,6 +47,11 @@ export {
   type TokenBudgetSummary,
 } from "./context/token-budget.js";
 export { AgentLoop, type AgentLoopDependencies } from "./core/agent-loop.js";
+export {
+  analyzeBashCommand,
+  type BashCommandAnalysis,
+  type BashCommandRisk,
+} from "./core/bash-policy.js";
 export { AgentEventBus, type EventListener } from "./core/event-bus.js";
 export {
   LLMRequestPipeline,
@@ -82,7 +87,10 @@ export {
   computeWorkspaceId,
   createWorkspaceContext,
   getSessionScratchDir,
+  inspectScopedPath,
+  resolveRealPathWithFallback,
   resolveScopedPath,
+  type ScopedPathInspection,
   type WorkspaceContext,
 } from "./core/workspace.js";
 export { AnthropicProvider } from "./llm/providers/anthropic.js";
