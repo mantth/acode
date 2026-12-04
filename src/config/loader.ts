@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { normalizePermissionMode } from "../core/types.js";
 import { normalizeLocale } from "../i18n/index.js";
 import {
   type AgentConfig,
@@ -239,6 +240,10 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   if (envLocale) {
     merged.locale = envLocale;
   }
+  const envPermissionMode = normalizePermissionMode(env.ACODE_PERMISSION_MODE);
+  if (envPermissionMode) {
+    merged.permissionMode = envPermissionMode;
+  }
   if (env.ACODE_BASE_URL) {
     const activeProvider = String(merged.defaultProvider ?? "openai");
     merged = deepMerge(merged, {
@@ -264,6 +269,12 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
     const normalized = normalizeLocale(merged.locale);
     if (normalized) {
       merged.locale = normalized;
+    }
+  }
+  if (typeof merged.permissionMode === "string") {
+    const normalizedMode = normalizePermissionMode(merged.permissionMode);
+    if (normalizedMode) {
+      merged.permissionMode = normalizedMode;
     }
   }
 

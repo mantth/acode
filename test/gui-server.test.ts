@@ -201,7 +201,7 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       expect(langCmdRes.status).toBe(200);
       expect(runtime.getLocale()).toBe("en");
 
-      // 5. Runtime mutations: thinking, model, skill pin, memory create/delete
+      // 5. Runtime mutations: thinking, permission mode, model, skill pin, memory create/delete
       const thinkRes = await fetch(`${url}/api/thinking`, {
         method: "POST",
         headers: authHeaders,
@@ -209,6 +209,33 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       });
       expect(thinkRes.status).toBe(200);
       expect(runtime.getThinkingLevel()).toBe("high");
+
+      const badPermRes = await fetch(`${url}/api/permission-mode`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ mode: "invalid" }),
+      });
+      expect(badPermRes.status).toBe(400);
+
+      const permRes = await fetch(`${url}/api/permission-mode`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ mode: "auto-edit" }),
+      });
+      expect(permRes.status).toBe(200);
+      expect(runtime.getPermissionMode()).toBe("auto-edit");
+      const permJson = (await permRes.json()) as { mode: string; permissions: { write: string } };
+      expect(permJson.mode).toBe("auto-edit");
+      expect(permJson.permissions.write).toBe("allow");
+
+      // Restore default mode so subsequent write tool call triggers interactive approval
+      const resetPermRes = await fetch(`${url}/api/permission-mode`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ mode: "default" }),
+      });
+      expect(resetPermRes.status).toBe(200);
+      expect(runtime.getPermissionMode()).toBe("default");
 
       const modelRes = await fetch(`${url}/api/model`, {
         method: "POST",

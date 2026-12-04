@@ -1,4 +1,9 @@
-import { THINKING_LEVELS, thinkingLevelToBudgetTokens } from "../../core/types.js";
+import {
+  PERMISSION_MODES,
+  type PermissionMode,
+  THINKING_LEVELS,
+  thinkingLevelToBudgetTokens,
+} from "../../core/types.js";
 import { getCommandDescription, type Locale, pickText } from "../../i18n/index.js";
 import type { AgentController, SlashCommand } from "../../plugins/types.js";
 import { ansi, displayWidth, padEndDisplayWidth, truncateDisplayWidth } from "./ansi.js";
@@ -54,6 +59,35 @@ function getAllCommands(commands: SlashCommand[]): SlashCommand[] {
   return allCommands;
 }
 
+function permissionModeHintDesc(mode: PermissionMode, locale: Locale): string {
+  switch (mode) {
+    case "default":
+      return pickText(
+        locale,
+        "Ask before writes, shell execution, network, and MCP",
+        "写入、命令、网络与 MCP 前询问确认（默认）",
+      );
+    case "read-only":
+      return pickText(
+        locale,
+        "Read-only workspace access; deny writes and mutating tools",
+        "只读模式：允许读取与只读命令，拒绝写入与变更操作",
+      );
+    case "auto-edit":
+      return pickText(
+        locale,
+        "Auto-approve workspace edits; ask for mutating shell/network/MCP",
+        "自动编辑：自动允许工作区文件编辑，变更命令与网络仍询问",
+      );
+    case "full-auto":
+      return pickText(
+        locale,
+        "Auto-approve all tool calls without prompts",
+        "完全自动：自动批准所有工具调用，无需确认",
+      );
+  }
+}
+
 function getSubArgSuggestions(
   cmdName: string,
   argPrefix: string,
@@ -61,6 +95,33 @@ function getSubArgSuggestions(
   locale: Locale,
 ): SlashSuggestion[] | null {
   const lower = argPrefix.toLowerCase();
+
+  if (cmdName === "mode" || cmdName === "permissions" || cmdName === "perm") {
+    const candidates: SlashSuggestion[] = [
+      ...PERMISSION_MODES.map((mode) => ({
+        label: `/${cmdName} ${mode}`,
+        description: permissionModeHintDesc(mode, locale),
+        completion: `/${cmdName} ${mode}`,
+        requiresArg: false,
+      })),
+      {
+        label: `/${cmdName} next`,
+        description: pickText(
+          locale,
+          "Cycle to the next permission mode",
+          "循环切换到下一个权限模式",
+        ),
+        completion: `/${cmdName} next`,
+        requiresArg: false,
+      },
+    ];
+    return candidates.filter((c) =>
+      c.label
+        .slice(cmdName.length + 2)
+        .toLowerCase()
+        .startsWith(lower),
+    );
+  }
 
   if (cmdName === "lang" || cmdName === "language" || cmdName === "locale") {
     const candidates: SlashSuggestion[] = [

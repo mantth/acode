@@ -92,6 +92,7 @@ export const MemoryConfigSchema = z.object({
 export type MemoryConfig = z.infer<typeof MemoryConfigSchema>;
 
 export const PermissionPolicySchema = z.enum(["allow", "ask", "deny"]);
+export const PermissionModeSchema = z.enum(["default", "read-only", "auto-edit", "full-auto"]);
 
 export const PermissionsConfigSchema = z.object({
   read: PermissionPolicySchema.default("allow"),
@@ -142,6 +143,7 @@ export const AgentConfigSchema = z.object({
   systemPrompt: z.string().optional(),
   frontend: z.string().default("tui"),
   locale: LocaleSchema.default("en"),
+  permissionMode: PermissionModeSchema.default("default"),
   /** Maximum LLM steps per inner loop turn (0 or omitted = unlimited) */
   maxInnerSteps: z.number().int().min(0).default(0),
   /** Maximum individual tool executions per turn (0 or omitted = unlimited) */

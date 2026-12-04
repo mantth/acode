@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import {
   type AgentEvent,
   type AgentMessage,
+  normalizePermissionMode,
+  PERMISSION_MODES,
+  type PermissionMode,
   THINKING_LEVELS,
   type ThinkingLevel,
   type ToolApprovalDecision,
@@ -59,6 +62,7 @@ export interface GuiStateSnapshot {
   sessions: SessionRecord[];
   subagents: SessionRecord[];
   thinkingLevel: ThinkingLevel;
+  permissionMode: PermissionMode;
   providers: string[];
   models: ListedModel[];
   skills: GuiSkillItem[];
@@ -392,6 +396,7 @@ export class GuiServer {
       sessions: this.controller.listSessions(50),
       subagents: this.controller.listSubAgents(30),
       thinkingLevel: this.controller.getThinkingLevel(),
+      permissionMode: this.controller.getPermissionMode(),
       providers: this.controller.listProviders(),
       models,
       skills,
@@ -643,6 +648,22 @@ export class GuiServer {
       this.controller.setThinkingLevel(level as ThinkingLevel);
       this.broadcastSse("state_changed", { reason: "thinking_changed", level });
       sendJson(res, 200, { level });
+      return;
+    }
+
+    if (pathname === "/api/permission-mode" && method === "POST") {
+      const body = await readJsonBody(req);
+      const raw = typeof body.mode === "string" ? body.mode : "";
+      const mode = normalizePermissionMode(raw);
+      if (!mode) {
+        throw new HttpError(
+          400,
+          `Invalid permission mode "${raw}". Expected one of: ${PERMISSION_MODES.join(", ")}`,
+        );
+      }
+      this.controller.setPermissionMode(mode);
+      this.broadcastSse("state_changed", { reason: "permission_mode_changed", mode });
+      sendJson(res, 200, { mode, permissions: this.controller.getEffectivePermissions() });
       return;
     }
 

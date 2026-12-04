@@ -187,7 +187,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       expect(allSlash.items.some((i) => i.label === "/exit")).toBe(true);
 
       const filtered = getSlashSuggestions("/mod", runtime.listCommands(), runtime.listProviders());
-      expect(filtered.items.map((i) => i.label)).toEqual(["/model", "/models"]);
+      expect(filtered.items.map((i) => i.label)).toEqual(["/mode", "/model", "/models"]);
 
       const subThinking = getSlashSuggestions(
         "/thinking h",
@@ -198,7 +198,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
 
       const completer = createSlashCompleter(runtime);
       const [moHits] = completer("/mo");
-      expect(moHits).toEqual(["/model ", "/models "]);
+      expect(moHits).toEqual(["/mode ", "/model ", "/models "]);
       const [hits] = completer("/models d");
       expect(hits).toContain("/models deepseek");
 
@@ -511,7 +511,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       });
       expect(resolveSlashEnterAction("/mod", cmds, providers)).toEqual({
         action: "execute",
-        line: "/model",
+        line: "/mode",
       });
       expect(
         resolveSlashEnterAction("/mod", cmds, providers, {
@@ -520,7 +520,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
         }),
       ).toEqual({
         action: "execute",
-        line: "/models",
+        line: "/model",
       });
       expect(resolveSlashEnterAction("/sw", cmds, providers)).toEqual({
         action: "complete",
@@ -573,7 +573,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       input.write("\r");
       await new Promise((r) => setTimeout(r, 40));
       const modelsOut = stripAnsi(rendered.slice(beforeModels));
-      expect(modelsOut).toContain("→ /models");
+      expect(modelsOut).toContain("→ /model");
 
       // 3. Incomplete sub-arg "/thinking h" + Enter -> switches thinking level to "high"
       input.write("/thinking h");
@@ -708,6 +708,88 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       input.write("/lang toggle\n");
       await new Promise((r) => setTimeout(r, 30));
       expect(runtime.getLocale()).toBe("en");
+
+      input.write("/exit\n");
+      input.end();
+      await runPromise;
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("switches permission modes via /mode command and Shift+Tab shortcut in TUI", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-perm-tui-"));
+    tempDirs.push(tmpBase);
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: tmpBase,
+      config: loadConfig({
+        workspaceRoot: tmpBase,
+        homeDir: join(tmpBase, "home"),
+      }),
+      plugins: [builtinCommandsPlugin],
+      connectMcp: false,
+    });
+
+    try {
+      expect(runtime.getPermissionMode()).toBe("default");
+
+      // Autocomplete hints for /mode
+      const modeHints = getSlashSuggestions(
+        "/mode ",
+        runtime.listCommands(),
+        runtime.listProviders(),
+      );
+      expect(modeHints.items.map((i) => i.label)).toEqual([
+        "/mode default",
+        "/mode read-only",
+        "/mode auto-edit",
+        "/mode full-auto",
+        "/mode next",
+      ]);
+
+      const out: string[] = [];
+      await runtime.runCommand("/mode read-only", (m) => out.push(m));
+      expect(runtime.getPermissionMode()).toBe("read-only");
+      expect(out.at(-1)).toContain("read-only");
+
+      await runtime.runCommand("/mode next", (m) => out.push(m));
+      expect(runtime.getPermissionMode()).toBe("auto-edit");
+
+      await runtime.runCommand("/permissions yolo", (m) => out.push(m));
+      expect(runtime.getPermissionMode()).toBe("full-auto");
+
+      await runtime.runCommand("/mode default", (m) => out.push(m));
+      expect(runtime.getPermissionMode()).toBe("default");
+
+      // TUI Shift+Tab cycles permission mode: default -> read-only -> auto-edit
+      const input = new PassThrough() as PassThrough & { isTTY?: boolean };
+      input.isTTY = true;
+      const output = new PassThrough() as PassThrough & { columns?: number; rows?: number };
+      output.columns = 90;
+      output.rows = 24;
+
+      let rendered = "";
+      output.on("data", (chunk) => {
+        rendered += chunk.toString("utf8");
+      });
+
+      const tui = new TuiFrontendAdapter({ input, output });
+      const runPromise = tui.start(runtime);
+
+      // ESC [ Z is standard Shift+Tab sequence in terminals
+      input.write("\x1b[Z");
+      await new Promise((r) => setTimeout(r, 30));
+      expect(runtime.getPermissionMode()).toBe("read-only");
+
+      input.write("\x1b[Z");
+      await new Promise((r) => setTimeout(r, 30));
+      expect(runtime.getPermissionMode()).toBe("auto-edit");
+
+      const plain = stripAnsi(rendered);
+      expect(plain).toContain("Mode: default");
+      expect(plain).toContain("default -> read-only");
+      expect(plain).toContain("read-only -> auto-edit");
 
       input.write("/exit\n");
       input.end();

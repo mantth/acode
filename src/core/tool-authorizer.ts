@@ -1,12 +1,14 @@
 import { dirname, join } from "node:path";
-import type { AgentConfig } from "../config/types.js";
+import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { PluginHost } from "../plugins/host.js";
 import { analyzeBashCommand } from "./bash-policy.js";
-import type {
-  PermissionPolicy,
-  ToolApprovalDecision,
-  ToolApprovalRequest,
-  ToolCategory,
+import {
+  PERMISSION_MODES,
+  type PermissionMode,
+  type PermissionPolicy,
+  type ToolApprovalDecision,
+  type ToolApprovalRequest,
+  type ToolCategory,
 } from "./types.js";
 import { inspectScopedPath, type WorkspaceContext } from "./workspace.js";
 
@@ -35,12 +37,84 @@ export class ToolAuthorizer {
   private readonly sessionApprovedTools = new Set<string>();
   private readonly sessionApprovedScopes = new Set<string>();
   private approvalHandler: ToolApprovalHandler | null = null;
+  private mode: PermissionMode;
 
   constructor(
     private readonly config: AgentConfig,
     private readonly pluginHost: PluginHost,
     private readonly workspace?: WorkspaceContext,
-  ) {}
+  ) {
+    this.mode = config.permissionMode ?? "default";
+  }
+
+  getMode(): PermissionMode {
+    return this.mode;
+  }
+
+  setMode(mode: PermissionMode): void {
+    if (!PERMISSION_MODES.includes(mode)) {
+      throw new Error(
+        `Invalid permission mode "${mode}". Expected one of: ${PERMISSION_MODES.join(", ")}`,
+      );
+    }
+    this.mode = mode;
+    // Clear cached session approvals so stale grants never bypass a stricter mode
+    this.resetSessionApprovals();
+  }
+
+  getEffectivePermissions(): PermissionsConfig {
+    const base = this.config.permissions;
+    const allowedExternalRoots = [...(base.allowedExternalRoots ?? [])];
+    switch (this.mode) {
+      case "default":
+        return {
+          ...base,
+          allowedExternalRoots,
+        };
+      case "read-only":
+        return {
+          read: "allow",
+          memory: "allow",
+          write: "deny",
+          execute: "deny",
+          executeReadOnly: "allow",
+          network: "deny",
+          mcp: "deny",
+          custom: "deny",
+          outsideWorkspaceRead: "ask",
+          outsideWorkspaceWrite: "deny",
+          allowedExternalRoots,
+        };
+      case "auto-edit":
+        return {
+          read: "allow",
+          memory: "allow",
+          write: "allow",
+          execute: "ask",
+          executeReadOnly: "allow",
+          network: "ask",
+          mcp: "ask",
+          custom: "ask",
+          outsideWorkspaceRead: "ask",
+          outsideWorkspaceWrite: "ask",
+          allowedExternalRoots,
+        };
+      case "full-auto":
+        return {
+          read: "allow",
+          memory: "allow",
+          write: "allow",
+          execute: "allow",
+          executeReadOnly: "allow",
+          network: "allow",
+          mcp: "allow",
+          custom: "allow",
+          outsideWorkspaceRead: "allow",
+          outsideWorkspaceWrite: "allow",
+          allowedExternalRoots,
+        };
+    }
+  }
 
   setApprovalHandler(handler: ToolApprovalHandler | null): void {
     this.approvalHandler = handler;
@@ -130,7 +204,7 @@ export class ToolAuthorizer {
   }
 
   private getCategoryPolicy(category: ToolCategory): PermissionPolicy {
-    return this.config.permissions[category] ?? "ask";
+    return this.getEffectivePermissions()[category] ?? "ask";
   }
 
   /**
@@ -147,7 +221,8 @@ export class ToolAuthorizer {
     const rawPath = typeof req.args.path === "string" ? req.args.path.trim() : "";
     if (!rawPath) return null;
 
-    const extraAllowedRoots = [...(this.config.permissions.allowedExternalRoots ?? [])];
+    const perms = this.getEffectivePermissions();
+    const extraAllowedRoots = [...(perms.allowedExternalRoots ?? [])];
     if (req.toolName === "read") {
       extraAllowedRoots.push(join(workspace.scratchRootDir, req.sessionId));
     }
@@ -159,9 +234,7 @@ export class ToolAuthorizer {
 
     const isWrite = WRITE_FILE_TOOLS.has(req.toolName);
     const opLabel = isWrite ? "write" : "read";
-    const policy = isWrite
-      ? this.config.permissions.outsideWorkspaceWrite
-      : this.config.permissions.outsideWorkspaceRead;
+    const policy = isWrite ? perms.outsideWorkspaceWrite : perms.outsideWorkspaceRead;
 
     const reason = inspection.viaSymlinkEscape
       ? `Symlink escapes workspace (${opLabel}): ${rawPath} -> ${inspection.realPath}`
@@ -190,15 +263,12 @@ export class ToolAuthorizer {
   ): Promise<ToolAuthorizationResult> {
     const wsRoot = this.workspace?.workspaceRoot ?? process.cwd();
     const analysis = analyzeBashCommand(command, wsRoot);
+    const perms = this.getEffectivePermissions();
 
     if (analysis.risk === "dangerous") {
       const reason = `[DANGEROUS] ${analysis.reasons.join("; ")}`;
       const policy: PermissionPolicy =
-        this.config.permissions.execute === "deny"
-          ? "deny"
-          : this.config.permissions.execute === "allow"
-            ? "allow"
-            : "ask";
+        perms.execute === "deny" ? "deny" : perms.execute === "allow" ? "allow" : "ask";
       // Dangerous commands NEVER cache for session and fail closed in headless mode
       return await this.evaluatePolicy({
         req: { ...req, reason },
@@ -210,9 +280,7 @@ export class ToolAuthorizer {
     if (analysis.referencesOutsideWorkspace) {
       const reason = `[outside workspace] ${analysis.reasons.join("; ")}`;
       const policy: PermissionPolicy =
-        analysis.risk === "read_only"
-          ? this.config.permissions.outsideWorkspaceRead
-          : this.config.permissions.outsideWorkspaceWrite;
+        analysis.risk === "read_only" ? perms.outsideWorkspaceRead : perms.outsideWorkspaceWrite;
       // Outside-workspace commands require explicit approval (never bypass via in-workspace bash cache)
       return await this.evaluatePolicy({
         req: { ...req, reason },
@@ -224,14 +292,14 @@ export class ToolAuthorizer {
     if (analysis.risk === "read_only") {
       return await this.evaluatePolicy({
         req: { ...req, reason: "[read-only] Workspace inspection command" },
-        policy: this.config.permissions.executeReadOnly,
+        policy: perms.executeReadOnly,
         cacheKey: "bash:read_only",
       });
     }
 
     return await this.evaluatePolicy({
       req: { ...req, reason: "[execute] Mutating workspace command" },
-      policy: this.config.permissions.execute,
+      policy: perms.execute,
       cacheKey: "bash:mutating",
     });
   }

@@ -5,6 +5,9 @@ export type Locale = "en" | "zh";
 export const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+export const PERMISSION_MODES = ["default", "read-only", "auto-edit", "full-auto"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
 export type MemoryScope = "session" | "workspace" | "global";
 export type ToolApprovalDecision = "allow" | "allow_session" | "deny";
 
@@ -162,6 +165,7 @@ export interface GuiStateSnapshot {
   sessions: SessionRecord[];
   subagents: SessionRecord[];
   thinkingLevel: ThinkingLevel;
+  permissionMode: PermissionMode;
   providers: string[];
   models: ListedModel[];
   skills: GuiSkillItem[];

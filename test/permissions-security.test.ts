@@ -435,4 +435,136 @@ describe("Workspace Permissions, Symlink Escape Guard, External R/W & Bash Polic
       await runtime.dispose();
     }
   });
+
+  it("supports runtime permission mode switching (default / read-only / auto-edit / full-auto) and clears session caches on switch", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-perm-mode-"));
+    tempDirs.push(tmpBase);
+
+    const homeDir = join(tmpBase, "home");
+    const wsRoot = join(tmpBase, "workspace");
+    mkdirSync(wsRoot, { recursive: true });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+      }),
+      connectMcp: false,
+    });
+
+    try {
+      const sid = runtime.getSessionInfo().sessionId;
+      const wid = runtime.workspace.workspaceId;
+
+      expect(runtime.getPermissionMode()).toBe("default");
+
+      // Approve write for session in default mode
+      runtime.setApprovalHandler(async () => "allow_session");
+      const firstWrite = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm1",
+        toolName: "write",
+        category: "write",
+        args: { path: "a.txt", content: "1" },
+      });
+      expect(firstWrite.allowed).toBe(true);
+
+      // Switch to read-only: write & mutating bash denied, read & read-only bash allowed without prompts
+      runtime.setPermissionMode("read-only");
+      expect(runtime.getPermissionMode()).toBe("read-only");
+      runtime.setApprovalHandler(null);
+
+      const roRead = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm2",
+        toolName: "read",
+        category: "read",
+        args: { path: "a.txt" },
+      });
+      expect(roRead.allowed).toBe(true);
+
+      const roBash = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm3",
+        toolName: "bash",
+        category: "execute",
+        args: { command: "ls -la" },
+      });
+      expect(roBash.allowed).toBe(true);
+
+      const roWrite = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm4",
+        toolName: "write",
+        category: "write",
+        args: { path: "b.txt", content: "2" },
+      });
+      expect(roWrite.allowed).toBe(false);
+      expect(roWrite.reason).toContain("denied by policy");
+
+      const roMutatingBash = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm5",
+        toolName: "bash",
+        category: "execute",
+        args: { command: "touch b.txt" },
+      });
+      expect(roMutatingBash.allowed).toBe(false);
+      expect(roMutatingBash.reason).toContain("denied by policy");
+
+      // Switch to auto-edit: workspace write allowed, mutating bash still asks (fails closed headless)
+      runtime.setPermissionMode("auto-edit");
+      const aeWrite = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm6",
+        toolName: "write",
+        category: "write",
+        args: { path: "b.txt", content: "2" },
+      });
+      expect(aeWrite.allowed).toBe(true);
+
+      const aeMutatingBash = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm7",
+        toolName: "bash",
+        category: "execute",
+        args: { command: "touch b.txt" },
+      });
+      expect(aeMutatingBash.allowed).toBe(false);
+
+      // Switch to full-auto: mutating bash & network allowed without prompts
+      runtime.setPermissionMode("full-auto");
+      const faBash = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm8",
+        toolName: "bash",
+        category: "execute",
+        args: { command: "touch b.txt" },
+      });
+      expect(faBash.allowed).toBe(true);
+
+      // Switch back to default: old session write cache must have been cleared (fails closed headless)
+      runtime.setPermissionMode("default");
+      const backWrite = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "pm9",
+        toolName: "write",
+        category: "write",
+        args: { path: "c.txt", content: "3" },
+      });
+      expect(backWrite.allowed).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

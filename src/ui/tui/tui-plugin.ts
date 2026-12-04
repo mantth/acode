@@ -4,7 +4,13 @@ import {
   type Key,
   type Interface as ReadlineInterface,
 } from "node:readline";
-import type { AgentEvent, ToolApprovalDecision, ToolApprovalRequest } from "../../core/types.js";
+import {
+  type AgentEvent,
+  nextPermissionMode,
+  type PermissionMode,
+  type ToolApprovalDecision,
+  type ToolApprovalRequest,
+} from "../../core/types.js";
 import { type Locale, pickText } from "../../i18n/index.js";
 import type { AgentController, AgentPlugin, FrontendAdapter } from "../../plugins/types.js";
 import {
@@ -191,7 +197,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     const locale = controller.getLocale();
     const cols = this.getColumns();
     const rows = this.getRows();
-    const maxItems = Math.max(2, Math.min(10, rows - 5));
+    const maxItems = Math.max(2, Math.min(11, rows - 5));
 
     const result = getSlashSuggestions(
       line,
@@ -240,6 +246,35 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     this.renderedHintLines = hintLines.length;
   }
 
+  private formatPermissionBadge(mode: PermissionMode): string {
+    switch (mode) {
+      case "read-only":
+        return ansi.blue(mode);
+      case "auto-edit":
+        return ansi.green(mode);
+      case "full-auto":
+        return ansi.yellow(mode);
+      default:
+        return ansi.cyan(mode);
+    }
+  }
+
+  private cyclePermissionMode(controller: AgentController, rl: ReadlineInterface): void {
+    const locale = controller.getLocale();
+    const prev = controller.getPermissionMode();
+    const next = nextPermissionMode(prev);
+    controller.setPermissionMode(next);
+    this.clearSlashHints();
+    this.write("\r\x1b[K");
+    this.writeLine(
+      `${ansi.dim(pickText(locale, "[Permission mode]", "[权限模式]"))} ${ansi.dim(prev)} -> ${this.formatPermissionBadge(next)}`,
+    );
+    rl.prompt(true);
+    if (rl.line.startsWith("/")) {
+      this.renderSlashHints(controller, rl);
+    }
+  }
+
   async start(controller: AgentController): Promise<void> {
     this.controller = controller;
     this.printBanner(controller);
@@ -275,6 +310,17 @@ export class TuiFrontendAdapter implements FrontendAdapter {
             !this.suppressTtyIntercept &&
             !this.pendingApprovalResolver &&
             !controller.isRunning() &&
+            key?.shift &&
+            key.name === "tab"
+          ) {
+            this.consumedKeypress = true;
+            this.cyclePermissionMode(controller, rl);
+            return;
+          }
+          if (
+            !this.suppressTtyIntercept &&
+            !this.pendingApprovalResolver &&
+            !controller.isRunning() &&
             this.renderedHintLines > 0 &&
             this.activeSuggestions.length > 0
           ) {
@@ -294,7 +340,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
               this.renderSlashHints(controller, rl);
               return;
             }
-            if (key?.name === "tab") {
+            if (key?.name === "tab" && !key.shift) {
               const picked =
                 this.activeSuggestions[this.selectedHintIndex] ?? this.activeSuggestions[0];
               if (picked) {
@@ -615,17 +661,18 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         pickText(locale, "— A Simple General-Purpose Agent", "— 轻量通用智能体"),
       )}`,
     );
+    const permBadge = this.formatPermissionBadge(controller.getPermissionMode());
     this.writeLine(
       locale === "zh"
-        ? `${ansi.dim("会话:")} ${info.sessionId}  ${ansi.dim("模型:")} ${info.provider}/${info.model}  ${ansi.dim("思考:")} ${controller.getThinkingLevel()}  ${ansi.dim("工具:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`
-        : `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.provider}/${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`,
+        ? `${ansi.dim("会话:")} ${info.sessionId}  ${ansi.dim("模型:")} ${info.provider}/${info.model}  ${ansi.dim("思考:")} ${controller.getThinkingLevel()}  ${ansi.dim("权限:")} ${permBadge}  ${ansi.dim("工具:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`
+        : `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.provider}/${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Mode:")} ${permBadge}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`,
     );
     this.writeLine(
       ansi.dim(
         pickText(
           locale,
-          "Type /help for commands, /lang to switch language. While busy: type to steer, '>> msg' to queue follow-up, Ctrl+C to abort.",
-          "输入 /help 查看命令，/lang 切换中英文。运行中：直接输入可中途纠偏，'>> 消息' 追加后续任务，Ctrl+C 中止。",
+          "Type /help for commands, /mode or Shift+Tab for permissions, /lang for language. While busy: type to steer, '>> msg' to follow-up, Ctrl+C to abort.",
+          "输入 /help 查看命令，/mode 或 Shift+Tab 切换权限模式，/lang 切换语言。运行中：直接输入纠偏，'>> 消息' 追加后续任务，Ctrl+C 中止。",
         ),
       ),
     );

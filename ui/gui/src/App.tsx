@@ -24,6 +24,7 @@ import type {
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PermissionMode,
   StreamingDraft,
   ThemePreference,
   ThinkingLevel,
@@ -425,6 +426,15 @@ export function App() {
     }
   };
 
+  const handleSelectPermissionMode = async (mode: PermissionMode) => {
+    try {
+      await guiApi.setPermissionMode(mode);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleToggleSkill = async (name: string, active: boolean) => {
     try {
       await guiApi.toggleSkill(name, active);
@@ -657,6 +667,7 @@ export function App() {
               providers={snapshot.providers}
               models={allModels.length > 0 ? allModels : snapshot.models}
               thinkingLevel={snapshot.thinkingLevel}
+              permissionMode={snapshot.permissionMode}
               refreshingModels={refreshingModels}
               onSend={(text) => void handleSend(text)}
               onSteer={(text) => void handleSteer(text)}
@@ -665,6 +676,7 @@ export function App() {
               onSelectModel={(prov, mod) => void handleSelectModel(prov, mod)}
               onRefreshRemoteModels={() => void loadAllModels(true)}
               onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
+              onSelectPermissionMode={(mode) => void handleSelectPermissionMode(mode)}
             />
           )}
         </main>

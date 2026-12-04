@@ -1222,6 +1222,33 @@ pre,
   border-color: var(--accent);
 }
 
+.control-select.perm-mode-read-only {
+  border-color: color-mix(in srgb, #3b82f6 55%, var(--border-hairline));
+  color: #2563eb;
+}
+
+.control-select.perm-mode-auto-edit {
+  border-color: color-mix(in srgb, #16a34a 55%, var(--border-hairline));
+  color: #15803d;
+}
+
+.control-select.perm-mode-full-auto {
+  border-color: color-mix(in srgb, #d97706 65%, var(--border-hairline));
+  color: #b45309;
+}
+
+:root[data-theme="dark"] .control-select.perm-mode-read-only {
+  color: #60a5fa;
+}
+
+:root[data-theme="dark"] .control-select.perm-mode-auto-edit {
+  color: #4ade80;
+}
+
+:root[data-theme="dark"] .control-select.perm-mode-full-auto {
+  color: #fbbf24;
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;

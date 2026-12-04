@@ -1,7 +1,8 @@
-import type { AgentConfig } from "../config/types.js";
+import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { AgentEventBus } from "../core/event-bus.js";
 import type {
   AgentMessage,
+  PermissionMode,
   ThinkingLevel,
   ToolApprovalDecision,
   ToolApprovalRequest,
@@ -112,10 +113,13 @@ export interface AgentController {
     consolidatedMemoryCount?: number;
   }>;
 
-  /** Runtime model, provider, thinking level & UI locale switching */
+  /** Runtime model, provider, thinking level, permission mode & UI locale switching */
   setModel(provider: string, model: string): void;
   getThinkingLevel(): ThinkingLevel;
   setThinkingLevel(level: ThinkingLevel): void;
+  getPermissionMode(): PermissionMode;
+  setPermissionMode(mode: PermissionMode): void;
+  getEffectivePermissions(): PermissionsConfig;
   getLocale(): Locale;
   setLocale(locale: Locale): void;
   listProviders(): string[];

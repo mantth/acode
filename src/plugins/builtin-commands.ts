@@ -1,13 +1,51 @@
-import { THINKING_LEVELS, type ThinkingLevel, thinkingLevelToBudgetTokens } from "../core/types.js";
+import {
+  nextPermissionMode,
+  normalizePermissionMode,
+  PERMISSION_MODES,
+  type PermissionMode,
+  THINKING_LEVELS,
+  type ThinkingLevel,
+  thinkingLevelToBudgetTokens,
+} from "../core/types.js";
 import {
   getCommandDescription,
   LOCALES,
+  type Locale,
   localeDisplayName,
   normalizeLocale,
   pickText,
   toggleLocale,
 } from "../i18n/index.js";
 import type { AgentPlugin } from "./types.js";
+
+function permissionModeDescription(mode: PermissionMode, locale: Locale): string {
+  switch (mode) {
+    case "default":
+      return pickText(
+        locale,
+        "Ask before writes, shell execution, network, and MCP (config defaults)",
+        "写入、命令执行、网络与 MCP 操作前询问确认（遵循配置默认策略）",
+      );
+    case "read-only":
+      return pickText(
+        locale,
+        "Allow workspace reads & read-only commands; deny writes/exec/network/MCP",
+        "仅允许读取与工作区只读命令；拒绝写入、变更执行、网络与 MCP",
+      );
+    case "auto-edit":
+      return pickText(
+        locale,
+        "Auto-approve workspace file edits & read-only commands; ask for shell/network/MCP",
+        "自动允许工作区内文件编辑与只读命令；变更命令、网络与 MCP 仍询问",
+      );
+    case "full-auto":
+      return pickText(
+        locale,
+        "Auto-approve all tools without confirmation prompts",
+        "自动批准所有工具调用，无需交互确认",
+      );
+  }
+}
 
 /**
  * Built-in slash command plugin providing core session, model, memory, context, and MCP controls.
@@ -143,6 +181,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
         const thinkingStr = budget ? `${thinking} (~${budget} tokens)` : thinking;
         const skillCount = controller.skills.list().length;
         const activeSkillCount = controller.skills.listActiveForSession(s.sessionId).length;
+        const permissionMode = controller.getPermissionMode();
         print(
           locale === "zh"
             ? [
@@ -150,6 +189,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
                 `工作区:   ${s.workspaceId}`,
                 `提供商:   ${s.provider} / ${s.model}`,
                 `思考强度: ${thinkingStr}`,
+                `权限模式: ${permissionMode}`,
                 `界面语言: ${localeDisplayName(locale, locale)}`,
                 `消息统计: ${s.messageCount} (输入=${s.totalInputTokens}, 输出=${s.totalOutputTokens})`,
                 `工具数量: ${controller.listTools().length} 已注册`,
@@ -157,15 +197,16 @@ export const builtinCommandsPlugin: AgentPlugin = {
                 `MCP 服务: ${connectedMcps}/${mcps.length} 已连接`,
               ].join("\n")
             : [
-                `Session:   ${s.sessionId} (${s.title})`,
-                `Workspace: ${s.workspaceId}`,
-                `Provider:  ${s.provider} / ${s.model}`,
-                `Thinking:  ${thinkingStr}`,
-                `Language:  ${localeDisplayName(locale, locale)}`,
-                `Messages:  ${s.messageCount} (in=${s.totalInputTokens}, out=${s.totalOutputTokens})`,
-                `Tools:     ${controller.listTools().length} registered`,
-                `Skills:    ${skillCount} discovered (${activeSkillCount} pinned)`,
-                `MCP:       ${connectedMcps}/${mcps.length} connected`,
+                `Session:     ${s.sessionId} (${s.title})`,
+                `Workspace:   ${s.workspaceId}`,
+                `Provider:    ${s.provider} / ${s.model}`,
+                `Thinking:    ${thinkingStr}`,
+                `Permissions: ${permissionMode}`,
+                `Language:    ${localeDisplayName(locale, locale)}`,
+                `Messages:    ${s.messageCount} (in=${s.totalInputTokens}, out=${s.totalOutputTokens})`,
+                `Tools:       ${controller.listTools().length} registered`,
+                `Skills:      ${skillCount} discovered (${activeSkillCount} pinned)`,
+                `MCP:         ${connectedMcps}/${mcps.length} connected`,
               ].join("\n"),
         );
       },
@@ -562,6 +603,81 @@ export const builtinCommandsPlugin: AgentPlugin = {
             locale,
             `Switched thinking level to ${arg}${budget ? ` (~${budget} budget tokens)` : " (disabled)"}`,
             `已切换思考强度为 ${arg}${budget ? `（约 ${budget} 推理 token 预算）` : "（已关闭）"}`,
+          ),
+        );
+      },
+    });
+
+    api.registerCommand({
+      name: "mode",
+      aliases: ["permissions", "perm"],
+      description: "Inspect or switch tool permission mode",
+      descriptionI18n: {
+        zh: "查看或切换工具权限模式",
+      },
+      usage: "[default | read-only | auto-edit | full-auto | next]",
+      execute({ controller, args, print }) {
+        const locale = controller.getLocale();
+        const current = controller.getPermissionMode();
+        const arg = args.trim().toLowerCase();
+
+        if (!arg) {
+          const eff = controller.getEffectivePermissions();
+          const modeLines = PERMISSION_MODES.map((m) => {
+            const mark = m === current ? "*" : " ";
+            return `${mark} ${m.padEnd(10, " ")} ${permissionModeDescription(m, locale)}`;
+          });
+          const policySummary =
+            locale === "zh"
+              ? `生效策略: read=${eff.read}, write=${eff.write}, execute=${eff.execute}, executeReadOnly=${eff.executeReadOnly}, network=${eff.network}, mcp=${eff.mcp}, outsideRead=${eff.outsideWorkspaceRead}, outsideWrite=${eff.outsideWorkspaceWrite}`
+              : `Effective: read=${eff.read}, write=${eff.write}, execute=${eff.execute}, executeReadOnly=${eff.executeReadOnly}, network=${eff.network}, mcp=${eff.mcp}, outsideRead=${eff.outsideWorkspaceRead}, outsideWrite=${eff.outsideWorkspaceWrite}`;
+          print(
+            [
+              pickText(locale, `Current permission mode: ${current}`, `当前权限模式：${current}`),
+              ...modeLines,
+              "",
+              policySummary,
+              pickText(
+                locale,
+                "Tip: run `/mode <mode>` to switch, `/mode next` to cycle (or press Shift+Tab in TUI).",
+                "提示：运行 `/mode <mode>` 切换模式，`/mode next` 循环切换（TUI 中可按 Shift+Tab）。",
+              ),
+            ].join("\n"),
+          );
+          return;
+        }
+
+        if (arg === "next" || arg === "cycle") {
+          const next = nextPermissionMode(current);
+          controller.setPermissionMode(next);
+          print(
+            pickText(
+              locale,
+              `Switched permission mode: ${current} -> ${next} (${permissionModeDescription(next, locale)})`,
+              `已切换权限模式：${current} -> ${next}（${permissionModeDescription(next, locale)}）`,
+            ),
+          );
+          return;
+        }
+
+        const resolved = normalizePermissionMode(arg);
+        if (!resolved) {
+          print(
+            pickText(
+              locale,
+              `Invalid permission mode "${arg}". Available: ${PERMISSION_MODES.join(", ")} (or "next")`,
+              `无效的权限模式 "${arg}"。可选值：${PERMISSION_MODES.join(", ")}（或 "next"）`,
+            ),
+          );
+          return;
+        }
+
+        controller.setPermissionMode(resolved);
+        print(
+          pickText(
+            locale,
+            `Switched permission mode to ${resolved} (${permissionModeDescription(resolved, locale)})`,
+            `已切换权限模式为 ${resolved}（${permissionModeDescription(resolved, locale)}）`,
           ),
         );
       },

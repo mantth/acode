@@ -6,6 +6,7 @@ import type {
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PermissionMode,
   SessionRecord,
   SlashSuggestionResult,
   ThinkingLevel,
@@ -153,6 +154,13 @@ export const guiApi = {
     return apiFetch("/api/thinking", {
       method: "POST",
       body: JSON.stringify({ level }),
+    });
+  },
+
+  setPermissionMode(mode: PermissionMode): Promise<{ mode: PermissionMode }> {
+    return apiFetch("/api/permission-mode", {
+      method: "POST",
+      body: JSON.stringify({ mode }),
     });
   },
 

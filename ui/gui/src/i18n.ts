@@ -1,4 +1,4 @@
-import type { Locale, MemoryScope, ThinkingLevel } from "./types";
+import type { Locale, MemoryScope, PermissionMode, ThinkingLevel } from "./types";
 
 export interface StarterPromptItem {
   id: string;
@@ -103,6 +103,10 @@ export interface GuiMessages {
     thinkingLevelAria: string;
     thinkingPrefix: string;
     thinkingLabels: Record<ThinkingLevel, string>;
+    permissionModeAria: string;
+    permissionModePrefix: string;
+    permissionModeLabels: Record<PermissionMode, string>;
+    permissionModeTitles: Record<PermissionMode, string>;
     steer: string;
     followUp: string;
     stop: string;
@@ -255,6 +259,20 @@ const EN_MESSAGES: GuiMessages = {
       high: "high",
       xhigh: "xhigh",
     },
+    permissionModeAria: "Permission mode",
+    permissionModePrefix: "Mode:",
+    permissionModeLabels: {
+      default: "default",
+      "read-only": "read-only",
+      "auto-edit": "auto-edit",
+      "full-auto": "full-auto",
+    },
+    permissionModeTitles: {
+      default: "Ask before writes, shell execution, network, and MCP",
+      "read-only": "Allow workspace reads & read-only commands; deny writes/exec/network/MCP",
+      "auto-edit": "Auto-approve workspace file edits; ask for shell/network/MCP",
+      "full-auto": "Auto-approve all tool calls without prompts",
+    },
     steer: "Steer",
     followUp: "Follow-up",
     stop: "Stop",
@@ -405,6 +423,20 @@ const ZH_MESSAGES: GuiMessages = {
       medium: "中",
       high: "高",
       xhigh: "极高",
+    },
+    permissionModeAria: "权限模式",
+    permissionModePrefix: "权限：",
+    permissionModeLabels: {
+      default: "默认",
+      "read-only": "只读",
+      "auto-edit": "自动编辑",
+      "full-auto": "完全自动",
+    },
+    permissionModeTitles: {
+      default: "写入、命令执行、网络与 MCP 操作前询问确认",
+      "read-only": "仅允许读取与只读命令；拒绝写入、变更执行、网络与 MCP",
+      "auto-edit": "自动允许工作区内文件编辑；变更命令、网络与 MCP 仍询问",
+      "full-auto": "自动批准所有工具调用，无需交互确认",
     },
     steer: "纠偏",
     followUp: "追加",

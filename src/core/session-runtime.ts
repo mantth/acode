@@ -1,4 +1,4 @@
-import type { AgentConfig } from "../config/types.js";
+import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { ContextBuilder } from "../context/builder.js";
 import type { ContextCompactor } from "../context/compactor.js";
 import { LOCALES, type Locale, pickText } from "../i18n/index.js";
@@ -35,6 +35,7 @@ import {
 import { type ToolApprovalHandler, ToolAuthorizer } from "./tool-authorizer.js";
 import {
   type AgentMessage,
+  type PermissionMode,
   THINKING_LEVELS,
   type ThinkingLevel,
   type ToolDefinition,
@@ -350,6 +351,18 @@ export class SessionRuntime implements AgentController {
       );
     }
     this.activeThinkingLevel = level;
+  }
+
+  getPermissionMode(): PermissionMode {
+    return this.authorizer.getMode();
+  }
+
+  setPermissionMode(mode: PermissionMode): void {
+    this.authorizer.setMode(mode);
+  }
+
+  getEffectivePermissions(): PermissionsConfig {
+    return this.authorizer.getEffectivePermissions();
   }
 
   getLocale(): Locale {

@@ -4,6 +4,8 @@ import type { GuiMessages } from "../i18n";
 import {
   type ListedModel,
   type Locale,
+  PERMISSION_MODES,
+  type PermissionMode,
   type SlashSuggestion,
   THINKING_LEVELS,
   type ThinkingLevel,
@@ -21,6 +23,7 @@ interface ComposerProps {
   providers: string[];
   models: ListedModel[];
   thinkingLevel: ThinkingLevel;
+  permissionMode: PermissionMode;
   refreshingModels: boolean;
   onSend: (text: string) => void;
   onSteer: (text: string) => void;
@@ -29,6 +32,7 @@ interface ComposerProps {
   onSelectModel: (provider: string, model: string) => void;
   onRefreshRemoteModels: () => void;
   onSelectThinking: (level: ThinkingLevel) => void;
+  onSelectPermissionMode: (mode: PermissionMode) => void;
 }
 
 export function Composer({
@@ -42,6 +46,7 @@ export function Composer({
   providers,
   models,
   thinkingLevel,
+  permissionMode,
   refreshingModels,
   onSend,
   onSteer,
@@ -50,6 +55,7 @@ export function Composer({
   onSelectModel,
   onRefreshRemoteModels,
   onSelectThinking,
+  onSelectPermissionMode,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
@@ -309,6 +315,20 @@ export function Composer({
                 {THINKING_LEVELS.map((lvl) => (
                   <option key={lvl} value={lvl}>
                     {t.thinkingPrefix} {t.thinkingLabels[lvl]}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className={`control-select perm-mode-${permissionMode}`}
+                aria-label={t.permissionModeAria}
+                title={t.permissionModeTitles[permissionMode]}
+                value={permissionMode}
+                onChange={(e) => onSelectPermissionMode(e.target.value as PermissionMode)}
+              >
+                {PERMISSION_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {t.permissionModePrefix} {t.permissionModeLabels[m]}
                   </option>
                 ))}
               </select>

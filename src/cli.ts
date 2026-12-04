@@ -2,7 +2,13 @@
 import { loadConfig } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
 import { SessionRuntime } from "./core/session-runtime.js";
-import { THINKING_LEVELS, type ThinkingLevel } from "./core/types.js";
+import {
+  normalizePermissionMode,
+  PERMISSION_MODES,
+  type PermissionMode,
+  THINKING_LEVELS,
+  type ThinkingLevel,
+} from "./core/types.js";
 import { LOCALES, type Locale, normalizeLocale } from "./i18n/index.js";
 import { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 import { createGuiPlugin } from "./ui/gui/gui-plugin.js";
@@ -17,6 +23,7 @@ interface CliArgs {
   sessionId?: string;
   frontend?: string;
   locale?: Locale;
+  permissionMode?: PermissionMode;
   host?: string;
   port?: number;
   configPath?: string;
@@ -38,6 +45,15 @@ function parseCliArgs(argv: string[]): CliArgs {
       args.version = true;
     } else if (token === "--auto-approve" || token === "-y") {
       args.autoApprove = true;
+    } else if ((token === "--permission-mode" || token === "--mode") && argv[i + 1]) {
+      const raw = argv[++i];
+      const normalized = normalizePermissionMode(raw);
+      if (!normalized) {
+        throw new Error(
+          `Invalid --permission-mode value "${raw ?? ""}". Expected one of: ${PERMISSION_MODES.join(", ")}`,
+        );
+      }
+      args.permissionMode = normalized;
     } else if ((token === "--provider" || token === "-P") && argv[i + 1]) {
       args.provider = argv[++i];
     } else if ((token === "--model" || token === "-m") && argv[i + 1]) {
@@ -100,22 +116,23 @@ function printHelp(locale: Locale = "en"): void {
   acode [选项] [提示词]
 
 选项:
-  -p, --print <prompt>     以无头打印模式运行单次提示并退出
-  -P, --provider <name>    LLM 提供商 (openai, openai-compat, openai-responses, deepseek, openrouter, ollama, anthropic, gemini)
-  -m, --model <model>      模型名称
-  -t, --thinking <level>   思考/推理强度 (off, low, medium, high, xhigh)
-      --base-url <url>     覆盖当前提供商的 API Base URL
-      --plugin <name|path> 启用内置可选插件 (如 deepseek-search) 或外部模块 (可重复)
-  -C, --cwd <dir>          工作区根目录 (默认: 当前目录)
-  -s, --session <id>       恢复或创建指定会话 ID
-      --frontend <name>    前端适配器插件名 (tui | gui, 默认: tui)
-      --lang <en|zh>       界面语言 (en | zh, 默认: en; 也可通过 ACODE_LANG 设置)
-      --host <host>        GUI 服务监听地址 (默认: 127.0.0.1)
-      --port <port>        GUI 服务监听端口 (默认: 3789)
-  -c, --config <path>      额外配置文件 JSON 路径
-  -y, --auto-approve       自动批准所有工具类别，无需交互确认
-  -v, --version            显示版本号
-  -h, --help               显示此帮助信息`);
+  -p, --print <prompt>         以无头打印模式运行单次提示并退出
+  -P, --provider <name>        LLM 提供商 (openai, openai-compat, openai-responses, deepseek, openrouter, ollama, anthropic, gemini)
+  -m, --model <model>          模型名称
+  -t, --thinking <level>       思考/推理强度 (off, low, medium, high, xhigh)
+      --base-url <url>         覆盖当前提供商的 API Base URL
+      --plugin <name|path>     启用内置可选插件 (如 deepseek-search) 或外部模块 (可重复)
+  -C, --cwd <dir>              工作区根目录 (默认: 当前目录)
+  -s, --session <id>           恢复或创建指定会话 ID
+      --frontend <name>        前端适配器插件名 (tui | gui, 默认: tui)
+      --lang <en|zh>           界面语言 (en | zh, 默认: en; 也可通过 ACODE_LANG 设置)
+      --permission-mode <mode> 权限模式 (default | read-only | auto-edit | full-auto; 也可通过 ACODE_PERMISSION_MODE 设置)
+      --host <host>            GUI 服务监听地址 (默认: 127.0.0.1)
+      --port <port>            GUI 服务监听端口 (默认: 3789)
+  -c, --config <path>          额外配置文件 JSON 路径
+  -y, --auto-approve           等同于 --permission-mode full-auto，自动批准所有工具调用
+  -v, --version                显示版本号
+  -h, --help                   显示此帮助信息`);
     return;
   }
 
@@ -125,22 +142,23 @@ Usage:
   acode [options] [prompt]
 
 Options:
-  -p, --print <prompt>     Run a single prompt in headless print mode and exit
-  -P, --provider <name>    LLM provider (openai, openai-compat, openai-responses, deepseek, openrouter, ollama, anthropic, gemini)
-  -m, --model <model>      Model name
-  -t, --thinking <level>   Thinking/reasoning effort (off, low, medium, high, xhigh)
-      --base-url <url>     Override API base URL for active provider
-      --plugin <name|path> Enable an optional plugin (e.g. deepseek-search) or external module (repeatable)
-  -C, --cwd <dir>          Workspace root directory (default: current directory)
-  -s, --session <id>       Resume or create a specific session ID
-      --frontend <name>    Frontend adapter plugin name (tui | gui, default: tui)
-      --lang <en|zh>       UI language (en | zh, default: en; also configurable via ACODE_LANG)
-      --host <host>        Bind host for GUI server (default: 127.0.0.1)
-      --port <port>        Listen port for GUI server (default: 3789)
-  -c, --config <path>      Additional config JSON file path
-  -y, --auto-approve       Auto-approve all tool categories without interactive prompts
-  -v, --version            Show version
-  -h, --help               Show this help message`);
+  -p, --print <prompt>         Run a single prompt in headless print mode and exit
+  -P, --provider <name>        LLM provider (openai, openai-compat, openai-responses, deepseek, openrouter, ollama, anthropic, gemini)
+  -m, --model <model>          Model name
+  -t, --thinking <level>       Thinking/reasoning effort (off, low, medium, high, xhigh)
+      --base-url <url>         Override API base URL for active provider
+      --plugin <name|path>     Enable an optional plugin (e.g. deepseek-search) or external module (repeatable)
+  -C, --cwd <dir>              Workspace root directory (default: current directory)
+  -s, --session <id>           Resume or create a specific session ID
+      --frontend <name>        Frontend adapter plugin name (tui | gui, default: tui)
+      --lang <en|zh>           UI language (en | zh, default: en; also configurable via ACODE_LANG)
+      --permission-mode <mode> Permission mode (default | read-only | auto-edit | full-auto; also via ACODE_PERMISSION_MODE)
+      --host <host>            Bind host for GUI server (default: 127.0.0.1)
+      --port <port>            Listen port for GUI server (default: 3789)
+  -c, --config <path>          Additional config JSON file path
+  -y, --auto-approve           Shorthand for --permission-mode full-auto (auto-approve all tool calls)
+  -v, --version                Show version
+  -h, --help                   Show this help message`);
 }
 
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -164,20 +182,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   if (parsed.thinking) overrides.thinkingLevel = parsed.thinking;
   if (parsed.frontend) overrides.frontend = parsed.frontend;
   if (parsed.locale) overrides.locale = parsed.locale;
+  if (parsed.permissionMode) overrides.permissionMode = parsed.permissionMode;
   if (parsed.autoApprove) {
-    overrides.permissions = {
-      read: "allow",
-      memory: "allow",
-      write: "allow",
-      execute: "allow",
-      executeReadOnly: "allow",
-      network: "allow",
-      mcp: "allow",
-      custom: "allow",
-      outsideWorkspaceRead: "allow",
-      outsideWorkspaceWrite: "allow",
-      allowedExternalRoots: [],
-    };
+    overrides.permissionMode = "full-auto";
   }
 
   const workspaceRoot = parsed.cwd ?? process.cwd();

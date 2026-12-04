@@ -80,6 +80,40 @@ export type ToolCategory = "read" | "write" | "execute" | "network" | "memory" |
 
 export type PermissionPolicy = "allow" | "ask" | "deny";
 
+export const PERMISSION_MODES = ["default", "read-only", "auto-edit", "full-auto"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+const PERMISSION_MODE_ALIASES: Record<string, PermissionMode> = {
+  default: "default",
+  ask: "default",
+  standard: "default",
+  normal: "default",
+  "read-only": "read-only",
+  readonly: "read-only",
+  ro: "read-only",
+  plan: "read-only",
+  "auto-edit": "auto-edit",
+  autoedit: "auto-edit",
+  edit: "auto-edit",
+  "full-auto": "full-auto",
+  fullauto: "full-auto",
+  full: "full-auto",
+  auto: "full-auto",
+  "auto-approve": "full-auto",
+  yolo: "full-auto",
+};
+
+export function normalizePermissionMode(raw?: string | null): PermissionMode | undefined {
+  if (!raw) return undefined;
+  const key = raw.trim().toLowerCase().replace(/_/g, "-");
+  return PERMISSION_MODE_ALIASES[key];
+}
+
+export function nextPermissionMode(current: PermissionMode): PermissionMode {
+  const idx = PERMISSION_MODES.indexOf(current);
+  return PERMISSION_MODES[(idx + 1) % PERMISSION_MODES.length] ?? "default";
+}
+
 export interface ToolApprovalRequest {
   sessionId: string;
   workspaceId: string;

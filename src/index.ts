@@ -19,6 +19,7 @@ export {
   ModelConfigObjectSchema,
   type ModelEntry,
   ModelEntrySchema,
+  PermissionModeSchema,
   type PermissionsConfig,
   type ProviderConfig,
   type ProviderProtocol,
