@@ -26,8 +26,8 @@ describe("Workspace Permissions, Symlink Escape Guard, External R/W & Bash Polic
   }
 
   it("detects and blocks symlink escapes for both existing files and not-yet-created files", () => {
-    const wsRoot = makeTempDir("ateam-sym-ws-");
-    const externalDir = makeTempDir("ateam-sym-ext-");
+    const wsRoot = makeTempDir("acode-sym-ws-");
+    const externalDir = makeTempDir("acode-sym-ext-");
     const secretFile = join(externalDir, "secret.txt");
     writeFileSync(secretFile, "TOP_SECRET", "utf8");
 
@@ -113,10 +113,10 @@ describe("Workspace Permissions, Symlink Escape Guard, External R/W & Bash Polic
   });
 
   it("supports outside-workspace read/write with explicit approval, blocks unauthorized/headless escapes, and separates bash approval tiers", async () => {
-    const homeDir = makeTempDir("ateam-perm-home-");
-    const wsRoot = makeTempDir("ateam-perm-ws-");
-    const extDepDir = makeTempDir("ateam-perm-dep-");
-    const otherExtDir = makeTempDir("ateam-perm-other-");
+    const homeDir = makeTempDir("acode-perm-home-");
+    const wsRoot = makeTempDir("acode-perm-ws-");
+    const extDepDir = makeTempDir("acode-perm-dep-");
+    const otherExtDir = makeTempDir("acode-perm-other-");
 
     const depFile = join(extDepDir, "types.d.ts");
     const depFile2 = join(extDepDir, "extra.d.ts");

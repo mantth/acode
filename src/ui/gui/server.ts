@@ -749,9 +749,9 @@ export class GuiServer {
     if (!existsSync(indexPath)) {
       const fallback = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>ateam GUI — Assets Not Built</title></head>
+<head><meta charset="utf-8"><title>acode GUI — Assets Not Built</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:0 20px;line-height:1.6;">
-  <h1>ateam GUI assets not found</h1>
+  <h1>acode GUI assets not found</h1>
   <p>Run <code>pnpm build:gui</code> (or <code>pnpm build</code>) to compile the Web UI into <code>dist/ui/gui/</code>, then refresh this page.</p>
 </body>
 </html>`;
@@ -783,7 +783,7 @@ export class GuiServer {
     if (filePath === indexPath) {
       let html = readFileSync(indexPath, "utf8");
       if (this.requireAuth) {
-        const metaTag = `<meta name="ateam-token" content="${escapeHtmlAttr(this.authToken)}" />`;
+        const metaTag = `<meta name="acode-token" content="${escapeHtmlAttr(this.authToken)}" />`;
         html = html.includes("</head>")
           ? html.replace("</head>", `  ${metaTag}\n  </head>`)
           : `${metaTag}\n${html}`;

@@ -1,5 +1,5 @@
 {
-  "name": "ateam",
+  "name": "acode",
   "version": "0.1.0",
   "description": "A general-purpose TypeScript agent",
   "type": "module",
@@ -10,7 +10,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "ateam": "./dist/cli.js"
+    "acode": "./dist/cli.js"
   },
   "scripts": {
     "dev": "tsx src/cli.ts",

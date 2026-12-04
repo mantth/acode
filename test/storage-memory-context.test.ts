@@ -34,9 +34,9 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
   }
 
   it("isolates sessions across workspaces, supports fork and JSONL->SQLite index rebuild", () => {
-    const homeDir = makeTempDir("ateam-home-");
-    const wsRootA = makeTempDir("ateam-ws-a-");
-    const wsRootB = makeTempDir("ateam-ws-b-");
+    const homeDir = makeTempDir("acode-home-");
+    const wsRootA = makeTempDir("acode-ws-a-");
+    const wsRootB = makeTempDir("acode-ws-b-");
 
     const wsA = createWorkspaceContext(wsRootA, homeDir);
     const wsB = createWorkspaceContext(wsRootB, homeDir);
@@ -92,9 +92,9 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
   });
 
   it("enforces L1/L2/L3 multi-layer memory isolation and workspace path boundaries", () => {
-    const homeDir = makeTempDir("ateam-mem-home-");
-    const wsRootA = makeTempDir("ateam-mem-ws-a-");
-    const wsRootB = makeTempDir("ateam-mem-ws-b-");
+    const homeDir = makeTempDir("acode-mem-home-");
+    const wsRootA = makeTempDir("acode-mem-ws-a-");
+    const wsRootB = makeTempDir("acode-mem-ws-b-");
     const wsA = createWorkspaceContext(wsRootA, homeDir);
     const wsB = createWorkspaceContext(wsRootB, homeDir);
     const sqlite = new SqliteStore(wsA.dbPath);
@@ -145,9 +145,9 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
   });
 
   it("builds cache-friendly context with AGENTS.md + recalled memory and performs non-destructive compaction", async () => {
-    const homeDir = makeTempDir("ateam-ctx-home-");
-    const wsRoot = makeTempDir("ateam-ctx-ws-");
-    mkdirSync(join(wsRoot, ".ateam"), { recursive: true });
+    const homeDir = makeTempDir("acode-ctx-home-");
+    const wsRoot = makeTempDir("acode-ctx-ws-");
+    mkdirSync(join(wsRoot, ".acode"), { recursive: true });
     writeFileSync(join(wsRoot, "AGENTS.md"), "Always use strict TypeScript and ESM.", "utf8");
 
     const ws = createWorkspaceContext(wsRoot, homeDir);
@@ -293,8 +293,8 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
   });
 
   it("automatically consolidates durable memories during SessionRuntime.compact() and skips duplicates", async () => {
-    const homeDir = makeTempDir("ateam-cons-home-");
-    const wsRoot = makeTempDir("ateam-cons-ws-");
+    const homeDir = makeTempDir("acode-cons-home-");
+    const wsRoot = makeTempDir("acode-cons-ws-");
 
     const mockProvider: LLMProvider = {
       name: "mock-cons",

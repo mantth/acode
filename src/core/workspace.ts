@@ -35,7 +35,7 @@ export function createWorkspaceContext(workspaceRoot: string, homeDir: string): 
   const workspaceDataDir = join(normalizedHome, "workspaces", workspaceId);
   const sessionsDir = join(workspaceDataDir, "sessions");
   const scratchRootDir = join(workspaceDataDir, "scratch");
-  const dbPath = join(normalizedHome, "ateam.db");
+  const dbPath = join(normalizedHome, "acode.db");
 
   mkdirSync(sessionsDir, { recursive: true });
   mkdirSync(scratchRootDir, { recursive: true });

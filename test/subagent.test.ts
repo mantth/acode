@@ -25,8 +25,8 @@ describe("Sub-Agent Derivation (SubAgentManager + spawn_subagent / spawn_subagen
   }
 
   it("spawns an isolated read-only research sub-agent via tool call, tracks lineage, and emits events", async () => {
-    const homeDir = makeTempDir("ateam-sub-home-");
-    const wsRoot = makeTempDir("ateam-sub-ws-");
+    const homeDir = makeTempDir("acode-sub-home-");
+    const wsRoot = makeTempDir("acode-sub-ws-");
     writeFileSync(join(wsRoot, "notes.txt"), "SECRET_LINE=42\n", "utf8");
 
     let childToolNames: string[] = [];
@@ -152,8 +152,8 @@ describe("Sub-Agent Derivation (SubAgentManager + spawn_subagent / spawn_subagen
   });
 
   it("runs spawn_subagents in parallel with bounded maxConcurrent and supports model overrides", async () => {
-    const homeDir = makeTempDir("ateam-sub-par-home-");
-    const wsRoot = makeTempDir("ateam-sub-par-ws-");
+    const homeDir = makeTempDir("acode-sub-par-home-");
+    const wsRoot = makeTempDir("acode-sub-par-ws-");
 
     let inFlight = 0;
     let peakInFlight = 0;
@@ -229,8 +229,8 @@ describe("Sub-Agent Derivation (SubAgentManager + spawn_subagent / spawn_subagen
   });
 
   it("enforces maxDepth recursion guard and cascades parent AbortSignal", async () => {
-    const homeDir = makeTempDir("ateam-sub-guard-home-");
-    const wsRoot = makeTempDir("ateam-sub-guard-ws-");
+    const homeDir = makeTempDir("acode-sub-guard-home-");
+    const wsRoot = makeTempDir("acode-sub-guard-ws-");
 
     let depth1Tools: string[] = [];
 

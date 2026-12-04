@@ -45,8 +45,8 @@ disable-model-invocation: true
   });
 
   it("loads skills progressively (Tier 1 index only in prompt, Tier 2 via skill_load, Tier 3 via skill_read_resource) with workspace override & path confinement", async () => {
-    const homeDir = makeTempDir("ateam-skills-home-");
-    const wsRoot = makeTempDir("ateam-skills-ws-");
+    const homeDir = makeTempDir("acode-skills-home-");
+    const wsRoot = makeTempDir("acode-skills-ws-");
 
     // Global skill (will be overridden by workspace skill of same name)
     const globalSkillDir = join(homeDir, "skills", "deploy-helper");
@@ -58,7 +58,7 @@ disable-model-invocation: true
     );
 
     // Workspace skill overriding global + bundled Tier 3 resource
-    const wsSkillDir = join(wsRoot, ".ateam", "skills", "deploy-helper");
+    const wsSkillDir = join(wsRoot, ".acode", "skills", "deploy-helper");
     mkdirSync(join(wsSkillDir, "references"), { recursive: true });
     writeFileSync(
       join(wsSkillDir, "SKILL.md"),

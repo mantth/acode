@@ -30,7 +30,7 @@ import type {
 
 function readInitialTheme(): ThemePreference {
   try {
-    const stored = localStorage.getItem("ateam-theme");
+    const stored = localStorage.getItem("acode-theme");
     if (stored === "light" || stored === "dark" || stored === "system") {
       return stored;
     }
@@ -78,7 +78,7 @@ export function App() {
     };
     apply();
     try {
-      localStorage.setItem("ateam-theme", themePref);
+      localStorage.setItem("acode-theme", themePref);
     } catch {
       // ignore
     }
@@ -485,8 +485,8 @@ export function App() {
           </button>
 
           <div className="brand">
-            <span className="brand-mark">at</span>
-            <span>ateam</span>
+            <span className="brand-mark">ac</span>
+            <span>acode</span>
           </div>
 
           {snapshot && (

@@ -213,8 +213,8 @@ describe("DeepSeek web_search & web_fetch tools", () => {
   });
 
   it("is opt-in: disabled by default in SessionRuntime and enabled via config.plugins: ['deepseek-search']", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "ateam-ds-home-"));
-    const wsRoot = mkdtempSync(join(tmpdir(), "ateam-ds-ws-"));
+    const homeDir = mkdtempSync(join(tmpdir(), "acode-ds-home-"));
+    const wsRoot = mkdtempSync(join(tmpdir(), "acode-ds-ws-"));
     tempDirs.push(homeDir, wsRoot);
 
     // 1. Default runtime should NOT register web_search / web_fetch

@@ -29,7 +29,7 @@ const TUI_EXTRA_COMMANDS: SlashCommand[] = [
   {
     name: "exit",
     aliases: ["quit"],
-    description: "Exit ateam TUI cleanly",
+    description: "Exit acode TUI cleanly",
     execute() {},
   },
 ];

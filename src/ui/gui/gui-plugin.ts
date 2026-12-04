@@ -7,7 +7,7 @@ export interface GuiPluginOptions extends GuiServerOptions {
 }
 
 /**
- * Local Web GUI FrontendAdapter (`ateam --frontend gui`).
+ * Local Web GUI FrontendAdapter (`acode --frontend gui`).
  * Serves the cross-platform Antigravity-style React workbench over local HTTP + SSE.
  */
 export class GuiFrontendAdapter implements FrontendAdapter {
@@ -32,7 +32,7 @@ export class GuiFrontendAdapter implements FrontendAdapter {
     if (this.options.logStartup !== false) {
       const session = controller.getSessionInfo();
       console.log("");
-      console.log("  ateam — A Simple General-Purpose Agent (GUI)");
+      console.log("  acode — A Simple General-Purpose Agent (GUI)");
       console.log(`  Local URL : ${info.url}`);
       console.log(`  Workspace : ${controller.getWorkspaceRoot()}`);
       console.log(
@@ -79,7 +79,7 @@ export class GuiFrontendAdapter implements FrontendAdapter {
 
 export function createGuiPlugin(options?: GuiPluginOptions): AgentPlugin {
   return {
-    name: "ateam-gui",
+    name: "acode-gui",
     version: "0.1.0",
     description: "Cross-platform Antigravity-style Web GUI frontend plugin",
     setup(api) {

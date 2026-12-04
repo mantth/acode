@@ -19,7 +19,7 @@ export function loadWorkspaceInstructions(
   const candidates: Array<{ path: string; scope: "global" | "workspace" }> = [
     { path: join(resolve(homeDir), "AGENTS.md"), scope: "global" },
     { path: join(resolve(workspaceRoot), "AGENTS.md"), scope: "workspace" },
-    { path: join(resolve(workspaceRoot), ".ateam", "AGENTS.md"), scope: "workspace" },
+    { path: join(resolve(workspaceRoot), ".acode", "AGENTS.md"), scope: "workspace" },
     { path: join(resolve(workspaceRoot), "CLAUDE.md"), scope: "workspace" },
     { path: join(resolve(workspaceRoot), ".claude", "CLAUDE.md"), scope: "workspace" },
   ];

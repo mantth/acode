@@ -170,12 +170,12 @@ export function resolveHomeDir(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   if (explicitHome) return resolve(explicitHome);
-  if (env.ATEAM_HOME) return resolve(env.ATEAM_HOME);
-  return join(homedir(), ".ateam");
+  if (env.ACODE_HOME) return resolve(env.ACODE_HOME);
+  return join(homedir(), ".acode");
 }
 
 function inferDefaultProviderFromEnv(env: NodeJS.ProcessEnv): string | undefined {
-  if (env.ATEAM_PROVIDER) return env.ATEAM_PROVIDER;
+  if (env.ACODE_PROVIDER) return env.ACODE_PROVIDER;
   if (env.OPENAI_API_KEY) return "openai";
   if (env.ANTHROPIC_API_KEY) return "anthropic";
   if (env.GEMINI_API_KEY) return "gemini";
@@ -190,7 +190,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   const workspaceRoot = resolve(options.workspaceRoot ?? process.cwd());
 
   const globalConfigPath = join(homeDir, "config.json");
-  const projectConfigPath = join(workspaceRoot, ".ateam", "config.json");
+  const projectConfigPath = join(workspaceRoot, ".acode", "config.json");
 
   let merged: Record<string, unknown> = {
     homeDir,
@@ -225,28 +225,28 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   if (inferredProvider && !merged.defaultProvider) {
     merged.defaultProvider = inferredProvider;
   }
-  if (env.ATEAM_PROVIDER) {
-    merged.defaultProvider = env.ATEAM_PROVIDER;
+  if (env.ACODE_PROVIDER) {
+    merged.defaultProvider = env.ACODE_PROVIDER;
   }
-  if (env.ATEAM_MODEL) {
-    merged.defaultModel = env.ATEAM_MODEL;
+  if (env.ACODE_MODEL) {
+    merged.defaultModel = env.ACODE_MODEL;
   }
-  if (env.ATEAM_THINKING) {
-    merged.thinkingLevel = env.ATEAM_THINKING.trim().toLowerCase();
+  if (env.ACODE_THINKING) {
+    merged.thinkingLevel = env.ACODE_THINKING.trim().toLowerCase();
   }
-  if (env.ATEAM_BASE_URL) {
+  if (env.ACODE_BASE_URL) {
     const activeProvider = String(merged.defaultProvider ?? "openai");
     merged = deepMerge(merged, {
       providers: {
-        [activeProvider]: { baseUrl: env.ATEAM_BASE_URL, preferRemoteModels: true },
+        [activeProvider]: { baseUrl: env.ACODE_BASE_URL, preferRemoteModels: true },
       },
     });
   }
-  if (env.ATEAM_API_KEY) {
+  if (env.ACODE_API_KEY) {
     const activeProvider = String(merged.defaultProvider ?? "openai");
     merged = deepMerge(merged, {
       providers: {
-        [activeProvider]: { apiKey: env.ATEAM_API_KEY },
+        [activeProvider]: { apiKey: env.ACODE_API_KEY },
       },
     });
   }
@@ -261,7 +261,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   const providerCfg = parsed.providers[parsed.defaultProvider];
   if (
     providerCfg?.defaultModel &&
-    !env.ATEAM_MODEL &&
+    !env.ACODE_MODEL &&
     !options.overrides?.defaultModel &&
     merged.defaultModel === undefined
   ) {

@@ -12,7 +12,7 @@ import type {
 } from "../types";
 
 function readAuthToken(): string {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="ateam-token"]');
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="acode-token"]');
   return meta?.content ?? "";
 }
 

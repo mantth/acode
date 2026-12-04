@@ -233,7 +233,7 @@ export function discoverSkills(options: DiscoverSkillsOptions): SkillMetadata[] 
   const roots: Array<{ dir: string; scope: SkillScope }> = [
     { dir: join(home, "skills"), scope: "global" },
     { dir: join(resolve(home, ".."), ".agents", "skills"), scope: "global" },
-    { dir: join(ws, ".ateam", "skills"), scope: "workspace" },
+    { dir: join(ws, ".acode", "skills"), scope: "workspace" },
     { dir: join(ws, ".agents", "skills"), scope: "workspace" },
     { dir: join(ws, ".claude", "skills"), scope: "workspace" },
     ...(options.extraDirs ?? []).map((d) => ({

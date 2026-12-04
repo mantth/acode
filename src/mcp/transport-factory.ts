@@ -13,7 +13,7 @@ export interface ConnectedMCPClient {
 }
 
 const CLIENT_INFO = {
-  name: "ateam",
+  name: "acode",
   version: "0.1.0",
 };
 

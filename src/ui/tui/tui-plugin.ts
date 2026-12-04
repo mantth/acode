@@ -31,7 +31,7 @@ export interface TuiFrontendOptions {
   collapseThinking?: boolean;
 }
 
-const PROMPT_PLAIN = "ateam> ";
+const PROMPT_PLAIN = "acode> ";
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
 interface PromptGeometry {
@@ -242,7 +242,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       input: this.input,
       output: this.output,
       terminal: isTTY,
-      prompt: `${ansi.cyan("ateam>")} `,
+      prompt: `${ansi.cyan("acode>")} `,
       completer: createSlashCompleter(controller),
     });
     this.rl = rl;
@@ -557,7 +557,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     const ruleWidth = Math.min(this.getColumns(), 96);
     this.writeLine(horizontalRule(ruleWidth));
     this.writeLine(
-      `${ansi.bold(ansi.cyan("ateam"))} ${ansi.dim("— A Simple General-Purpose Agent")}`,
+      `${ansi.bold(ansi.cyan("acode"))} ${ansi.dim("— A Simple General-Purpose Agent")}`,
     );
     this.writeLine(
       `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.provider}/${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`,

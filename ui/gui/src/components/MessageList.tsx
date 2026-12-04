@@ -181,8 +181,8 @@ export function MessageList({
     <div className="messages-scroll">
       {isEmpty ? (
         <div className="welcome-state">
-          <div className="welcome-badge">at</div>
-          <h1 className="welcome-title">ateam</h1>
+          <div className="welcome-badge">ac</div>
+          <h1 className="welcome-title">acode</h1>
           <p className="welcome-sub">
             A Simple General-Purpose Agent — type a task or press{" "}
             <code className="md-inline-code">/</code> for commands.

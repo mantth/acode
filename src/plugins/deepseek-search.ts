@@ -112,7 +112,7 @@ function resolveDeepSeekCredentials(
     };
   }
 
-  // Fallback: user may be testing DeepSeek via OPENAI_BASE_URL / ATEAM_BASE_URL + OPENAI_API_KEY
+  // Fallback: user may be testing DeepSeek via OPENAI_BASE_URL / ACODE_BASE_URL + OPENAI_API_KEY
   const activeCfg = config.providers[activeProviderName];
   if (activeCfg) {
     const activeKey = resolveProviderApiKey(activeCfg, env);

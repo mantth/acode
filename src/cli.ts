@@ -82,10 +82,10 @@ function parseCliArgs(argv: string[]): CliArgs {
 }
 
 function printHelp(): void {
-  console.log(`ateam — General-Purpose TypeScript Agent
+  console.log(`acode — General-Purpose TypeScript Agent
 
 Usage:
-  ateam [options] [prompt]
+  acode [options] [prompt]
 
 Options:
   -p, --print <prompt>     Run a single prompt in headless print mode and exit
@@ -114,7 +114,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   }
 
   if (parsed.version) {
-    console.log("ateam 0.1.0");
+    console.log("acode 0.1.0");
     return;
   }
 

@@ -87,7 +87,7 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
 
       const result = await registry.execute(
         "mcp__remote_stateless__ping",
-        { name: "ateam" },
+        { name: "acode" },
         {
           sessionId: "s1",
           workspaceId: "w1",
@@ -97,7 +97,7 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
         },
       );
       expect(result.isError).toBe(false);
-      expect(result.content).toBe("pong:stateless:ateam");
+      expect(result.content).toBe("pong:stateless:acode");
     } finally {
       await manager.disconnectAll();
     }

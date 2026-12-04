@@ -35,8 +35,8 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
   }
 
   it("supports custom tools, hooks, commands, and pluggable frontend adapters (e.g. Web alongside TUI)", async () => {
-    const homeDir = makeTempDir("ateam-plug-home-");
-    const wsRoot = makeTempDir("ateam-plug-ws-");
+    const homeDir = makeTempDir("acode-plug-home-");
+    const wsRoot = makeTempDir("acode-plug-ws-");
 
     let capturedContextSystem = "";
     let customWebStarted = false;
@@ -226,7 +226,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       input.end();
       await runPromise;
 
-      expect(rendered).toContain("ateam");
+      expect(rendered).toContain("acode");
       expect(rendered).toContain("Available commands:");
     } finally {
       await runtime.dispose();
@@ -310,8 +310,8 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
     }
 
     // Verify TTY resize event clears and cleanly re-renders hints at the narrower width
-    const homeDir = makeTempDir("ateam-resize-home-");
-    const wsRoot = makeTempDir("ateam-resize-ws-");
+    const homeDir = makeTempDir("acode-resize-home-");
+    const wsRoot = makeTempDir("acode-resize-ws-");
     const mockProvider: LLMProvider = {
       name: "mock",
       protocol: "mock",
@@ -386,8 +386,8 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
   });
 
   it("auto-collapses thinking into a single summary line and expands on Ctrl+O or /thinking show", async () => {
-    const homeDir = makeTempDir("ateam-think-home-");
-    const wsRoot = makeTempDir("ateam-think-ws-");
+    const homeDir = makeTempDir("acode-think-home-");
+    const wsRoot = makeTempDir("acode-think-ws-");
 
     const mockProvider: LLMProvider = {
       name: "mock-think",
@@ -468,8 +468,8 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
   });
 
   it("resolves incomplete slash commands on Enter using top match or Up/Down selection", async () => {
-    const homeDir = makeTempDir("ateam-slash-enter-home-");
-    const wsRoot = makeTempDir("ateam-slash-enter-ws-");
+    const homeDir = makeTempDir("acode-slash-enter-home-");
+    const wsRoot = makeTempDir("acode-slash-enter-ws-");
 
     const mockProvider: LLMProvider = {
       name: "mock-se",

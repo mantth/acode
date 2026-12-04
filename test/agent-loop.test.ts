@@ -43,7 +43,7 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
   });
 
   function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), "ateam-loop-"));
+    const dir = mkdtempSync(join(tmpdir(), "acode-loop-"));
     tempDirs.push(dir);
     return dir;
   }

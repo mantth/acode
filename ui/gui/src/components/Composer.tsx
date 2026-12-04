@@ -225,7 +225,7 @@ export function Composer({
             placeholder={
               isRunning
                 ? "Type to steer or queue a follow-up..."
-                : "Ask ateam anything, or type / for commands..."
+                : "Ask acode anything, or type / for commands..."
             }
             value={value}
             onChange={(e) => {

@@ -1,4 +1,4 @@
-# ateam
+# acode
 
 A general-purpose TypeScript AI agent built in a single-package modular architecture, inspired by **pi agent** and **Claude Code**.
 
@@ -59,7 +59,7 @@ pnpm build
 pnpm dev --frontend gui --port 3789
 ```
 
-## Configuration (`.ateam/config.json` or `~/.ateam/config.json`)
+## Configuration (`.acode/config.json` or `~/.acode/config.json`)
 
 ```json
 {

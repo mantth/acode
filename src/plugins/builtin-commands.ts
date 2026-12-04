@@ -423,7 +423,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const all = controller.skills.list();
           if (all.length === 0) {
             print(
-              "No skills discovered. Place SKILL.md files under .ateam/skills/<name>/SKILL.md or ~/.ateam/skills/<name>/SKILL.md.",
+              "No skills discovered. Place SKILL.md files under .acode/skills/<name>/SKILL.md or ~/.acode/skills/<name>/SKILL.md.",
             );
             return;
           }
@@ -500,7 +500,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
       execute({ controller, print }) {
         const servers = controller.listMcpServers();
         if (servers.length === 0) {
-          print("No MCP servers configured. Add entries under mcpServers in .ateam/config.json.");
+          print("No MCP servers configured. Add entries under mcpServers in .acode/config.json.");
           return;
         }
         print(

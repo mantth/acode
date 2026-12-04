@@ -207,7 +207,7 @@ describe("LLM Providers (native fetch + SSE)", () => {
     const events: LLMStreamEvent[] = [];
     for await (const ev of provider.stream({
       model: "gpt-4o",
-      systemPrompt: "You are ateam.",
+      systemPrompt: "You are acode.",
       messages: [
         createUserMessage("u1", "Inspect package.json"),
         {
@@ -231,7 +231,7 @@ describe("LLM Providers (native fetch + SSE)", () => {
               type: "tool_result",
               toolCallId: "call_prev",
               toolName: "read",
-              content: '{"name":"ateam"}',
+              content: '{"name":"acode"}',
             },
           ],
           createdAt: new Date().toISOString(),
@@ -250,7 +250,7 @@ describe("LLM Providers (native fetch + SSE)", () => {
     }
 
     expect(capturedUrl).toBe("https://responses.example.com/v1/responses");
-    expect(capturedBody.instructions).toBe("You are ateam.");
+    expect(capturedBody.instructions).toBe("You are acode.");
     expect(capturedBody.store).toBe(false);
     expect(capturedBody.reasoning).toEqual({ effort: "medium", summary: "auto" });
     // Verify flat Responses API tool format

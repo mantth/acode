@@ -27,17 +27,17 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
   }
 
   it("enforces bearer auth, injects token into index.html, serves state/hints/mutations, and streams SSE with interactive approval", async () => {
-    const homeDir = makeTempDir("ateam-gui-home-");
-    const wsRoot = makeTempDir("ateam-gui-ws-");
-    const staticDir = makeTempDir("ateam-gui-static-");
+    const homeDir = makeTempDir("acode-gui-home-");
+    const wsRoot = makeTempDir("acode-gui-ws-");
+    const staticDir = makeTempDir("acode-gui-static-");
 
     writeFileSync(
       join(staticDir, "index.html"),
-      "<!doctype html><html><head><title>ateam</title></head><body><div id='root'></div></body></html>",
+      "<!doctype html><html><head><title>acode</title></head><body><div id='root'></div></body></html>",
       "utf8",
     );
 
-    const skillDir = join(wsRoot, ".ateam", "skills", "demo-skill");
+    const skillDir = join(wsRoot, ".acode", "skills", "demo-skill");
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, "SKILL.md"),
@@ -141,7 +141,7 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       const htmlRes = await fetch(`${url}/`);
       expect(htmlRes.status).toBe(200);
       const html = await htmlRes.text();
-      expect(html).toContain(`<meta name="ateam-token" content="${server.token}" />`);
+      expect(html).toContain(`<meta name="acode-token" content="${server.token}" />`);
 
       // 2. Unauthorized API request returns 401
       const unauth = await fetch(`${url}/api/state`);

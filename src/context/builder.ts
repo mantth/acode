@@ -9,7 +9,7 @@ import {
 import type { SkillManager } from "../skills/manager.js";
 import { evaluateTokenBudget, type TokenBudgetSummary } from "./token-budget.js";
 
-export const DEFAULT_SYSTEM_PROMPT = `You are ateam, a capable general-purpose AI agent running inside the user's workspace.
+export const DEFAULT_SYSTEM_PROMPT = `You are acode, a capable general-purpose AI agent running inside the user's workspace.
 - Use available tools carefully and verify changes before claiming completion.
 - Keep responses concise, accurate, and well-structured.
 - When you discover durable project conventions, user preferences, or critical architectural decisions, consider persisting them via memory_save so future turns/sessions benefit.
