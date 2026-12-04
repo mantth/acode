@@ -144,9 +144,24 @@ export class SubAgentManager {
     }
 
     const role = (options.role ?? "worker").trim() || "worker";
-    const readOnly = options.readOnly ?? role === "research";
-    const providerName = options.provider ?? parentCtx.defaultProvider;
-    const model = options.model ?? parentCtx.defaultModel;
+    const roleCfg = subCfg.roles?.[role];
+    const readOnly = options.readOnly ?? roleCfg?.readOnly ?? role === "research";
+    const allowedTools = options.allowedTools ?? roleCfg?.allowedTools;
+    const providerName =
+      options.provider ?? roleCfg?.provider ?? subCfg.defaultProvider ?? parentCtx.defaultProvider;
+    const explicitModel = options.model ?? roleCfg?.model ?? subCfg.defaultModel;
+    const model =
+      explicitModel ??
+      (providerName !== parentCtx.defaultProvider
+        ? this.deps.config.providers[providerName]?.defaultModel
+        : undefined) ??
+      parentCtx.defaultModel;
+    const resolvedThinkingLevel: ThinkingLevel =
+      options.thinkingLevel ??
+      roleCfg?.thinkingLevel ??
+      subCfg.defaultThinkingLevel ??
+      parentCtx.defaultThinkingLevel ??
+      this.deps.config.thinkingLevel;
 
     // Validate provider before creating session
     this.deps.providerRegistry.get(providerName);
@@ -166,7 +181,7 @@ export class SubAgentManager {
     const childEventBus = new AgentEventBus();
     const scopedTools = this.buildScopedToolRegistry({
       readOnly,
-      allowedTools: options.allowedTools,
+      allowedTools,
       childSessionId: subSessionId,
       childDepth: nextDepth,
       providerName,
@@ -207,8 +222,11 @@ export class SubAgentManager {
       workspaceId,
       workspaceRoot: this.deps.workspace.workspaceRoot,
       scratchDir,
-      maxInnerSteps: options.maxInnerSteps ?? subCfg.defaultMaxInnerSteps,
-      maxToolCallsPerTurn: options.maxToolCallsPerTurn ?? subCfg.defaultMaxToolCallsPerTurn,
+      maxInnerSteps: options.maxInnerSteps ?? roleCfg?.maxInnerSteps ?? subCfg.defaultMaxInnerSteps,
+      maxToolCallsPerTurn:
+        options.maxToolCallsPerTurn ??
+        roleCfg?.maxToolCallsPerTurn ??
+        subCfg.defaultMaxToolCallsPerTurn,
       maxConsecutiveToolErrors: this.deps.config.maxConsecutiveToolErrors,
       toolOutputMaxBytes: this.deps.config.context.toolOutputMaxBytes,
       toolOutputMaxLines: this.deps.config.context.toolOutputMaxLines,
@@ -220,13 +238,11 @@ export class SubAgentManager {
         model,
       }),
       buildLLMRequest: (signal: AbortSignal) => {
-        const effectiveThinking: ThinkingLevel =
-          options.thinkingLevel ?? parentCtx.defaultThinkingLevel ?? this.deps.config.thinkingLevel;
         return this.deps.requestPipeline.prepare({
           sessionId: subSessionId,
           providerName,
           model,
-          thinkingLevel: effectiveThinking,
+          thinkingLevel: resolvedThinkingLevel,
           tools: scopedTools.toLLMSchemas(),
           signal,
           leadingSegments: [{ text: subDirective, cacheable: false }],

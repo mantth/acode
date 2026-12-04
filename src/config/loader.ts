@@ -131,8 +131,9 @@ export interface LoadConfigOptions {
   configPath?: string;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
-  overrides?: Omit<Partial<AgentConfig>, "permissions"> & {
+  overrides?: Omit<Partial<AgentConfig>, "permissions" | "subAgents"> & {
     permissions?: Partial<AgentConfig["permissions"]>;
+    subAgents?: Partial<AgentConfig["subAgents"]>;
   };
 }
 
@@ -243,6 +244,19 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   const envPermissionMode = normalizePermissionMode(env.ACODE_PERMISSION_MODE);
   if (envPermissionMode) {
     merged.permissionMode = envPermissionMode;
+  }
+  const envSubAgents: Record<string, unknown> = {};
+  if (env.ACODE_SUBAGENT_PROVIDER) {
+    envSubAgents.defaultProvider = env.ACODE_SUBAGENT_PROVIDER.trim();
+  }
+  if (env.ACODE_SUBAGENT_MODEL) {
+    envSubAgents.defaultModel = env.ACODE_SUBAGENT_MODEL.trim();
+  }
+  if (env.ACODE_SUBAGENT_THINKING) {
+    envSubAgents.defaultThinkingLevel = env.ACODE_SUBAGENT_THINKING.trim().toLowerCase();
+  }
+  if (Object.keys(envSubAgents).length > 0) {
+    merged = deepMerge(merged, { subAgents: envSubAgents });
   }
   if (env.ACODE_BASE_URL) {
     const activeProvider = String(merged.defaultProvider ?? "openai");

@@ -306,4 +306,96 @@ describe("Sub-Agent Derivation (SubAgentManager + spawn_subagent / spawn_subagen
       await runtime.dispose();
     }
   });
+
+  it("resolves sub-agent provider, model, and thinkingLevel from config defaults, per-role overrides, and env vars", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-subagent-cfg-"));
+    tempDirs.push(tmpBase);
+
+    const observed: Array<{ model: string; thinkingLevel?: string }> = [];
+    const mockProvider: LLMProvider = {
+      name: "mock-sub-cfg",
+      protocol: "openai-compat",
+      async *stream(req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+        observed.push({ model: req.model, thinkingLevel: req.thinkingLevel });
+        yield { type: "text_delta", delta: `done:${req.model}` };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+    const mockPlugin: AgentPlugin = {
+      name: "mock-sub-cfg-plugin",
+      setup(api) {
+        api.registerProvider("mock-sub-cfg", mockProvider);
+      },
+    };
+
+    const config = loadConfig({
+      workspaceRoot: tmpBase,
+      homeDir: join(tmpBase, "home"),
+      env: {
+        ACODE_SUBAGENT_MODEL: "env-default-model",
+        ACODE_SUBAGENT_THINKING: "low",
+      },
+      overrides: {
+        defaultProvider: "mock-sub-cfg",
+        defaultModel: "parent-model",
+        subAgents: {
+          roles: {
+            research: {
+              model: "fast-research-model",
+              thinkingLevel: "off",
+            },
+            worker: {
+              model: "strong-worker-model",
+              thinkingLevel: "high",
+            },
+          },
+        },
+      },
+    });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: tmpBase,
+      config,
+      plugins: [mockPlugin],
+      connectMcp: false,
+    });
+
+    try {
+      // 1. Custom role without role override -> uses subAgents.defaultModel & defaultThinkingLevel from env/config
+      const customRes = await runtime.spawnSubAgent({
+        task: "Check something",
+        role: "reviewer",
+      });
+      expect(customRes.model).toBe("env-default-model");
+      expect(observed.at(-1)).toEqual({ model: "env-default-model", thinkingLevel: "low" });
+
+      // 2. Role with explicit config override ("research") -> uses role model & thinkingLevel
+      const researchRes = await runtime.spawnSubAgent({
+        task: "Inspect repo",
+        role: "research",
+      });
+      expect(researchRes.model).toBe("fast-research-model");
+      expect(observed.at(-1)).toEqual({ model: "fast-research-model", thinkingLevel: "off" });
+
+      // 3. Role with explicit config override ("worker")
+      const workerRes = await runtime.spawnSubAgent({
+        task: "Implement fix",
+        role: "worker",
+      });
+      expect(workerRes.model).toBe("strong-worker-model");
+      expect(observed.at(-1)).toEqual({ model: "strong-worker-model", thinkingLevel: "high" });
+
+      // 4. Per-call explicit override beats role & global defaults
+      const explicitRes = await runtime.spawnSubAgent({
+        task: "Override once",
+        role: "worker",
+        model: "one-off-model",
+        thinkingLevel: "medium",
+      });
+      expect(explicitRes.model).toBe("one-off-model");
+      expect(observed.at(-1)).toEqual({ model: "one-off-model", thinkingLevel: "medium" });
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

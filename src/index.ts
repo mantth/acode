@@ -25,6 +25,8 @@ export {
   type ProviderProtocol,
   type SkillsConfig,
   SkillsConfigSchema,
+  type SubAgentRoleConfig,
+  SubAgentRoleConfigSchema,
   type SubAgentsConfig,
   SubAgentsConfigSchema,
   ThinkingLevelSchema,

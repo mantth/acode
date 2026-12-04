@@ -113,12 +113,38 @@ export const PermissionsConfigSchema = z.object({
 });
 export type PermissionsConfig = z.infer<typeof PermissionsConfigSchema>;
 
+export const SubAgentRoleConfigSchema = z.object({
+  /** Optional provider override for this sub-agent role */
+  provider: z.string().optional(),
+  /** Optional model override for this sub-agent role */
+  model: z.string().optional(),
+  /** Optional thinking effort override for this sub-agent role */
+  thinkingLevel: ThinkingLevelSchema.optional(),
+  /** Optional read-only override for this sub-agent role */
+  readOnly: z.boolean().optional(),
+  /** Optional explicit tool allowlist for this sub-agent role */
+  allowedTools: z.array(z.string()).optional(),
+  /** Optional inner loop step limit for this sub-agent role */
+  maxInnerSteps: z.number().int().min(0).max(200).optional(),
+  /** Optional tool call limit per turn for this sub-agent role */
+  maxToolCallsPerTurn: z.number().int().min(0).max(500).optional(),
+});
+export type SubAgentRoleConfig = z.infer<typeof SubAgentRoleConfigSchema>;
+
 export const SubAgentsConfigSchema = z.object({
   enabled: z.boolean().default(true),
   /** Maximum nesting depth (0 = root only / no sub-agents, 2 = root -> child -> grandchild) */
   maxDepth: z.number().int().min(0).max(5).default(2),
   /** Maximum number of sub-agents allowed to run concurrently */
   maxConcurrent: z.number().int().min(1).max(16).default(4),
+  /** Optional default LLM provider for spawned sub-agents (falls back to parent session provider) */
+  defaultProvider: z.string().optional(),
+  /** Optional default model for spawned sub-agents (falls back to provider default or parent model) */
+  defaultModel: z.string().optional(),
+  /** Optional default thinking level for spawned sub-agents (falls back to parent thinking level) */
+  defaultThinkingLevel: ThinkingLevelSchema.optional(),
+  /** Per-role overrides (e.g. "research", "worker", or custom role names) */
+  roles: z.record(z.string(), SubAgentRoleConfigSchema).default({}),
   /** Default inner loop step limit for spawned sub-agents (0 = unlimited) */
   defaultMaxInnerSteps: z.number().int().min(0).max(200).default(15),
   /** Default total tool call limit per sub-agent turn (0 = unlimited) */
@@ -186,6 +212,7 @@ export const AgentConfigSchema = z.object({
     enabled: true,
     maxDepth: 2,
     maxConcurrent: 4,
+    roles: {},
     defaultMaxInnerSteps: 15,
     defaultMaxToolCallsPerTurn: 0,
   }),

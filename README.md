@@ -78,6 +78,14 @@ pnpm dev --frontend gui --port 3789
   "frontend": "tui",
   "locale": "en",
   "permissionMode": "default",
+  "subAgents": {
+    "defaultModel": "gpt-4o-mini",
+    "defaultThinkingLevel": "low",
+    "roles": {
+      "research": { "model": "gpt-4o-mini", "thinkingLevel": "off" },
+      "worker": { "model": "gpt-4o", "thinkingLevel": "medium" }
+    }
+  },
   "mcpServers": {
     "local-fs": {
       "transport": "stdio",
