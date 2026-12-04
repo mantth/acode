@@ -258,7 +258,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
         }
         const child = spawn(spec.file, spec.args, {
           cwd: ctx.workspaceRoot,
-          env: { ...process.env, PAGER: "cat" },
+          env: spec.env ?? { ...process.env, PAGER: "cat" },
           stdio: ["ignore", "pipe", "pipe"],
         });
 

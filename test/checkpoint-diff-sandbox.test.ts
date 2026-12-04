@@ -217,17 +217,32 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
       ),
     ).toThrow(/bubblewrap/);
 
-    // bwrap wraps workspace bind & --unshare-net when allowNetwork=false
+    // bwrap masks $HOME, clears secrets from env, disables nested userns, and blocks network
     const bwrapSpec = wrapCommandWithSandbox(
       "echo hi",
-      "/tmp/ws",
+      "/home/alice/ws",
       { ...baseCfg, mode: "bwrap", allowNetwork: false },
-      { platform: "linux", hasBinary: () => true },
+      {
+        platform: "linux",
+        hasBinary: () => true,
+        homeDir: "/home/alice",
+        env: { PATH: "/usr/bin", HOME: "/home/alice", OPENAI_API_KEY: "sk-secret-value" },
+      },
     );
     expect(bwrapSpec.file).toBe("bwrap");
     expect(bwrapSpec.args).toContain("--unshare-net");
-    expect(bwrapSpec.args).toContain("--bind");
-    expect(bwrapSpec.args).toContain("/tmp/ws");
+    expect(bwrapSpec.args).toContain("--unshare-user");
+    expect(bwrapSpec.args).toContain("--disable-userns");
+    expect(bwrapSpec.args).toContain("--cap-drop");
+    expect(bwrapSpec.args).toContain("ALL");
+    expect(bwrapSpec.args).toContain("--new-session");
+    expect(bwrapSpec.args).toContain("--clearenv");
+    expect(bwrapSpec.args).toContain("/home/alice");
+    expect(bwrapSpec.args.indexOf("--tmpfs")).toBeLessThan(bwrapSpec.args.indexOf("--bind"));
+    expect(bwrapSpec.args.join(" ")).not.toContain("sk-secret-value");
+    expect(bwrapSpec.args.join(" ")).not.toContain("OPENAI_API_KEY");
+    expect(bwrapSpec.env?.OPENAI_API_KEY).toBeUndefined();
+    expect(bwrapSpec.env?.PATH).toBe("/usr/bin");
 
     // seatbelt profile restricts file-write* and network-outbound
     const sbpl = buildSeatbeltProfile("/tmp/ws", {

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { SandboxConfig } from "../config/types.js";
 
@@ -8,11 +9,49 @@ export interface SandboxedSpawnSpec {
   file: string;
   args: string[];
   backend: ResolvedSandboxBackend;
+  /** Sanitized environment variables to pass to spawn() when sandboxed */
+  env?: Record<string, string>;
 }
 
 export interface SandboxProbeEnv {
   platform?: NodeJS.Platform;
   hasBinary?: (name: string) => boolean;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+const SAFE_SANDBOX_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "COLORTERM",
+  "NO_COLOR",
+  "TMPDIR",
+  "TZ",
+  "CI",
+] as const;
+
+/**
+ * Returns a strict allowlist of non-secret environment variables for sandboxed child processes.
+ * Prevents leaking API keys (OPENAI_API_KEY, ANTHROPIC_API_KEY, etc.) via `env` or `/proc/1/environ`.
+ */
+export function buildSanitizedSandboxEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const sanitized: Record<string, string> = { PAGER: "cat" };
+  for (const key of SAFE_SANDBOX_ENV_KEYS) {
+    const value = sourceEnv[key];
+    if (typeof value === "string" && value.length > 0) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
 }
 
 const binaryCache = new Map<string, boolean>();
@@ -148,6 +187,9 @@ export function wrapCommandWithSandbox(
   }
 
   if (backend === "bwrap") {
+    const userHome = resolve(probe.homeDir ?? homedir());
+    const sanitizedEnv = buildSanitizedSandboxEnv(probe.env ?? process.env);
+
     const args: string[] = [
       "--ro-bind",
       "/",
@@ -158,14 +200,36 @@ export function wrapCommandWithSandbox(
       "/proc",
       "--tmpfs",
       "/tmp",
+    ];
+
+    // Mask host home directory so secrets (~/.ssh, ~/.aws, ~/.acode, ~/.bash_history, etc.)
+    // are unreadable inside the sandbox; only the workspace (and explicit extra paths) are bound back.
+    if (absWorkspace !== userHome) {
+      args.push("--tmpfs", userHome);
+    }
+
+    args.push(
       "--bind",
       absWorkspace,
       absWorkspace,
       "--chdir",
       absWorkspace,
+      "--unshare-user",
+      "--disable-userns",
       "--unshare-pid",
+      "--unshare-ipc",
+      "--unshare-uts",
+      "--cap-drop",
+      "ALL",
+      "--new-session",
       "--die-with-parent",
-    ];
+      "--clearenv",
+    );
+
+    for (const [k, v] of Object.entries(sanitizedEnv)) {
+      args.push("--setenv", k, v);
+    }
+
     for (const roPath of config?.extraReadOnlyPaths ?? []) {
       const abs = resolve(absWorkspace, roPath);
       args.push("--ro-bind", abs, abs);
@@ -178,24 +242,29 @@ export function wrapCommandWithSandbox(
       args.push("--unshare-net");
     }
     args.push("--", "bash", "-lc", command);
-    return { file: "bwrap", args, backend: "bwrap" };
+    return { file: "bwrap", args, backend: "bwrap", env: sanitizedEnv };
   }
 
   if (backend === "seatbelt") {
+    const sanitizedEnv = buildSanitizedSandboxEnv(probe.env ?? process.env);
     const profile = buildSeatbeltProfile(absWorkspace, config);
     return {
       file: "sandbox-exec",
       args: ["-p", profile, "bash", "-lc", command],
       backend: "seatbelt",
+      env: sanitizedEnv,
     };
   }
 
   // docker
+  const sanitizedEnv = buildSanitizedSandboxEnv(probe.env ?? process.env);
   const image = config?.dockerImage?.trim() || "node:22-slim";
   const args: string[] = [
     "run",
     "--rm",
     "-i",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges:true",
     "-v",
     `${absWorkspace}:${absWorkspace}`,
     "-w",
@@ -213,5 +282,5 @@ export function wrapCommandWithSandbox(
     args.push("--network", "none");
   }
   args.push(image, "bash", "-lc", command);
-  return { file: "docker", args, backend: "docker" };
+  return { file: "docker", args, backend: "docker", env: sanitizedEnv };
 }

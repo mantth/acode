@@ -120,7 +120,7 @@ export class BackgroundProcessManager {
     const spec = wrapCommandWithSandbox(params.command, params.cwd, this.sandbox);
     const child = spawn(spec.file, spec.args, {
       cwd: params.cwd,
-      env: { ...process.env, PAGER: "cat" },
+      env: spec.env ?? { ...process.env, PAGER: "cat" },
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
