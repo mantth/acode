@@ -1,5 +1,7 @@
 # acode
 
+**English** | [简体中文](./README.zh-CN.md)
+
 A general-purpose TypeScript AI agent built in a single-package modular architecture, inspired by **pi agent** and **Claude Code**.
 
 ## Features
@@ -13,9 +15,14 @@ A general-purpose TypeScript AI agent built in a single-package modular architec
     - `openai-responses`: OpenAI Responses API (`/v1/responses`) with streaming `output_text`, `reasoning_summary_text`, flat function tools, and `function_call`/`function_call_output` items.
     - `anthropic`: native Messages API with `thinking` blocks and `cache_control` prompt caching.
     - `gemini`: native `streamGenerateContent?alt=sse` with thoughts & function calling.
-- **Plugin Architecture & Decoupled Frontend Adapters** (`src/plugins/`, `src/ui/tui/`):
+- **Runtime Permission Modes & Workspace Security** (`src/core/tool-authorizer.ts`):
+  - Switch between `default`, `read-only`, `auto-edit`, and `full-auto` at launch (`--permission-mode`, `ACODE_PERMISSION_MODE`, `-y`) or at runtime (`/mode`, `Shift+Tab` in TUI, or the GUI composer selector).
+  - Switching modes automatically clears stale session approval caches and applies immediately to both the root session and spawned sub-agents.
+- **Plugin Architecture & Decoupled Frontend Adapters** (`src/plugins/`, `src/ui/tui/`, `src/ui/gui/`):
   - Plugins can register custom tools, slash commands, lifecycle hooks (`onContextBuild`, `beforeModelCall`, `afterModelCall`, `beforeToolCall`, `afterToolCall`), LLM providers, and **Frontend Adapters**.
-  - Ships with a lightweight zero-React native terminal **TUI plugin** (`default-tui`) by default; GUI / Web / Gateway frontends plug into the exact same `AgentController` + `AgentEventBus` contract.
+  - Ships with a lightweight zero-React native terminal **TUI plugin** (`default-tui`) and a cross-platform **Web GUI workbench** sharing the exact same `AgentController` + `AgentEventBus` contract.
+- **Bilingual UI (English / 简体中文)** (`src/i18n/`):
+  - Full runtime EN/ZH switching across TUI and GUI via `--lang`, `ACODE_LANG`, `"locale"` config, `/lang`, or the GUI topbar toggle (slash command names remain English).
 - **Built-in MCP Support** (`src/mcp/`):
   - Local `stdio` MCP servers
   - Modern **Streamable HTTP** (`streamable-http`, MCP 2025-03-26+) supporting both **stateless** and **stateful (`Mcp-Session-Id`)** servers
@@ -47,6 +54,9 @@ Configure an API key (or copy `.env.example`) and run the interactive TUI:
 export OPENAI_API_KEY="sk-..."
 pnpm dev
 
+# Launch with Chinese UI and auto-edit permission mode
+pnpm dev --lang zh --permission-mode auto-edit
+
 # Or use an OpenAI-compatible provider (e.g. DeepSeek / OpenRouter / Ollama)
 pnpm dev --provider deepseek --model deepseek-chat
 pnpm dev --provider openai-compat --base-url http://127.0.0.1:11434/v1 --model qwen2.5-coder:14b
@@ -66,6 +76,8 @@ pnpm dev --frontend gui --port 3789
   "defaultProvider": "openai",
   "defaultModel": "gpt-4o",
   "frontend": "tui",
+  "locale": "en",
+  "permissionMode": "default",
   "mcpServers": {
     "local-fs": {
       "transport": "stdio",
