@@ -1,8 +1,14 @@
-import { z } from "zod";
 import { resolveProviderApiKey } from "../config/loader.js";
 import type { AgentConfig } from "../config/types.js";
 import type { ToolDefinition } from "../core/types.js";
 import type { AgentPlugin } from "./types.js";
+import {
+  createWebFetchTool,
+  createWebSearchTool,
+  type WebFetchProvider,
+  type WebSearchProvider,
+  type WebSearchResultItem,
+} from "./web-tools.js";
 
 const DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
 const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
@@ -24,45 +30,6 @@ export interface DeepSeekSearchPluginOptions {
   maxRetries?: number;
   retryBaseDelayMs?: number;
 }
-
-const WebSearchParams = z.object({
-  query: z
-    .string()
-    .trim()
-    .min(1, "query cannot be blank")
-    .max(128, "query must be at most 128 characters")
-    .describe(
-      'Search query (1-128 chars). Supports operators: site:, -site:, -keyword, -"phrase", "exact phrase", lang:zh,en, after:YYYY-MM-DD, before:YYYY-MM-DD.',
-    ),
-  count: z
-    .number()
-    .int()
-    .min(1)
-    .max(50)
-    .optional()
-    .describe("Number of search results to return (1-50, default 10)"),
-  ori_question: z
-    .string()
-    .trim()
-    .min(1)
-    .max(128)
-    .optional()
-    .describe("Optional original user question (1-128 chars) to help search intent"),
-  localization: z.string().optional().describe("Optional IP address for localized search results"),
-  need_content: z
-    .boolean()
-    .optional()
-    .describe("Whether to include full page body in content field (default false)"),
-});
-
-const WebFetchParams = z.object({
-  url: z
-    .string()
-    .trim()
-    .min(1)
-    .max(8192, "url must be at most 8192 characters")
-    .describe("HTTP/HTTPS URL to fetch as Markdown (must have a host and no username/password)"),
-});
 
 interface DeepSeekSearchResultItem {
   rerank_score?: number;
@@ -145,6 +112,19 @@ function resolveDeepSeekCredentials(
   };
 }
 
+export function hasDeepSeekCredentials(
+  config: AgentConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  activeProviderName?: string,
+): boolean {
+  const creds = resolveDeepSeekCredentials(
+    config,
+    activeProviderName ?? config.defaultProvider,
+    env,
+  );
+  return Boolean(creds.apiKey);
+}
+
 async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
   await new Promise<void>((resolve) => {
@@ -165,7 +145,7 @@ async function callDeepSeekToolApi<TResponse>(params: {
   body: Record<string, unknown>;
   options: DeepSeekWebToolsOptions;
   signal: AbortSignal;
-}): Promise<{ ok: true; data: TResponse } | { ok: false; error: string }> {
+}): Promise<TResponse> {
   const env = params.options.env ?? process.env;
   const fetchImpl = params.options.fetchImpl ?? fetch;
   const maxRetries = params.options.maxRetries ?? 2;
@@ -175,11 +155,9 @@ async function callDeepSeekToolApi<TResponse>(params: {
     params.options.getActiveProviderName?.() ?? params.options.config.defaultProvider;
   const creds = resolveDeepSeekCredentials(params.options.config, activeProvider, env);
   if (!creds.apiKey) {
-    return {
-      ok: false,
-      error:
-        "DeepSeek API key not found. Set DEEPSEEK_API_KEY (or configure providers.deepseek.apiKey) to use web_search / web_fetch.",
-    };
+    throw new Error(
+      "DeepSeek API key not found. Set DEEPSEEK_API_KEY (or configure providers.deepseek.apiKey) to use DeepSeek web_search / web_fetch.",
+    );
   }
 
   const endpoint = buildDeepSeekToolEndpoint(creds.baseUrl, params.action);
@@ -191,7 +169,7 @@ async function callDeepSeekToolApi<TResponse>(params: {
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (params.signal.aborted) {
-      return { ok: false, error: "Request aborted." };
+      throw new Error("Request aborted.");
     }
 
     let response: Response;
@@ -204,21 +182,19 @@ async function callDeepSeekToolApi<TResponse>(params: {
       });
     } catch (err) {
       if (params.signal.aborted) {
-        return { ok: false, error: "Request aborted." };
+        throw new Error("Request aborted.");
       }
       if (attempt < maxRetries) {
         await sleepWithAbort(baseDelay * 2 ** attempt, params.signal);
         continue;
       }
-      return {
-        ok: false,
-        error: `DeepSeek ${params.action} network error: ${err instanceof Error ? err.message : String(err)}`,
-      };
+      throw new Error(
+        `DeepSeek ${params.action} network error: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
 
     if (response.ok) {
-      const data = (await response.json()) as TResponse;
-      return { ok: true, data };
+      return (await response.json()) as TResponse;
     }
 
     const rawErr = await response.text().catch(() => "");
@@ -237,67 +213,77 @@ async function callDeepSeekToolApi<TResponse>(params: {
       continue;
     }
 
-    return {
-      ok: false,
-      error: `DeepSeek ${params.action} failed (HTTP ${response.status}): ${errMessage}`,
-    };
+    throw new Error(`DeepSeek ${params.action} failed (HTTP ${response.status}): ${errMessage}`);
   }
 
-  return { ok: false, error: `DeepSeek ${params.action} failed after retries.` };
+  throw new Error(`DeepSeek ${params.action} failed after retries.`);
 }
 
-function formatSearchResults(query: string, results: DeepSeekSearchResultItem[]): string {
-  if (results.length === 0) {
-    return `No search results found for query: "${query}"`;
-  }
+/**
+ * DeepSeek Search API implementation of the generic `WebSearchProvider` interface.
+ */
+export function createDeepSeekSearchProvider(options: DeepSeekWebToolsOptions): WebSearchProvider {
+  return {
+    name: "deepseek",
+    async search(request, signal) {
+      const body: Record<string, unknown> = {
+        query: request.query,
+        count: request.count ?? 10,
+        need_content: request.needContent ?? false,
+      };
+      if (request.oriQuestion) body.ori_question = request.oriQuestion;
+      if (request.localization) body.localization = request.localization;
 
-  const blocks = results.map((item, idx) => {
-    const title = item.title?.trim() || "(untitled)";
-    const url = item.url?.trim() || "";
-    const metaParts: string[] = [];
-    if (item.site_name) metaParts.push(item.site_name);
-    if (item.date) metaParts.push(item.date);
-    if (typeof item.rerank_score === "number") {
-      metaParts.push(`score=${item.rerank_score.toFixed(2)}`);
-    }
-    if (typeof item.authority === "number" && item.authority >= 0) {
-      metaParts.push(`authority=${item.authority}`);
-    }
+      const data = await callDeepSeekToolApi<{ results?: DeepSeekSearchResultItem[] }>({
+        action: "search",
+        body,
+        options,
+        signal,
+      });
 
-    const lines = [`${idx + 1}. ${title}`, `   URL: ${url}`];
-    if (metaParts.length > 0) {
-      lines.push(`   Meta: ${metaParts.join(" | ")}`);
-    }
-    const bodyText = item.summary?.trim() || item.snippet?.trim();
-    if (bodyText) {
-      lines.push(`   Summary: ${bodyText}`);
-    }
-    if (item.content?.trim()) {
-      lines.push(`   Content:\n${item.content.trim()}`);
-    }
-    return lines.join("\n");
-  });
-
-  return `Search results for "${query}" (${results.length} hits):\n\n${blocks.join("\n\n")}`;
+      const items = Array.isArray(data.results) ? data.results : [];
+      return items.map(
+        (item): WebSearchResultItem => ({
+          title: item.title?.trim() || "(untitled)",
+          url: item.url?.trim() || "",
+          snippet: item.snippet,
+          summary: item.summary,
+          content: item.content,
+          siteName: item.site_name ?? undefined,
+          date: item.date ?? undefined,
+          score: item.rerank_score,
+          authority: item.authority,
+        }),
+      );
+    },
+  };
 }
 
-function validateFetchUrl(rawUrl: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return "Invalid URL format.";
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return "URL must use http:// or https:// protocol.";
-  }
-  if (!parsed.hostname) {
-    return "URL must include a valid host.";
-  }
-  if (parsed.username || parsed.password) {
-    return "URL must not contain embedded username or password credentials.";
-  }
-  return null;
+/**
+ * DeepSeek Fetch API implementation of the generic `WebFetchProvider` interface.
+ */
+export function createDeepSeekFetchProvider(options: DeepSeekWebToolsOptions): WebFetchProvider {
+  return {
+    name: "deepseek",
+    async fetch(request, signal) {
+      const data = await callDeepSeekToolApi<{ title?: string; content?: string }>({
+        action: "fetch",
+        body: { url: request.url },
+        options,
+        signal,
+      });
+
+      let content = data.content?.trim() || "(empty page content)";
+      if (request.maxChars && content.length > request.maxChars) {
+        content = `${content.slice(0, request.maxChars)}\n\n[... truncated at ${request.maxChars} chars]`;
+      }
+      return {
+        url: request.url,
+        title: data.title?.trim() || undefined,
+        content,
+      };
+    },
+  };
 }
 
 /**
@@ -305,76 +291,15 @@ function validateFetchUrl(rawUrl: string): string | null {
  * (https://api-docs.deepseek.com/zh-cn/guides/search/).
  */
 export function createDeepSeekWebTools(options: DeepSeekWebToolsOptions): ToolDefinition[] {
-  const webSearchTool: ToolDefinition<typeof WebSearchParams> = {
-    name: "web_search",
-    description:
-      "Search the live web using DeepSeek Search API. Returns ranked results with title, URL, summary, score, authority, and optional full page content.",
-    category: "network",
-    parameters: WebSearchParams,
-    async execute(rawArgs, ctx) {
-      const args = rawArgs as z.infer<typeof WebSearchParams>;
-      const body: Record<string, unknown> = {
-        query: args.query,
-        count: args.count ?? 10,
-        need_content: args.need_content ?? false,
-      };
-      if (args.ori_question) body.ori_question = args.ori_question;
-      if (args.localization) body.localization = args.localization;
-
-      const res = await callDeepSeekToolApi<{ results?: DeepSeekSearchResultItem[] }>({
-        action: "search",
-        body,
-        options,
-        signal: ctx.signal,
-      });
-
-      if (!res.ok) {
-        return { content: res.error, isError: true };
-      }
-
-      const items = Array.isArray(res.data.results) ? res.data.results : [];
-      return {
-        content: formatSearchResults(args.query, items),
-        details: { resultCount: items.length },
-      };
-    },
-  };
-
-  const webFetchTool: ToolDefinition<typeof WebFetchParams> = {
-    name: "web_fetch",
-    description:
-      "Fetch a web page as clean Markdown text using DeepSeek Fetch API. Useful for reading full articles or documentation found via web_search.",
-    category: "network",
-    parameters: WebFetchParams,
-    async execute(rawArgs, ctx) {
-      const args = rawArgs as z.infer<typeof WebFetchParams>;
-      const urlError = validateFetchUrl(args.url);
-      if (urlError) {
-        return { content: `Invalid url: ${urlError}`, isError: true };
-      }
-
-      const res = await callDeepSeekToolApi<{ title?: string; content?: string }>({
-        action: "fetch",
-        body: { url: args.url },
-        options,
-        signal: ctx.signal,
-      });
-
-      if (!res.ok) {
-        return { content: res.error, isError: true };
-      }
-
-      const title = res.data.title?.trim();
-      const content = res.data.content?.trim() || "(empty page content)";
-      const header = title ? `# ${title}\nSource: ${args.url}\n\n` : `Source: ${args.url}\n\n`;
-      return {
-        content: `${header}${content}`,
-        details: { url: args.url, title: title ?? "" },
-      };
-    },
-  };
-
-  return [webSearchTool as unknown as ToolDefinition, webFetchTool as unknown as ToolDefinition];
+  const searchTool = createWebSearchTool(
+    createDeepSeekSearchProvider(options),
+    "Search the live web using DeepSeek Search API. Returns ranked results with title, URL, summary, score, authority, and optional full page content.",
+  );
+  const fetchTool = createWebFetchTool(
+    createDeepSeekFetchProvider(options),
+    "Fetch a web page as clean Markdown text using DeepSeek Fetch API. Useful for reading full articles or documentation found via web_search.",
+  );
+  return [searchTool, fetchTool];
 }
 
 /**

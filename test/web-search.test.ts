@@ -9,6 +9,13 @@ import {
   buildDeepSeekToolEndpoint,
   createDeepSeekWebTools,
 } from "../src/plugins/deepseek-search.js";
+import { createWebSearchPlugin } from "../src/plugins/web-search.js";
+import {
+  createDirectHttpFetchProvider,
+  createWebFetchTool,
+  createWebSearchTool,
+  htmlToReadableText,
+} from "../src/plugins/web-tools.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 
 function makeExecCtx(): ToolExecutionContext {
@@ -254,6 +261,205 @@ describe("DeepSeek web_search & web_fetch tools", () => {
       ).toBe(true);
     } finally {
       await enabledRuntime.dispose();
+    }
+  });
+});
+
+describe("Generic web-fetch & web-search opt-in plugins", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const d of tempDirs.splice(0)) {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts readable Markdown/text from HTML and handles JSON & truncation in direct HTTP web_fetch", async () => {
+    const html = `<!doctype html>
+      <html>
+        <head><title>Acode Docs &amp; Guide</title><style>body{color:red}</style></head>
+        <body>
+          <script>console.log("ignore")</script>
+          <h1>Getting Started</h1>
+          <p>Read the <a href="https://example.com/docs">official docs</a>.</p>
+          <ul><li>Item one</li><li>Item two</li></ul>
+        </body>
+      </html>`;
+
+    const extracted = htmlToReadableText(html);
+    expect(extracted.title).toBe("Acode Docs & Guide");
+    expect(extracted.text).toContain("# Getting Started");
+    expect(extracted.text).toContain("official docs (https://example.com/docs)");
+    expect(extracted.text).toContain("- Item one");
+    expect(extracted.text).not.toContain("console.log");
+    expect(extracted.text).not.toContain("color:red");
+
+    const registry = new ToolRegistry();
+    registry.register(
+      createWebFetchTool(
+        createDirectHttpFetchProvider({
+          fetchImpl: async (input) => {
+            const url = String(input);
+            if (url.endsWith(".json")) {
+              return new Response(JSON.stringify({ ok: true, count: 3 }), {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            return new Response(html, {
+              status: 200,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+          },
+        }),
+      ),
+    );
+
+    const htmlRes = await registry.execute(
+      "web_fetch",
+      { url: "https://example.com/guide" },
+      makeExecCtx(),
+    );
+    expect(htmlRes.isError).toBeFalsy();
+    expect(htmlRes.content).toContain("# Acode Docs & Guide");
+    expect(htmlRes.content).toContain("# Getting Started");
+
+    const jsonRes = await registry.execute(
+      "web_fetch",
+      { url: "https://example.com/data.json" },
+      makeExecCtx(),
+    );
+    expect(jsonRes.isError).toBeFalsy();
+    expect(jsonRes.content).toContain('"count": 3');
+
+    const invalidRes = await registry.execute(
+      "web_fetch",
+      { url: "file:///etc/passwd" },
+      makeExecCtx(),
+    );
+    expect(invalidRes.isError).toBe(true);
+    expect(invalidRes.content).toContain("http:// or https://");
+  });
+
+  it("supports pluggable custom WebSearchProvider and auto-detects Tavily / Brave / SearXNG", async () => {
+    // 1. Custom provider
+    const customRegistry = new ToolRegistry();
+    customRegistry.register(
+      createWebSearchTool({
+        name: "custom-engine",
+        async search(req) {
+          return [
+            {
+              title: `Hit for ${req.query}`,
+              url: "https://custom.example/1",
+              summary: "Custom summary",
+            },
+          ];
+        },
+      }),
+    );
+    const customRes = await customRegistry.execute(
+      "web_search",
+      { query: "acode agent" },
+      makeExecCtx(),
+    );
+    expect(customRes.isError).toBeFalsy();
+    expect(customRes.content).toContain("Hit for acode agent");
+
+    // 2. Opt-in plugins: ["web-search"] (Tavily auto-detected) and ["web-fetch"] independently
+    const homeDir = mkdtempSync(join(tmpdir(), "acode-web-home-"));
+    const wsRoot = mkdtempSync(join(tmpdir(), "acode-web-ws-"));
+    tempDirs.push(homeDir, wsRoot);
+
+    let capturedTavilyAuth = "";
+    const fetchOnlyRuntime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { plugins: ["web-fetch"] },
+      }),
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    try {
+      expect(fetchOnlyRuntime.toolRegistry.has("web_fetch")).toBe(true);
+      expect(fetchOnlyRuntime.toolRegistry.has("web_search")).toBe(false);
+    } finally {
+      await fetchOnlyRuntime.dispose();
+    }
+
+    const searchRuntime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      env: { TAVILY_API_KEY: "tvly-test-key" },
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers as Record<string, string>;
+        capturedTavilyAuth = headers.Authorization ?? "";
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                title: "Tavily Result",
+                url: "https://tavily.example/doc",
+                content: "Tavily snippet body",
+                score: 0.95,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { plugins: ["web-search"] },
+      }),
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    try {
+      expect(searchRuntime.toolRegistry.has("web_search")).toBe(true);
+      expect(searchRuntime.toolRegistry.has("web_fetch")).toBe(false);
+      const res = await searchRuntime.toolRegistry.execute(
+        "web_search",
+        { query: "typescript" },
+        makeExecCtx(),
+      );
+      expect(res.isError).toBeFalsy();
+      expect(capturedTavilyAuth).toBe("Bearer tvly-test-key");
+      expect(res.content).toContain("Tavily Result");
+    } finally {
+      await searchRuntime.dispose();
+    }
+
+    // 3. Explicit custom provider passed to createWebSearchPlugin
+    const customPluginRuntime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      plugins: [
+        createWebSearchPlugin({
+          provider: {
+            name: "in-memory",
+            async search() {
+              return [{ title: "In-Memory Hit", url: "https://mem.local" }];
+            },
+          },
+        }),
+      ],
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    try {
+      const res = await customPluginRuntime.toolRegistry.execute(
+        "web_search",
+        { query: "anything" },
+        makeExecCtx(),
+      );
+      expect(res.isError).toBeFalsy();
+      expect(res.content).toContain("In-Memory Hit");
+    } finally {
+      await customPluginRuntime.dispose();
     }
   });
 });

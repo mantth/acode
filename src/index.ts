@@ -177,11 +177,14 @@ export {
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export {
   buildDeepSeekToolEndpoint,
+  createDeepSeekFetchProvider,
   createDeepSeekSearchPlugin,
+  createDeepSeekSearchProvider,
   createDeepSeekWebTools,
   type DeepSeekSearchPluginOptions,
   type DeepSeekWebToolsOptions,
   deepseekSearchPlugin,
+  hasDeepSeekCredentials,
 } from "./plugins/deepseek-search.js";
 export { PluginHost } from "./plugins/host.js";
 export type {
@@ -196,6 +199,35 @@ export type {
   SlashCommand,
   SlashCommandContext,
 } from "./plugins/types.js";
+export {
+  createAutoWebSearchProvider,
+  createBraveSearchProvider,
+  createSearXNGSearchProvider,
+  createTavilySearchProvider,
+  createWebSearchPlugin,
+  type WebSearchBackendOptions,
+  type WebSearchPluginOptions,
+  webSearchPlugin,
+} from "./plugins/web-search.js";
+export {
+  createDirectHttpFetchProvider,
+  createWebFetchPlugin,
+  createWebFetchTool,
+  createWebSearchTool,
+  type DirectHttpFetchProviderOptions,
+  formatFetchResult,
+  formatSearchResults,
+  htmlToReadableText,
+  validateFetchUrl,
+  type WebFetchPluginOptions,
+  type WebFetchProvider,
+  type WebFetchRequest,
+  type WebFetchResult,
+  type WebSearchProvider,
+  type WebSearchRequest,
+  type WebSearchResultItem,
+  webFetchPlugin,
+} from "./plugins/web-tools.js";
 export {
   type DiscoverSkillsOptions,
   discoverSkills,

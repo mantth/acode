@@ -9,6 +9,8 @@ import { createMemoryTools } from "../memory/tools.js";
 import { createDeepSeekSearchPlugin } from "../plugins/deepseek-search.js";
 import { PluginHost } from "../plugins/host.js";
 import type { AgentPlugin } from "../plugins/types.js";
+import { createWebSearchPlugin } from "../plugins/web-search.js";
+import { createWebFetchPlugin } from "../plugins/web-tools.js";
 import { SkillManager } from "../skills/manager.js";
 import { createSkillTools } from "../skills/tools.js";
 import { SessionRepository } from "../storage/session-repo.js";
@@ -97,6 +99,12 @@ function initCapabilitiesLayer(params: {
   const mcpManager = new MCPManager(toolRegistry);
 
   // Register optional bundled plugins (loaded only when listed in config.plugins or CLI --plugin)
+  pluginHost.registerOptionalPluginFactory("web-search", () =>
+    createWebSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
+  );
+  pluginHost.registerOptionalPluginFactory("web-fetch", () =>
+    createWebFetchPlugin({ fetchImpl: params.fetchImpl }),
+  );
   pluginHost.registerOptionalPluginFactory("deepseek-search", () =>
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );

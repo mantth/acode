@@ -121,7 +121,7 @@ function printHelp(locale: Locale = "en"): void {
   -m, --model <model>          模型名称
   -t, --thinking <level>       思考/推理强度 (off, low, medium, high, xhigh)
       --base-url <url>         覆盖当前提供商的 API Base URL
-      --plugin <name|path>     启用内置可选插件 (如 deepseek-search) 或外部模块 (可重复)
+      --plugin <name|path>     启用内置可选插件 (如 web-search, web-fetch, deepseek-search) 或外部模块 (可重复)
   -C, --cwd <dir>              工作区根目录 (默认: 当前目录)
   -s, --session <id>           恢复或创建指定会话 ID
       --frontend <name>        前端适配器插件名 (tui | gui, 默认: tui)
@@ -147,7 +147,7 @@ Options:
   -m, --model <model>          Model name
   -t, --thinking <level>       Thinking/reasoning effort (off, low, medium, high, xhigh)
       --base-url <url>         Override API base URL for active provider
-      --plugin <name|path>     Enable an optional plugin (e.g. deepseek-search) or external module (repeatable)
+      --plugin <name|path>     Enable an optional plugin (e.g. web-search, web-fetch, deepseek-search) or external module (repeatable)
   -C, --cwd <dir>              Workspace root directory (default: current directory)
   -s, --session <id>           Resume or create a specific session ID
       --frontend <name>        Frontend adapter plugin name (tui | gui, default: tui)
