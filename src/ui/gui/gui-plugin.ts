@@ -46,7 +46,7 @@ export class GuiFrontendAdapter implements FrontendAdapter {
         `  ${pickText(locale, "Workspace :", "工作区   :")} ${controller.getWorkspaceRoot()}`,
       );
       console.log(
-        `  ${pickText(locale, "Model     :", "当前模型 :")} ${session.provider}/${session.model} (thinking=${controller.getThinkingLevel()})`,
+        `  ${pickText(locale, "Model     :", "当前模型 :")} ${session.model} (thinking=${controller.getThinkingLevel()}, mode=${controller.getPermissionMode()})`,
       );
       console.log(
         pickText(locale, "  Press Ctrl+C to stop the GUI server.", "  按 Ctrl+C 停止 GUI 服务。"),

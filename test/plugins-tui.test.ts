@@ -766,7 +766,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       const input = new PassThrough() as PassThrough & { isTTY?: boolean };
       input.isTTY = true;
       const output = new PassThrough() as PassThrough & { columns?: number; rows?: number };
-      output.columns = 90;
+      output.columns = 110;
       output.rows = 24;
 
       let rendered = "";
@@ -777,6 +777,12 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       const tui = new TuiFrontendAdapter({ input, output });
       const runPromise = tui.start(runtime);
 
+      // Initial banner omits provider name (shows only model ID)
+      const initialInfo = runtime.getSessionInfo();
+      const initialPlain = stripAnsi(rendered);
+      expect(initialPlain).toContain(`Model: ${initialInfo.model}`);
+      expect(initialPlain).not.toContain(`${initialInfo.provider}/${initialInfo.model}`);
+
       // ESC [ Z is standard Shift+Tab sequence in terminals
       input.write("\x1b[Z");
       await new Promise((r) => setTimeout(r, 30));
@@ -786,10 +792,28 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       await new Promise((r) => setTimeout(r, 30));
       expect(runtime.getPermissionMode()).toBe("auto-edit");
 
+      // Switch model -> no provider prefix in message, and banner updates to new model
+      input.write("/model gpt-4.1\n");
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Switch thinking, language, and session -> banner updates accordingly
+      input.write("/thinking high\n");
+      await new Promise((r) => setTimeout(r, 30));
+      input.write("/lang zh\n");
+      await new Promise((r) => setTimeout(r, 30));
+      input.write("/new\n");
+      await new Promise((r) => setTimeout(r, 30));
+
       const plain = stripAnsi(rendered);
       expect(plain).toContain("Mode: default");
       expect(plain).toContain("default -> read-only");
       expect(plain).toContain("read-only -> auto-edit");
+      expect(plain).toContain("Switched model to gpt-4.1");
+      expect(plain).not.toContain("Switched model to openai/gpt-4.1");
+      expect(plain).toContain("Model: gpt-4.1");
+      expect(plain).toContain("Thinking: high");
+      expect(plain).toContain("模型: gpt-4.1");
+      expect(plain).toContain(`会话: ${runtime.getSessionInfo().sessionId}`);
 
       input.write("/exit\n");
       input.end();

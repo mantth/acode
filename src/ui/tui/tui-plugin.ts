@@ -17,6 +17,7 @@ import {
   ansi,
   displayWidth,
   horizontalRule,
+  stripAnsi,
   truncateDisplayWidth,
   truncateInline,
 } from "./ansi.js";
@@ -118,6 +119,11 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private consumedKeypress = false;
   private pendingSlashResolution: ReturnType<typeof resolveSlashEnterAction> | null = null;
 
+  private lastBannerStateKey = "";
+  private bannerRowCount = 0;
+  private rowsBelowBanner = 0;
+  private bannerScrollInvalidated = false;
+
   constructor(options: TuiFrontendOptions = {}) {
     this.input = options.input ?? process.stdin;
     this.output = options.output ?? process.stdout;
@@ -142,12 +148,33 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     return Math.max(8, outRows || process.stdout.rows || 24);
   }
 
+  private countWrappedRows(text: string): number {
+    const cols = this.getColumns();
+    const plain = stripAnsi(text);
+    const width = displayWidth(plain);
+    return Math.max(1, Math.ceil(Math.max(1, width) / cols));
+  }
+
+  private writeRaw(text: string): void {
+    this.output.write(text);
+  }
+
   private write(text: string): void {
     this.output.write(text);
+    if (this.bannerRowCount > 0 && !this.bannerScrollInvalidated && text.includes("\n")) {
+      const newlines = text.split("\n").length - 1;
+      this.rowsBelowBanner += newlines;
+    }
   }
 
   private writeLine(text = ""): void {
     this.output.write(`${text}\n`);
+    if (this.bannerRowCount > 0 && !this.bannerScrollInvalidated) {
+      const segments = text.split("\n");
+      for (const seg of segments) {
+        this.rowsBelowBanner += this.countWrappedRows(seg);
+      }
+    }
   }
 
   private clearSlashHints(): void {
@@ -157,9 +184,9 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         const down = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
         const up = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}A` : "";
         // Clear strictly after the end of the prompt line(s) so mid-line cursors never erase user text
-        this.write(`${down}\x1b[${geom.endCol}G\x1b[J${up}\x1b[${geom.cursorCol}G`);
+        this.writeRaw(`${down}\x1b[${geom.endCol}G\x1b[J${up}\x1b[${geom.cursorCol}G`);
       } else {
-        this.write("\x1b[J");
+        this.writeRaw("\x1b[J");
       }
       this.renderedHintLines = 0;
     }
@@ -229,7 +256,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     if (hintLines.length === 0) {
       const restore = `${upSeq}\x1b[${geom.cursorCol}G`;
-      this.write(`${moveToPromptEnd}\x1b[J${restore}`);
+      this.writeRaw(`${moveToPromptEnd}\x1b[J${restore}`);
       this.renderedHintLines = 0;
       return;
     }
@@ -242,7 +269,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     const upRows = hintLines.length + geom.rowsBelowCursor;
     frame += `\x1b[${upRows}A\x1b[${geom.cursorCol}G`;
-    this.write(frame);
+    this.writeRaw(frame);
     this.renderedHintLines = hintLines.length;
   }
 
@@ -265,10 +292,11 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     const next = nextPermissionMode(prev);
     controller.setPermissionMode(next);
     this.clearSlashHints();
-    this.write("\r\x1b[K");
+    this.writeRaw("\r\x1b[K");
     this.writeLine(
       `${ansi.dim(pickText(locale, "[Permission mode]", "[权限模式]"))} ${ansi.dim(prev)} -> ${this.formatPermissionBadge(next)}`,
     );
+    this.syncBannerIfChanged(controller);
     rl.prompt(true);
     if (rl.line.startsWith("/")) {
       this.renderSlashHints(controller, rl);
@@ -388,7 +416,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         }
         if (key?.ctrl && key.name === "o") {
           this.clearSlashHints();
-          this.write("\r\x1b[K");
+          this.writeRaw("\r\x1b[K");
           this.showLastThinking();
           rl.prompt(true);
           return;
@@ -412,8 +440,9 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
       // Re-clear & re-render hints or live thinking preview cleanly whenever the terminal resizes
       const onResize = () => {
+        this.bannerScrollInvalidated = true;
         if (this.renderedHintLines > 0) {
-          this.write("\x1b[J");
+          this.writeRaw("\x1b[J");
           this.renderedHintLines = 0;
         }
         if (this.resizeTimer) {
@@ -476,6 +505,13 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         const preResolved = this.pendingSlashResolution;
         this.pendingSlashResolution = null;
         this.clearSlashHints();
+
+        if (this.bannerRowCount > 0 && !this.bannerScrollInvalidated) {
+          const cols = this.getColumns();
+          const promptWidth = this.pendingApprovalResolver ? 0 : displayWidth(PROMPT_PLAIN);
+          const totalWidth = promptWidth + displayWidth(rawLine);
+          this.rowsBelowBanner += Math.max(1, Math.ceil(Math.max(1, totalWidth) / cols));
+        }
 
         // Intercept answer when waiting for a tool permission decision
         if (this.pendingApprovalResolver) {
@@ -601,8 +637,10 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           try {
             if (line.startsWith("/")) {
               await controller.runCommand(line, (msg) => this.writeLine(msg));
+              this.syncBannerIfChanged(controller);
             } else {
               await controller.prompt(line);
+              this.syncBannerIfChanged(controller);
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -649,34 +687,91 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     this.controller = null;
   }
 
-  private printBanner(controller: AgentController): void {
+  private computeBannerStateKey(controller: AgentController): string {
+    const info = controller.getSessionInfo();
+    const mcps = controller.listMcpServers();
+    const mcpConnected = mcps.filter((m) => m.connected).length;
+    return [
+      controller.getLocale(),
+      info.sessionId,
+      info.model,
+      controller.getThinkingLevel(),
+      controller.getPermissionMode(),
+      controller.listTools().length,
+      mcpConnected,
+      mcps.length,
+    ].join("|");
+  }
+
+  private buildBannerStatusLine(controller: AgentController, maxWidth: number): string {
     const locale = controller.getLocale();
     const info = controller.getSessionInfo();
     const mcps = controller.listMcpServers();
     const mcpConnected = mcps.filter((m) => m.connected).length;
-    const ruleWidth = Math.min(this.getColumns(), 96);
-    this.writeLine(horizontalRule(ruleWidth));
-    this.writeLine(
+    const permBadge = this.formatPermissionBadge(controller.getPermissionMode());
+    const raw =
+      locale === "zh"
+        ? `${ansi.dim("会话:")} ${info.sessionId}  ${ansi.dim("模型:")} ${info.model}  ${ansi.dim("思考:")} ${controller.getThinkingLevel()}  ${ansi.dim("权限:")} ${permBadge}  ${ansi.dim("工具:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`
+        : `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Mode:")} ${permBadge}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`;
+    return truncateDisplayWidth(raw, maxWidth);
+  }
+
+  private buildBannerLines(controller: AgentController): string[] {
+    const locale = controller.getLocale();
+    const maxWidth = Math.max(20, this.getColumns() - 1);
+    const ruleWidth = Math.min(maxWidth, 96);
+    const title = truncateDisplayWidth(
       `${ansi.bold(ansi.cyan("acode"))} ${ansi.dim(
         pickText(locale, "— A Simple General-Purpose Agent", "— 轻量通用智能体"),
       )}`,
+      maxWidth,
     );
-    const permBadge = this.formatPermissionBadge(controller.getPermissionMode());
-    this.writeLine(
-      locale === "zh"
-        ? `${ansi.dim("会话:")} ${info.sessionId}  ${ansi.dim("模型:")} ${info.provider}/${info.model}  ${ansi.dim("思考:")} ${controller.getThinkingLevel()}  ${ansi.dim("权限:")} ${permBadge}  ${ansi.dim("工具:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`
-        : `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.provider}/${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Mode:")} ${permBadge}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`,
-    );
-    this.writeLine(
-      ansi.dim(
+    const status = this.buildBannerStatusLine(controller, maxWidth);
+    const tips = ansi.dim(
+      truncateDisplayWidth(
         pickText(
           locale,
           "Type /help for commands, /mode or Shift+Tab for permissions, /lang for language. While busy: type to steer, '>> msg' to follow-up, Ctrl+C to abort.",
           "输入 /help 查看命令，/mode 或 Shift+Tab 切换权限模式，/lang 切换语言。运行中：直接输入纠偏，'>> 消息' 追加后续任务，Ctrl+C 中止。",
         ),
+        maxWidth,
       ),
     );
-    this.writeLine(horizontalRule(ruleWidth));
+    return [horizontalRule(ruleWidth), title, status, tips, horizontalRule(ruleWidth)];
+  }
+
+  private printBanner(controller: AgentController): void {
+    const lines = this.buildBannerLines(controller);
+    this.bannerRowCount = 0;
+    for (const line of lines) {
+      this.writeLine(line);
+    }
+    this.lastBannerStateKey = this.computeBannerStateKey(controller);
+    this.bannerRowCount = lines.length;
+    this.rowsBelowBanner = 0;
+    this.bannerScrollInvalidated = false;
+  }
+
+  private syncBannerIfChanged(controller: AgentController): void {
+    const nextKey = this.computeBannerStateKey(controller);
+    if (nextKey === this.lastBannerStateKey) return;
+    this.lastBannerStateKey = nextKey;
+
+    if (
+      this.isTTY &&
+      !this.bannerScrollInvalidated &&
+      this.bannerRowCount > 0 &&
+      this.rowsBelowBanner + this.bannerRowCount < this.getRows()
+    ) {
+      const lines = this.buildBannerLines(controller);
+      const up = this.rowsBelowBanner + this.bannerRowCount;
+      const body = lines.map((l) => `${l}\x1b[K`).join("\r\n");
+      this.writeRaw(`\x1b[s\x1b[${up}A\r${body}\x1b[u`);
+      return;
+    }
+
+    const maxWidth = Math.max(20, this.getColumns() - 1);
+    this.writeLine(this.buildBannerStatusLine(controller, maxWidth));
   }
 
   private async askApproval(req: ToolApprovalRequest): Promise<ToolApprovalDecision> {
@@ -751,7 +846,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     }
 
     const up = this.thinkingPreviewLines > 1 ? `\x1b[${this.thinkingPreviewLines - 1}A` : "";
-    this.write(`${up}\r\x1b[J${previewRows.join("\r\n")}`);
+    this.writeRaw(`${up}\r\x1b[J${previewRows.join("\r\n")}`);
     this.thinkingPreviewLines = previewRows.length;
   }
 
@@ -776,7 +871,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     if (this.isTTY && this.thinkingPreviewLines > 0) {
       const up = this.thinkingPreviewLines > 1 ? `\x1b[${this.thinkingPreviewLines - 1}A` : "";
-      this.write(`${up}\r\x1b[J`);
+      this.writeRaw(`${up}\r\x1b[J`);
       this.thinkingPreviewLines = 0;
     }
 

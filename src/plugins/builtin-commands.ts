@@ -368,13 +368,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
             return;
           }
           controller.setModel(picked.provider, picked.id);
-          print(
-            pickText(
-              locale,
-              `Switched model to ${picked.provider}/${picked.id}`,
-              `已切换模型为 ${picked.provider}/${picked.id}`,
-            ),
-          );
+          print(pickText(locale, `Switched model to ${picked.id}`, `已切换模型为 ${picked.id}`));
           return;
         }
 
@@ -471,8 +465,8 @@ export const builtinCommandsPlugin: AgentPlugin = {
           print(
             pickText(
               locale,
-              `Current: ${current.provider}/${current.model}\nProviders: ${controller.listProviders().join(", ")}\nTip: run /models to see configured models.`,
-              `当前模型：${current.provider}/${current.model}\n可用提供商：${controller.listProviders().join(", ")}\n提示：运行 /models 查看已配置的模型列表。`,
+              `Current model: ${current.model}\nTip: run /models to see configured models.`,
+              `当前模型：${current.model}\n提示：运行 /models 查看已配置的模型列表。`,
             ),
           );
           return;
@@ -495,13 +489,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
             return;
           }
           controller.setModel(picked.provider, picked.id);
-          print(
-            pickText(
-              locale,
-              `Switched model to ${picked.provider}/${picked.id}`,
-              `已切换模型为 ${picked.provider}/${picked.id}`,
-            ),
-          );
+          print(pickText(locale, `Switched model to ${picked.id}`, `已切换模型为 ${picked.id}`));
           return;
         }
 
@@ -512,25 +500,13 @@ export const builtinCommandsPlugin: AgentPlugin = {
           // Only treat prefix as provider if it is actually a known provider (preserves OpenRouter org/model IDs)
           if (controller.listProviders().includes(candidateProvider) && restModel) {
             controller.setModel(candidateProvider, restModel);
-            print(
-              pickText(
-                locale,
-                `Switched model to ${candidateProvider}/${restModel}`,
-                `已切换模型为 ${candidateProvider}/${restModel}`,
-              ),
-            );
+            print(pickText(locale, `Switched model to ${restModel}`, `已切换模型为 ${restModel}`));
             return;
           }
         }
 
         controller.setModel(current.provider, trimmed);
-        print(
-          pickText(
-            locale,
-            `Switched model to ${current.provider}/${trimmed}`,
-            `已切换模型为 ${current.provider}/${trimmed}`,
-          ),
-        );
+        print(pickText(locale, `Switched model to ${trimmed}`, `已切换模型为 ${trimmed}`));
       },
     });
 

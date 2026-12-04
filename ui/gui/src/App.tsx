@@ -664,7 +664,6 @@ export function App() {
               isRunning={snapshot.isRunning}
               provider={snapshot.session.provider}
               model={snapshot.session.model}
-              providers={snapshot.providers}
               models={allModels.length > 0 ? allModels : snapshot.models}
               thinkingLevel={snapshot.thinkingLevel}
               permissionMode={snapshot.permissionMode}

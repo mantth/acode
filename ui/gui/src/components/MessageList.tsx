@@ -231,11 +231,7 @@ export function MessageList({
             return (
               <div key={msg.id} className="msg-assistant">
                 <div className="msg-meta">
-                  <span className="msg-meta-model">
-                    {msg.provider && msg.model
-                      ? `${msg.provider}/${msg.model}`
-                      : t.assistantFallback}
-                  </span>
+                  <span className="msg-meta-model">{msg.model || t.assistantFallback}</span>
                   {msg.usage && (
                     <span className="mono">
                       {t.tokensInOut(
@@ -286,9 +282,7 @@ export function MessageList({
           {draft && (
             <div className="msg-assistant">
               <div className="msg-meta">
-                <span className="msg-meta-model">
-                  {draft.provider}/{draft.model}
-                </span>
+                <span className="msg-meta-model">{draft.model}</span>
                 <span className="pill accent">{t.streaming}</span>
               </div>
               {draft.thinking.length > 0 && (

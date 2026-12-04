@@ -20,7 +20,6 @@ interface ComposerProps {
   isRunning: boolean;
   provider: string;
   model: string;
-  providers: string[];
   models: ListedModel[];
   thinkingLevel: ThinkingLevel;
   permissionMode: PermissionMode;
@@ -43,7 +42,6 @@ export function Composer({
   isRunning,
   provider,
   model,
-  providers,
   models,
   thinkingLevel,
   permissionMode,
@@ -280,20 +278,12 @@ export function Composer({
                   }
                 }}
               >
-                {providers.map((prov) => {
-                  const group = modelOptions.filter((m) => m.provider === prov);
-                  if (group.length === 0) return null;
-                  return (
-                    <optgroup key={prov} label={prov}>
-                      {group.map((m) => (
-                        <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
-                          {m.id}
-                          {m.source === "remote" ? t.remoteTag : ""}
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
+                {modelOptions.map((m) => (
+                  <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
+                    {m.id}
+                    {m.source === "remote" ? t.remoteTag : ""}
+                  </option>
+                ))}
               </select>
 
               <button
