@@ -439,6 +439,10 @@ export function App() {
     setCompacting(true);
     try {
       const res = await guiApi.compact();
+      const memNote =
+        res.consolidatedMemoryCount && res.consolidatedMemoryCount > 0
+          ? ` (+${res.consolidatedMemoryCount} durable memories consolidated)`
+          : "";
       setNotices((prev) => [
         ...prev,
         {
@@ -446,7 +450,7 @@ export function App() {
           command: "/compact",
           lines: [
             res.compacted
-              ? `Compacted ${res.compactedEntryCount} entries.`
+              ? `Compacted ${res.compactedEntryCount} entries${memNote}.`
               : "Nothing needed compaction yet.",
           ],
           createdAt: new Date().toISOString(),

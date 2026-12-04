@@ -388,13 +388,18 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         this.writeLine(ansi.yellow(`⟳ Compacting session context (${event.reason})...`));
         break;
 
-      case "compaction_end":
+      case "compaction_end": {
+        const memInfo =
+          event.consolidatedMemoryCount && event.consolidatedMemoryCount > 0
+            ? `, +${event.consolidatedMemoryCount} memories consolidated`
+            : "";
         this.writeLine(
           ansi.yellow(
-            `✓ Compacted ${event.compactedEntryCount} entries (summary: ${event.summaryLength} chars)`,
+            `✓ Compacted ${event.compactedEntryCount} entries (summary: ${event.summaryLength} chars${memInfo})`,
           ),
         );
         break;
+      }
 
       case "subagent_start":
         this.flushTextState();

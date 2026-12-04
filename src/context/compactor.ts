@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { type AgentMessage, createUserMessage, extractTextFromBlocks } from "../core/types.js";
 import type { LLMProvider } from "../llm/types.js";
+import { MemoryConsolidator } from "../memory/consolidator.js";
+import type { MemoryManager } from "../memory/manager.js";
 import type { MessageEntry, SessionEntry } from "../storage/jsonl-store.js";
 import type { SessionRepository } from "../storage/session-repo.js";
+import type { MemoryRecord } from "../storage/sqlite-store.js";
 import { estimateMessageTokens } from "./token-budget.js";
 
 const COMPACTION_SYSTEM_PROMPT = `You are a context compaction assistant. Summarize the provided conversation history concisely so an AI agent can seamlessly continue work without losing critical details.
@@ -14,12 +17,19 @@ Structure your summary with these headings:
 5. Open Issues / Next Steps
 Keep facts exact. Do not invent information not present in the transcript.`;
 
+export interface CompactionConsolidationOptions {
+  memoryManager: MemoryManager;
+  workspaceId: string;
+  maxItems?: number;
+}
+
 export interface CompactSessionOptions {
   sessionId: string;
   provider: LLMProvider;
   model: string;
   keepRecentEntries: number;
   customInstructions?: string;
+  consolidation?: CompactionConsolidationOptions;
   signal?: AbortSignal;
 }
 
@@ -28,6 +38,7 @@ export interface CompactSessionResult {
   compactedEntryCount: number;
   summary: string;
   compactionEntryId?: string;
+  consolidatedMemories: MemoryRecord[];
 }
 
 function serializeMessagesForSummary(messages: AgentMessage[]): string {
@@ -71,10 +82,12 @@ function buildFallbackSummary(previousSummary: string | null, messages: AgentMes
 
 /**
  * Non-destructive session compactor (inspired by pi agent).
- * Summarizes older entries in the active branch and appends a CompactionEntry to JSONL,
- * keeping raw history untouched while shortening future prompt windows.
+ * Summarizes older entries in the active branch, appends a CompactionEntry to JSONL,
+ * and optionally consolidates durable long-term memories into L1/L2/L3 storage.
  */
 export class ContextCompactor {
+  private readonly consolidator = new MemoryConsolidator();
+
   constructor(private readonly repo: SessionRepository) {}
 
   async compact(options: CompactSessionOptions): Promise<CompactSessionResult> {
@@ -86,6 +99,7 @@ export class ContextCompactor {
         compacted: false,
         compactedEntryCount: 0,
         summary: window.compactionSummary ?? "",
+        consolidatedMemories: [],
       };
     }
 
@@ -99,6 +113,7 @@ export class ContextCompactor {
         compacted: false,
         compactedEntryCount: 0,
         summary: window.compactionSummary ?? "",
+        consolidatedMemories: [],
       };
     }
 
@@ -154,11 +169,29 @@ export class ContextCompactor {
       tokensBefore,
     });
 
+    let consolidatedMemories: MemoryRecord[] = [];
+    if (options.consolidation && (options.consolidation.maxItems ?? 5) > 0) {
+      const consolidated = await this.consolidator.consolidate({
+        transcript,
+        provider: options.provider,
+        model: options.model,
+        memoryManager: options.consolidation.memoryManager,
+        scopeCtx: {
+          workspaceId: options.consolidation.workspaceId,
+          sessionId: options.sessionId,
+        },
+        maxItems: options.consolidation.maxItems,
+        signal: options.signal,
+      });
+      consolidatedMemories = consolidated.saved;
+    }
+
     return {
       compacted: true,
       compactedEntryCount: toCompact.length,
       summary,
       compactionEntryId: entry.id,
+      consolidatedMemories,
     };
   }
 }

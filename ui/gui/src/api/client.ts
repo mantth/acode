@@ -121,6 +121,7 @@ export const guiApi = {
     compacted: boolean;
     compactedEntryCount: number;
     summary: string;
+    consolidatedMemoryCount?: number;
   }> {
     return apiFetch("/api/compact", {
       method: "POST",

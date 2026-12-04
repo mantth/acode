@@ -83,6 +83,10 @@ export const MemoryConfigSchema = z.object({
   autoRecall: z.boolean().default(true),
   maxRecallItems: z.number().int().min(0).max(50).default(6),
   loadWorkspaceInstructions: z.boolean().default(true),
+  /** Automatically extract durable L1/L2/L3 memories during session compaction */
+  autoConsolidate: z.boolean().default(true),
+  /** Maximum durable memories saved per compaction consolidation pass */
+  maxConsolidateItems: z.number().int().min(0).max(20).default(5),
 });
 export type MemoryConfig = z.infer<typeof MemoryConfigSchema>;
 
@@ -150,6 +154,8 @@ export const AgentConfigSchema = z.object({
     autoRecall: true,
     maxRecallItems: 6,
     loadWorkspaceInstructions: true,
+    autoConsolidate: true,
+    maxConsolidateItems: 5,
   }),
   permissions: PermissionsConfigSchema.default({
     read: "allow",

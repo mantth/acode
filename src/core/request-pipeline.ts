@@ -90,11 +90,22 @@ export class LLMRequestPipeline {
       });
 
       const provider = this.deps.providerRegistry.get(params.providerName);
+      const shouldConsolidate =
+        this.deps.config.memory.enabled &&
+        this.deps.config.memory.autoConsolidate &&
+        this.deps.config.memory.maxConsolidateItems > 0;
       const compacted = await this.deps.compactor.compact({
         sessionId: params.sessionId,
         provider,
         model: params.model,
         keepRecentEntries: this.deps.config.context.keepRecentEntries,
+        consolidation: shouldConsolidate
+          ? {
+              memoryManager: this.deps.memory,
+              workspaceId,
+              maxItems: this.deps.config.memory.maxConsolidateItems,
+            }
+          : undefined,
         signal: params.signal,
       });
 
@@ -103,6 +114,7 @@ export class LLMRequestPipeline {
         sessionId: params.sessionId,
         compactedEntryCount: compacted.compactedEntryCount,
         summaryLength: compacted.summary.length,
+        consolidatedMemoryCount: compacted.consolidatedMemories.length,
         timestamp: new Date().toISOString(),
       });
 

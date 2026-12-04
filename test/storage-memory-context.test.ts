@@ -5,10 +5,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
 import { ContextBuilder } from "../src/context/builder.js";
 import { ContextCompactor } from "../src/context/compactor.js";
+import { SessionRuntime } from "../src/core/session-runtime.js";
 import { createUserMessage } from "../src/core/types.js";
 import { createWorkspaceContext, resolveScopedPath } from "../src/core/workspace.js";
-import type { LLMProvider, LLMStreamEvent } from "../src/llm/types.js";
+import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
+import {
+  isDuplicateMemory,
+  parseConsolidatedMemoriesResponse,
+} from "../src/memory/consolidator.js";
 import { MemoryManager } from "../src/memory/manager.js";
+import type { AgentPlugin } from "../src/plugins/types.js";
 import { SessionRepository } from "../src/storage/session-repo.js";
 import { SqliteStore } from "../src/storage/sqlite-store.js";
 
@@ -230,6 +236,200 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
       ).toBe(true);
     } finally {
       sqlite.close();
+    }
+  });
+
+  it("parses consolidated memory JSON safely and deduplicates English and CJK memories", () => {
+    const fenced = [
+      "Here are the extracted memories:",
+      "```json",
+      JSON.stringify({
+        memories: [
+          {
+            scope: "workspace",
+            category: "convention",
+            content: "Always run pnpm lint and pnpm test before pushing.",
+            tags: ["ci", "pnpm"],
+            importance: 4,
+          },
+          {
+            scope: "global",
+            category: "preference",
+            content: "用户偏好使用简洁的中文回复并附上可点击的文件链接。",
+            importance: 5,
+          },
+          {
+            // Invalid too-short content should be skipped safely
+            scope: "workspace",
+            content: "no",
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseConsolidatedMemoriesResponse(fenced, 5);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.scope).toBe("workspace");
+    expect(parsed[1]?.scope).toBe("global");
+
+    expect(parseConsolidatedMemoriesResponse("not json at all")).toEqual([]);
+
+    expect(
+      isDuplicateMemory("Always run pnpm lint and pnpm test before pushing!", [
+        "Always run pnpm lint and pnpm test before pushing.",
+      ]),
+    ).toBe(true);
+    expect(
+      isDuplicateMemory("用户偏好使用简洁的中文回复并附带可点击文件链接", [
+        "用户偏好使用简洁的中文回复并附上可点击的文件链接。",
+      ]),
+    ).toBe(true);
+    expect(
+      isDuplicateMemory("SQLite uses WAL mode and FTS5 full-text indexes.", [
+        "Always run pnpm lint and pnpm test before pushing.",
+      ]),
+    ).toBe(false);
+  });
+
+  it("automatically consolidates durable memories during SessionRuntime.compact() and skips duplicates", async () => {
+    const homeDir = makeTempDir("ateam-cons-home-");
+    const wsRoot = makeTempDir("ateam-cons-ws-");
+
+    const mockProvider: LLMProvider = {
+      name: "mock-cons",
+      protocol: "openai-compat",
+      async *stream(req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+        if (req.systemPrompt?.includes("memory consolidation assistant")) {
+          yield {
+            type: "text_delta",
+            delta: JSON.stringify({
+              memories: [
+                {
+                  scope: "workspace",
+                  category: "architecture",
+                  content: "GUI static assets are built with Vite into dist/ui/gui.",
+                  tags: ["gui", "vite"],
+                  importance: 4,
+                },
+                {
+                  scope: "global",
+                  category: "preference",
+                  content: "User prefers Vanilla CSS instead of TailwindCSS for UI components.",
+                  tags: ["css", "ui"],
+                  importance: 4,
+                },
+              ],
+            }),
+          };
+          yield { type: "done", stopReason: "stop" };
+          return;
+        }
+
+        if (req.systemPrompt?.includes("context compaction assistant")) {
+          yield {
+            type: "text_delta",
+            delta: "Compacted summary covering GUI build and CSS conventions.",
+          };
+          yield { type: "done", stopReason: "stop" };
+          return;
+        }
+
+        yield { type: "text_delta", delta: "Acknowledged." };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+
+    const mockPlugin: AgentPlugin = {
+      name: "mock-cons-plugin",
+      setup(api) {
+        api.registerProvider("mock-cons", mockProvider);
+      },
+    };
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      overrides: {
+        homeDir,
+        defaultProvider: "mock-cons",
+        defaultModel: "mock-m1",
+        providers: {
+          "mock-cons": {
+            protocol: "openai-compat",
+            models: ["mock-m1"],
+          },
+        },
+        context: {
+          contextWindow: 128_000,
+          maxOutputTokens: 4_096,
+          compactionThresholdRatio: 0.78,
+          keepRecentEntries: 2,
+          toolOutputMaxBytes: 8_192,
+          toolOutputMaxLines: 200,
+        },
+        memory: {
+          enabled: true,
+          autoRecall: true,
+          maxRecallItems: 6,
+          loadWorkspaceInstructions: true,
+          autoConsolidate: true,
+          maxConsolidateItems: 5,
+        },
+      },
+    });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      plugins: [mockPlugin],
+    });
+
+    try {
+      const compactionEndCounts: number[] = [];
+      runtime.eventBus.subscribe((ev) => {
+        if (ev.type === "compaction_end") {
+          compactionEndCounts.push(ev.consolidatedMemoryCount ?? 0);
+        }
+      });
+
+      // Seed 3 turns (6 messages) so keepRecentEntries=2 compacts 4 messages
+      await runtime.prompt("We build GUI static assets with Vite into dist/ui/gui.");
+      await runtime.prompt("Also remember I prefer Vanilla CSS instead of TailwindCSS.");
+      await runtime.prompt("Let's proceed with testing.");
+
+      const firstCompact = await runtime.compact();
+      expect(firstCompact.compacted).toBe(true);
+      expect(firstCompact.consolidatedMemoryCount).toBe(2);
+      expect(compactionEndCounts).toEqual([2]);
+
+      const session = runtime.getSessionInfo();
+      const stored = runtime.memory.list({
+        workspaceId: session.workspaceId,
+        sessionId: session.sessionId,
+      });
+      expect(stored).toHaveLength(2);
+      expect(stored.some((m) => m.scope === "workspace" && m.content.includes("dist/ui/gui"))).toBe(
+        true,
+      );
+      expect(stored.some((m) => m.scope === "global" && m.content.includes("Vanilla CSS"))).toBe(
+        true,
+      );
+
+      // Add more turns and compact again with identical candidate output -> duplicates skipped!
+      await runtime.prompt("Another turn discussing dist/ui/gui.");
+      await runtime.prompt("Final turn.");
+
+      const secondCompact = await runtime.compact();
+      expect(secondCompact.compacted).toBe(true);
+      expect(secondCompact.consolidatedMemoryCount).toBe(0);
+
+      const storedAfterSecond = runtime.memory.list({
+        workspaceId: session.workspaceId,
+        sessionId: session.sessionId,
+      });
+      expect(storedAfterSecond).toHaveLength(2);
+    } finally {
+      await runtime.dispose();
     }
   });
 });

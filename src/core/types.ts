@@ -220,6 +220,7 @@ export type AgentEvent =
       sessionId: string;
       compactedEntryCount: number;
       summaryLength: number;
+      consolidatedMemoryCount?: number;
       timestamp: string;
     }
   | {

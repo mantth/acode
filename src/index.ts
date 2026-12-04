@@ -34,6 +34,7 @@ export {
   DEFAULT_SYSTEM_PROMPT,
 } from "./context/builder.js";
 export {
+  type CompactionConsolidationOptions,
   type CompactSessionOptions,
   type CompactSessionResult,
   ContextCompactor,
@@ -107,6 +108,14 @@ export type {
 } from "./llm/types.js";
 export { MCPManager } from "./mcp/manager.js";
 export { type ConnectedMCPClient, connectMCPServer } from "./mcp/transport-factory.js";
+export {
+  type ConsolidateMemoriesOptions,
+  type ConsolidateMemoriesResult,
+  type ExtractedMemoryCandidate,
+  isDuplicateMemory,
+  MemoryConsolidator,
+  parseConsolidatedMemoriesResponse,
+} from "./memory/consolidator.js";
 export { MemoryManager, type MemorySessionScope, type SaveMemoryInput } from "./memory/manager.js";
 export { createMemoryTools } from "./memory/tools.js";
 export {

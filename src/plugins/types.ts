@@ -102,9 +102,12 @@ export interface AgentController {
   listSubAgents(limit?: number): SessionRecord[];
   switchSession(sessionId: string): SessionRecord;
   forkCurrentSession(title?: string): SessionRecord;
-  compact(
-    customInstructions?: string,
-  ): Promise<{ compacted: boolean; compactedEntryCount: number; summary: string }>;
+  compact(customInstructions?: string): Promise<{
+    compacted: boolean;
+    compactedEntryCount: number;
+    summary: string;
+    consolidatedMemoryCount?: number;
+  }>;
 
   /** Runtime model, provider & thinking level switching */
   setModel(provider: string, model: string): void;

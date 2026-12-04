@@ -267,9 +267,12 @@ export class SessionRuntime implements AgentController {
     return forked;
   }
 
-  async compact(
-    customInstructions?: string,
-  ): Promise<{ compacted: boolean; compactedEntryCount: number; summary: string }> {
+  async compact(customInstructions?: string): Promise<{
+    compacted: boolean;
+    compactedEntryCount: number;
+    summary: string;
+    consolidatedMemoryCount: number;
+  }> {
     const sessionId = this.activeSession.sessionId;
     this.eventBus.emit({
       type: "compaction_start",
@@ -279,12 +282,23 @@ export class SessionRuntime implements AgentController {
     });
 
     const provider = this.providerRegistry.get(this.activeProviderName);
+    const shouldConsolidate =
+      this.config.memory.enabled &&
+      this.config.memory.autoConsolidate &&
+      this.config.memory.maxConsolidateItems > 0;
     const result = await this.compactor.compact({
       sessionId,
       provider,
       model: this.activeModel,
       keepRecentEntries: this.config.context.keepRecentEntries,
       customInstructions,
+      consolidation: shouldConsolidate
+        ? {
+            memoryManager: this.memory,
+            workspaceId: this.workspace.workspaceId,
+            maxItems: this.config.memory.maxConsolidateItems,
+          }
+        : undefined,
     });
 
     this.lastObservedInputTokens = undefined;
@@ -295,6 +309,7 @@ export class SessionRuntime implements AgentController {
       sessionId,
       compactedEntryCount: result.compactedEntryCount,
       summaryLength: result.summary.length,
+      consolidatedMemoryCount: result.consolidatedMemories.length,
       timestamp: new Date().toISOString(),
     });
 
@@ -302,6 +317,7 @@ export class SessionRuntime implements AgentController {
       compacted: result.compacted,
       compactedEntryCount: result.compactedEntryCount,
       summary: result.summary,
+      consolidatedMemoryCount: result.consolidatedMemories.length,
     };
   }
 

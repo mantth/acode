@@ -124,7 +124,13 @@ export const builtinCommandsPlugin: AgentPlugin = {
           print("Session is already compact (not enough older messages to summarize).");
           return;
         }
-        print(`Compacted ${result.compactedEntryCount} entries.\n\nSummary:\n${result.summary}`);
+        const memNote =
+          result.consolidatedMemoryCount && result.consolidatedMemoryCount > 0
+            ? ` (auto-consolidated ${result.consolidatedMemoryCount} durable memories)`
+            : "";
+        print(
+          `Compacted ${result.compactedEntryCount} entries${memNote}.\n\nSummary:\n${result.summary}`,
+        );
       },
     });
 
