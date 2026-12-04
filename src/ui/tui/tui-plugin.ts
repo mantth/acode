@@ -6,18 +6,33 @@ import {
 } from "node:readline";
 import type { AgentEvent, ToolApprovalDecision, ToolApprovalRequest } from "../../core/types.js";
 import type { AgentController, AgentPlugin, FrontendAdapter } from "../../plugins/types.js";
-import { ansi, displayWidth, horizontalRule, truncateInline } from "./ansi.js";
+import {
+  ansi,
+  displayWidth,
+  horizontalRule,
+  truncateDisplayWidth,
+  truncateInline,
+} from "./ansi.js";
 import { StreamingMarkdownRenderer } from "./markdown.js";
-import { createSlashCompleter, formatSlashHintLines, getSlashSuggestions } from "./slash-hints.js";
+import {
+  createSlashCompleter,
+  formatSlashHintLines,
+  getSlashSuggestions,
+  resolveSlashEnterAction,
+  type SlashSuggestion,
+} from "./slash-hints.js";
 
 export interface TuiFrontendOptions {
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
   /** Optional explicit color toggle for Markdown rendering (defaults to TTY detection) */
   color?: boolean;
+  /** Auto-collapse thinking into a compact summary once reasoning ends (default: true) */
+  collapseThinking?: boolean;
 }
 
 const PROMPT_PLAIN = "ateam> ";
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
 interface PromptGeometry {
   cols: number;
@@ -47,10 +62,15 @@ function computePromptGeometry(line: string, cursor: number, cols: number): Prom
   };
 }
 
+function formatDurationSeconds(durationMs: number): string {
+  const sec = Math.max(0.1, durationMs / 1000);
+  return `${sec.toFixed(1)}s`;
+}
+
 /**
  * Lightweight native terminal TUI frontend (zero React/Ink, pi-tui inspired).
- * Features streaming rich Markdown rendering, resize-safe slash command hints,
- * mid-turn steering, and interactive tool approvals.
+ * Features streaming rich Markdown rendering, auto-collapsing thinking blocks,
+ * resize-safe slash command hints, mid-turn steering, and interactive tool approvals.
  */
 export class TuiFrontendAdapter implements FrontendAdapter {
   readonly name = "tui";
@@ -60,7 +80,9 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private readonly input: NodeJS.ReadableStream;
   private readonly output: NodeJS.WritableStream;
   private readonly mdRenderer: StreamingMarkdownRenderer;
+  private readonly collapseThinking: boolean;
 
+  private isTTY = false;
   private rl: ReadlineInterface | null = null;
   private unsubscribe: (() => void) | null = null;
   private keypressListener: ((str: string, key?: Key) => void) | null = null;
@@ -69,13 +91,29 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private pendingApprovalResolver: ((answer: string) => void) | null = null;
 
   private inThinking = false;
+  private thinkingBuffer = "";
+  private thinkingStartedAt = 0;
+  private thinkingPreviewLines = 0;
+  private thinkingSpinnerIdx = 0;
+  private lastThinkingRenderAt = 0;
+  private lastThinkingText = "";
+  private lastThinkingDurationMs = 0;
+
   private inAssistantText = false;
   private lastInterruptAt = 0;
   private renderedHintLines = 0;
+  private activeSuggestions: SlashSuggestion[] = [];
+  private selectedHintIndex = 0;
+  private hintSelectionMoved = false;
+  private lastHintQuery = "";
+  private suppressTtyIntercept = false;
+  private consumedKeypress = false;
+  private pendingSlashResolution: ReturnType<typeof resolveSlashEnterAction> | null = null;
 
   constructor(options: TuiFrontendOptions = {}) {
     this.input = options.input ?? process.stdin;
     this.output = options.output ?? process.stdout;
+    this.collapseThinking = options.collapseThinking ?? true;
     this.mdRenderer = new StreamingMarkdownRenderer({
       color: options.color,
       getWidth: () => this.getColumns(),
@@ -101,17 +139,34 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   }
 
   private clearSlashHints(): void {
-    if (this.renderedHintLines <= 0) return;
-    if (this.rl) {
-      const geom = computePromptGeometry(this.rl.line, this.rl.cursor, this.getColumns());
-      const down = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
-      const up = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}A` : "";
-      // Clear strictly after the end of the prompt line(s) so mid-line cursors never erase user text
-      this.write(`${down}\x1b[${geom.endCol}G\x1b[J${up}\x1b[${geom.cursorCol}G`);
-    } else {
-      this.write("\x1b[J");
+    if (this.renderedHintLines > 0) {
+      if (this.rl) {
+        const geom = computePromptGeometry(this.rl.line, this.rl.cursor, this.getColumns());
+        const down = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
+        const up = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}A` : "";
+        // Clear strictly after the end of the prompt line(s) so mid-line cursors never erase user text
+        this.write(`${down}\x1b[${geom.endCol}G\x1b[J${up}\x1b[${geom.cursorCol}G`);
+      } else {
+        this.write("\x1b[J");
+      }
+      this.renderedHintLines = 0;
     }
-    this.renderedHintLines = 0;
+    this.activeSuggestions = [];
+    this.selectedHintIndex = 0;
+    this.hintSelectionMoved = false;
+    this.lastHintQuery = "";
+  }
+
+  private replaceReadlineLine(rl: ReadlineInterface, nextText: string): void {
+    this.suppressTtyIntercept = true;
+    try {
+      this.clearSlashHints();
+      rl.write(null, { ctrl: true, name: "e" });
+      rl.write(null, { ctrl: true, name: "u" });
+      rl.write(nextText);
+    } finally {
+      this.suppressTtyIntercept = false;
+    }
   }
 
   private renderSlashHints(controller: AgentController, rl: ReadlineInterface): void {
@@ -119,6 +174,12 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     if (!line.startsWith("/")) {
       this.clearSlashHints();
       return;
+    }
+
+    if (line !== this.lastHintQuery) {
+      this.lastHintQuery = line;
+      this.selectedHintIndex = 0;
+      this.hintSelectionMoved = false;
     }
 
     const cols = this.getColumns();
@@ -131,8 +192,16 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       controller.listProviders(),
       maxItems,
     );
+    this.activeSuggestions = result.items;
+    if (result.items.length === 0) {
+      this.selectedHintIndex = 0;
+      this.hintSelectionMoved = false;
+    } else if (this.selectedHintIndex >= result.items.length) {
+      this.selectedHintIndex = result.items.length - 1;
+    }
+
     // Clamp strictly to cols - 1 so no hint line ever soft-wraps onto a second physical row
-    const hintLines = formatSlashHintLines(result, Math.max(16, cols - 1));
+    const hintLines = formatSlashHintLines(result, Math.max(16, cols - 1), this.selectedHintIndex);
     const geom = computePromptGeometry(line, rl.cursor, cols);
 
     const downSeq = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
@@ -168,6 +237,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     controller.setApprovalHandler((req) => this.askApproval(req));
 
     const isTTY = Boolean((this.input as NodeJS.ReadStream).isTTY);
+    this.isTTY = isTTY;
     const rl = createInterface({
       input: this.input,
       output: this.output,
@@ -179,8 +249,89 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     if (isTTY) {
       emitKeypressEvents(this.input, rl);
+
+      // Intercept Up/Down/Tab/Enter synchronously before readline touches history or stdout
+      const rlInternal = rl as unknown as {
+        _ttyWrite?: (s: string, key?: Key) => void;
+      };
+      const origTtyWrite = rlInternal._ttyWrite?.bind(rl);
+      if (origTtyWrite) {
+        rlInternal._ttyWrite = (s: string, key?: Key) => {
+          if (
+            !this.suppressTtyIntercept &&
+            !this.pendingApprovalResolver &&
+            !controller.isRunning() &&
+            this.renderedHintLines > 0 &&
+            this.activeSuggestions.length > 0
+          ) {
+            if (key?.name === "up") {
+              this.consumedKeypress = true;
+              this.selectedHintIndex =
+                (this.selectedHintIndex - 1 + this.activeSuggestions.length) %
+                this.activeSuggestions.length;
+              this.hintSelectionMoved = true;
+              this.renderSlashHints(controller, rl);
+              return;
+            }
+            if (key?.name === "down") {
+              this.consumedKeypress = true;
+              this.selectedHintIndex = (this.selectedHintIndex + 1) % this.activeSuggestions.length;
+              this.hintSelectionMoved = true;
+              this.renderSlashHints(controller, rl);
+              return;
+            }
+            if (key?.name === "tab") {
+              const picked =
+                this.activeSuggestions[this.selectedHintIndex] ?? this.activeSuggestions[0];
+              if (picked) {
+                this.consumedKeypress = true;
+                this.replaceReadlineLine(rl, picked.completion);
+                this.renderSlashHints(controller, rl);
+                return;
+              }
+            }
+            if (key?.name === "return" || key?.name === "enter") {
+              const resolution = resolveSlashEnterAction(
+                rl.line,
+                controller.listCommands(),
+                controller.listProviders(),
+                {
+                  selectedIndex: this.selectedHintIndex,
+                  selectionMoved: this.hintSelectionMoved,
+                  suggestions: this.activeSuggestions,
+                },
+              );
+              if (resolution.action === "complete") {
+                this.consumedKeypress = true;
+                this.replaceReadlineLine(rl, resolution.text);
+                this.renderSlashHints(controller, rl);
+                return;
+              }
+              this.pendingSlashResolution = resolution;
+              this.clearSlashHints();
+              origTtyWrite(s, key);
+              return;
+            }
+          }
+          origTtyWrite(s, key);
+        };
+      }
+
       const onKeypress = (_str: string, key?: Key) => {
-        if (this.pendingApprovalResolver || controller.isRunning()) return;
+        if (this.consumedKeypress) {
+          this.consumedKeypress = false;
+          return;
+        }
+        if (this.suppressTtyIntercept || this.pendingApprovalResolver || controller.isRunning()) {
+          return;
+        }
+        if (key?.ctrl && key.name === "o") {
+          this.clearSlashHints();
+          this.write("\r\x1b[K");
+          this.showLastThinking();
+          rl.prompt(true);
+          return;
+        }
         if (key?.name === "return" || key?.name === "enter") {
           this.clearSlashHints();
           return;
@@ -198,7 +349,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       this.keypressListener = onKeypress;
       this.input.on("keypress", onKeypress);
 
-      // Re-clear & re-render hints cleanly whenever the terminal window is resized
+      // Re-clear & re-render hints or live thinking preview cleanly whenever the terminal resizes
       const onResize = () => {
         if (this.renderedHintLines > 0) {
           this.write("\x1b[J");
@@ -209,6 +360,10 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         }
         this.resizeTimer = setTimeout(() => {
           this.resizeTimer = null;
+          if (this.inThinking && this.collapseThinking) {
+            this.renderThinkingLive(true);
+            return;
+          }
           if (!this.rl || this.pendingApprovalResolver || controller.isRunning()) return;
           if (this.rl.line.startsWith("/")) {
             this.renderSlashHints(controller, this.rl);
@@ -245,6 +400,8 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       });
 
       rl.on("line", (rawLine) => {
+        const preResolved = this.pendingSlashResolution;
+        this.pendingSlashResolution = null;
         this.clearSlashHints();
 
         // Intercept answer when waiting for a tool permission decision
@@ -255,10 +412,79 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           return;
         }
 
-        const line = rawLine.trim();
-        if (!line) {
+        const rawTrimmed = rawLine.trim();
+        if (!rawTrimmed) {
           if (!controller.isRunning()) rl.prompt();
           return;
+        }
+
+        // Mid-turn steering & follow-up controls while agent is actively running
+        if (controller.isRunning()) {
+          if (rawTrimmed === "/exit" || rawTrimmed === "/quit") {
+            rl.close();
+            return;
+          }
+          if (rawTrimmed.startsWith("!steer ")) {
+            const msg = rawTrimmed.slice(7).trim();
+            controller.steer(msg);
+            this.writeLine(ansi.magenta(`[steering queued] ${truncateInline(msg, 80)}`));
+            return;
+          }
+          if (rawTrimmed.startsWith(">>")) {
+            const msg = rawTrimmed.slice(2).trim();
+            controller.followUp(msg);
+            this.writeLine(ansi.blue(`[follow-up queued] ${truncateInline(msg, 80)}`));
+            return;
+          }
+          // Default behavior while busy: treat plain input as mid-turn steering (pi-style)
+          controller.steer(rawTrimmed);
+          this.writeLine(ansi.magenta(`[steering queued] ${truncateInline(rawTrimmed, 80)}`));
+          return;
+        }
+
+        // Resolve incomplete slash commands to the selected or top matched suggestion
+        let line = rawTrimmed;
+        if (rawTrimmed.startsWith("/")) {
+          const resolution =
+            preResolved ??
+            resolveSlashEnterAction(
+              rawTrimmed,
+              controller.listCommands(),
+              controller.listProviders(),
+            );
+
+          if (resolution.action === "list") {
+            const result = getSlashSuggestions(
+              "/",
+              controller.listCommands(),
+              controller.listProviders(),
+              20,
+            );
+            for (const h of formatSlashHintLines(result, Math.max(16, this.getColumns() - 1))) {
+              this.writeLine(h);
+            }
+            rl.prompt();
+            return;
+          }
+
+          if (resolution.action === "complete") {
+            if (isTTY) {
+              rl.prompt();
+              this.replaceReadlineLine(rl, resolution.text);
+              this.renderSlashHints(controller, rl);
+            } else {
+              this.writeLine(
+                ansi.dim(`Incomplete command — expected arguments: ${resolution.text}`),
+              );
+              rl.prompt();
+            }
+            return;
+          }
+
+          line = resolution.line;
+          if (line !== rawTrimmed) {
+            this.writeLine(ansi.dim(`→ ${line}`));
+          }
         }
 
         if (line === "/exit" || line === "/quit") {
@@ -266,37 +492,8 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           return;
         }
 
-        // Mid-turn steering & follow-up controls while agent is actively running
-        if (controller.isRunning()) {
-          if (line.startsWith("!steer ")) {
-            const msg = line.slice(7).trim();
-            controller.steer(msg);
-            this.writeLine(ansi.magenta(`[steering queued] ${truncateInline(msg, 80)}`));
-            return;
-          }
-          if (line.startsWith(">>")) {
-            const msg = line.slice(2).trim();
-            controller.followUp(msg);
-            this.writeLine(ansi.blue(`[follow-up queued] ${truncateInline(msg, 80)}`));
-            return;
-          }
-          // Default behavior while busy: treat plain input as mid-turn steering (pi-style)
-          controller.steer(line);
-          this.writeLine(ansi.magenta(`[steering queued] ${truncateInline(line, 80)}`));
-          return;
-        }
-
-        // Bare "/" submitted: print slash command suggestions cleanly
-        if (line === "/") {
-          const result = getSlashSuggestions(
-            "/",
-            controller.listCommands(),
-            controller.listProviders(),
-            20,
-          );
-          for (const h of formatSlashHintLines(result, Math.max(16, this.getColumns() - 1))) {
-            this.writeLine(h);
-          }
+        if (line === "/thinking show" || line === "/think show" || line === "/t show") {
+          this.showLastThinking();
           rl.prompt();
           return;
         }
@@ -395,10 +592,99 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     return "deny";
   }
 
+  private renderThinkingLive(force = false): void {
+    if (!this.isTTY || !this.collapseThinking) return;
+    const now = Date.now();
+    if (!force && now - this.lastThinkingRenderAt < 75) return;
+    this.lastThinkingRenderAt = now;
+
+    const maxWidth = Math.max(16, this.getColumns() - 1);
+    const spinner = SPINNER_FRAMES[this.thinkingSpinnerIdx % SPINNER_FRAMES.length] ?? "⠋";
+    this.thinkingSpinnerIdx++;
+
+    const elapsed = formatDurationSeconds(now - this.thinkingStartedAt);
+    const charCount = this.thinkingBuffer.length;
+    const header = truncateDisplayWidth(
+      `${spinner} thinking… (${elapsed} · ${charCount.toLocaleString()} chars)`,
+      maxWidth,
+    );
+
+    const nonEmptyLines = this.thinkingBuffer
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const tailLine = nonEmptyLines[nonEmptyLines.length - 1];
+
+    const previewRows: string[] = [ansi.dim(ansi.italic(header))];
+    if (tailLine && maxWidth > 20) {
+      previewRows.push(`  ${ansi.gray(truncateDisplayWidth(tailLine, maxWidth - 2))}`);
+    }
+
+    const up = this.thinkingPreviewLines > 1 ? `\x1b[${this.thinkingPreviewLines - 1}A` : "";
+    this.write(`${up}\r\x1b[J${previewRows.join("\r\n")}`);
+    this.thinkingPreviewLines = previewRows.length;
+  }
+
+  private finishThinking(): void {
+    if (!this.inThinking) return;
+    this.inThinking = false;
+
+    const fullText = this.thinkingBuffer.trim();
+    const durationMs = Math.max(100, Date.now() - this.thinkingStartedAt);
+    this.thinkingBuffer = "";
+
+    if (fullText) {
+      this.lastThinkingText = fullText;
+      this.lastThinkingDurationMs = durationMs;
+    }
+
+    if (!this.collapseThinking) {
+      this.writeLine("");
+      return;
+    }
+
+    if (this.isTTY && this.thinkingPreviewLines > 0) {
+      const up = this.thinkingPreviewLines > 1 ? `\x1b[${this.thinkingPreviewLines - 1}A` : "";
+      this.write(`${up}\r\x1b[J`);
+      this.thinkingPreviewLines = 0;
+    }
+
+    if (!fullText) return;
+
+    const lineCount = fullText.split("\n").length;
+    const elapsed = formatDurationSeconds(durationMs);
+    const hint = this.isTTY ? "  [Ctrl+O to expand]" : "";
+    const summaryPlain = `▸ Thought for ${elapsed} (${fullText.length.toLocaleString()} chars · ${lineCount} ${lineCount === 1 ? "line" : "lines"})${hint}`;
+    const summaryLine = this.isTTY
+      ? truncateDisplayWidth(summaryPlain, Math.max(20, this.getColumns() - 1))
+      : summaryPlain;
+    this.writeLine(ansi.dim(ansi.italic(summaryLine)));
+  }
+
+  private showLastThinking(): void {
+    if (!this.lastThinkingText) {
+      this.writeLine(ansi.dim("No recent thinking block to display."));
+      return;
+    }
+
+    const width = Math.max(24, Math.min(this.getColumns(), 96));
+    const elapsed = formatDurationSeconds(this.lastThinkingDurationMs);
+    const label = ` Thought (${elapsed} · ${this.lastThinkingText.length.toLocaleString()} chars) `;
+    const fillLen = Math.max(4, width - 3 - displayWidth(label));
+
+    this.writeLine("");
+    this.writeLine(
+      `${ansi.gray("╭─")}${ansi.dim(ansi.italic(label))}${ansi.gray("─".repeat(fillLen))}`,
+    );
+    for (const row of this.lastThinkingText.split("\n")) {
+      this.writeLine(`${ansi.gray("│")} ${ansi.dim(ansi.italic(row))}`);
+    }
+    this.writeLine(ansi.gray(`╰${"─".repeat(Math.max(8, width - 1))}`));
+  }
+
   private flushTextState(): void {
     if (this.inThinking) {
-      this.writeLine("");
-      this.inThinking = false;
+      this.finishThinking();
     }
     if (this.inAssistantText) {
       const remaining = this.mdRenderer.flush();
@@ -419,17 +705,27 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       case "thinking_delta":
         if (!this.inThinking) {
           this.flushTextState();
-          this.writeLine(ansi.dim(ansi.italic("┄ thinking")));
-          this.write(ansi.dim(ansi.italic("  ")));
           this.inThinking = true;
+          this.thinkingBuffer = "";
+          this.thinkingStartedAt = Date.now();
+          this.thinkingPreviewLines = 0;
+          this.lastThinkingRenderAt = 0;
+          if (!this.collapseThinking) {
+            this.writeLine(ansi.dim(ansi.italic("┄ thinking")));
+            this.write(ansi.dim(ansi.italic("  ")));
+          }
         }
-        this.write(ansi.dim(ansi.italic(event.delta.replace(/\n/g, "\n  "))));
+        this.thinkingBuffer += event.delta;
+        if (this.collapseThinking) {
+          this.renderThinkingLive(this.thinkingPreviewLines === 0);
+        } else {
+          this.write(ansi.dim(ansi.italic(event.delta.replace(/\n/g, "\n  "))));
+        }
         break;
 
       case "message_delta": {
         if (this.inThinking) {
-          this.writeLine("\n");
-          this.inThinking = false;
+          this.finishThinking();
         }
         this.inAssistantText = true;
         const rendered = this.mdRenderer.push(event.delta);

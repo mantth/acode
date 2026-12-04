@@ -15,6 +15,7 @@ import {
   createSlashCompleter,
   formatSlashHintLines,
   getSlashSuggestions,
+  resolveSlashEnterAction,
 } from "../src/ui/tui/slash-hints.js";
 import { defaultTuiPlugin, TuiFrontendAdapter } from "../src/ui/tui/tui-plugin.js";
 
@@ -216,7 +217,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       input.write("/");
       await new Promise((r) => setTimeout(r, 20));
       expect(rendered).toContain("/models");
-      expect(rendered).toContain("Tab to complete");
+      expect(rendered).toContain("Tab/Enter apply");
 
       // Submitting bare "/" prints suggestions cleanly, then /help and /exit
       input.write("\n");
@@ -377,6 +378,222 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       }
 
       input.write("\n/exit\n");
+      input.end();
+      await runPromise;
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("auto-collapses thinking into a single summary line and expands on Ctrl+O or /thinking show", async () => {
+    const homeDir = makeTempDir("ateam-think-home-");
+    const wsRoot = makeTempDir("ateam-think-ws-");
+
+    const mockProvider: LLMProvider = {
+      name: "mock-think",
+      protocol: "mock",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        yield { type: "thinking_delta", delta: "Step 1: inspect files.\n" };
+        yield { type: "thinking_delta", delta: "Step 2: verify SECRET_THOUGHT_DETAIL." };
+        yield { type: "text_delta", delta: "Final **clean** answer." };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultProvider: "mock-think", defaultModel: "m1" },
+      }),
+      plugins: [
+        builtinCommandsPlugin,
+        {
+          name: "mock-think-plugin",
+          setup(api) {
+            api.registerProvider("mock-think", mockProvider);
+          },
+        },
+      ],
+      connectMcp: false,
+    });
+
+    try {
+      const input = new PassThrough() as PassThrough & { isTTY?: boolean };
+      input.isTTY = true;
+      const output = new PassThrough() as PassThrough & { columns?: number; rows?: number };
+      output.columns = 90;
+      output.rows = 24;
+
+      let rendered = "";
+      output.on("data", (chunk) => {
+        rendered += chunk.toString("utf8");
+      });
+
+      const tui = new TuiFrontendAdapter({ input, output });
+      const runPromise = tui.start(runtime);
+
+      input.write("Explain the architecture\n");
+      await new Promise((r) => setTimeout(r, 80));
+
+      const afterTurn = stripAnsi(rendered);
+      expect(afterTurn).toContain("▸ Thought for");
+      expect(afterTurn).toContain("[Ctrl+O to expand]");
+      expect(afterTurn).toContain("Final clean answer.");
+
+      // Press Ctrl+O (\x0f) to expand the collapsed thinking block
+      const beforeExpandLen = rendered.length;
+      input.write("\x0f");
+      await new Promise((r) => setTimeout(r, 40));
+
+      const expandedChunk = stripAnsi(rendered.slice(beforeExpandLen));
+      expect(expandedChunk).toContain("╭─ Thought (");
+      expect(expandedChunk).toContain("Step 1: inspect files.");
+      expect(expandedChunk).toContain("Step 2: verify SECRET_THOUGHT_DETAIL.");
+
+      // Also verify /thinking show works
+      const beforeCmdLen = rendered.length;
+      input.write("/thinking show\n");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(stripAnsi(rendered.slice(beforeCmdLen))).toContain("SECRET_THOUGHT_DETAIL");
+
+      input.write("/exit\n");
+      input.end();
+      await runPromise;
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("resolves incomplete slash commands on Enter using top match or Up/Down selection", async () => {
+    const homeDir = makeTempDir("ateam-slash-enter-home-");
+    const wsRoot = makeTempDir("ateam-slash-enter-ws-");
+
+    const mockProvider: LLMProvider = {
+      name: "mock-se",
+      protocol: "mock",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        yield { type: "text_delta", delta: "ok" };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultProvider: "mock-se", defaultModel: "m1" },
+      }),
+      plugins: [
+        builtinCommandsPlugin,
+        {
+          name: "mock-se-plugin",
+          setup(api) {
+            api.registerProvider("mock-se", mockProvider);
+          },
+        },
+      ],
+      connectMcp: false,
+    });
+
+    try {
+      const cmds = runtime.listCommands();
+      const providers = runtime.listProviders();
+
+      // Unit checks on resolveSlashEnterAction
+      expect(resolveSlashEnterAction("/st", cmds, providers)).toEqual({
+        action: "execute",
+        line: "/status",
+      });
+      expect(resolveSlashEnterAction("/mod", cmds, providers)).toEqual({
+        action: "execute",
+        line: "/model",
+      });
+      expect(
+        resolveSlashEnterAction("/mod", cmds, providers, {
+          selectedIndex: 1,
+          selectionMoved: true,
+        }),
+      ).toEqual({
+        action: "execute",
+        line: "/models",
+      });
+      expect(resolveSlashEnterAction("/sw", cmds, providers)).toEqual({
+        action: "complete",
+        text: "/switch ",
+      });
+      expect(resolveSlashEnterAction("/thinking h", cmds, providers)).toEqual({
+        action: "execute",
+        line: "/thinking high",
+      });
+      expect(resolveSlashEnterAction("/memory s", cmds, providers)).toEqual({
+        action: "complete",
+        text: "/memory search ",
+      });
+      expect(
+        resolveSlashEnterAction("/memory save workspace Keep strict TS", cmds, providers),
+      ).toEqual({
+        action: "execute",
+        line: "/memory save workspace Keep strict TS",
+      });
+
+      // End-to-end TTY interaction:
+      const input = new PassThrough() as PassThrough & { isTTY?: boolean };
+      input.isTTY = true;
+      const output = new PassThrough() as PassThrough & { columns?: number; rows?: number };
+      output.columns = 90;
+      output.rows = 24;
+
+      let rendered = "";
+      output.on("data", (chunk) => {
+        rendered += chunk.toString("utf8");
+      });
+
+      const tui = new TuiFrontendAdapter({ input, output });
+      const runPromise = tui.start(runtime);
+
+      // 1. Incomplete "/st" + Enter -> executes top match "/status"
+      input.write("/st");
+      await new Promise((r) => setTimeout(r, 25));
+      input.write("\r");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(stripAnsi(rendered)).toContain("→ /status");
+      expect(stripAnsi(rendered)).toContain("mock-se / m1");
+
+      // 2. Incomplete "/mod" + Down arrow (\x1b[B) + Enter -> executes 2nd match "/models"
+      const beforeModels = rendered.length;
+      input.write("/mod");
+      await new Promise((r) => setTimeout(r, 25));
+      input.write("\x1b[B");
+      await new Promise((r) => setTimeout(r, 25));
+      input.write("\r");
+      await new Promise((r) => setTimeout(r, 40));
+      const modelsOut = stripAnsi(rendered.slice(beforeModels));
+      expect(modelsOut).toContain("→ /models");
+
+      // 3. Incomplete sub-arg "/thinking h" + Enter -> switches thinking level to "high"
+      input.write("/thinking h");
+      await new Promise((r) => setTimeout(r, 25));
+      input.write("\r");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(runtime.getThinkingLevel()).toBe("high");
+
+      // 4. Required-arg incomplete "/sw" + Enter -> completes "/switch " into prompt without erroring
+      const beforeSw = rendered.length;
+      input.write("/sw");
+      await new Promise((r) => setTimeout(r, 25));
+      input.write("\r");
+      await new Promise((r) => setTimeout(r, 25));
+      expect(stripAnsi(rendered.slice(beforeSw))).not.toContain("Usage: /switch");
+
+      // Clear prompt & exit with incomplete "/ex" + Enter
+      input.write("\x15/ex");
+      await new Promise((r) => setTimeout(r, 25));
+      input.write("\r");
       input.end();
       await runPromise;
     } finally {

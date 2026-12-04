@@ -9,14 +9,21 @@ export interface SlashSuggestion {
   usage?: string;
   /** Short description */
   description: string;
-  /** Text to insert when completing with Tab */
+  /** Text to insert when completing with Tab or Enter */
   completion: string;
+  /** True when the command/subcommand requires an additional argument before execution */
+  requiresArg?: boolean;
 }
 
 export interface SlashSuggestionResult {
   items: SlashSuggestion[];
   totalMatched: number;
 }
+
+export type SlashEnterResolution =
+  | { action: "execute"; line: string }
+  | { action: "complete"; text: string }
+  | { action: "list" };
 
 const TUI_EXTRA_COMMANDS: SlashCommand[] = [
   {
@@ -26,6 +33,22 @@ const TUI_EXTRA_COMMANDS: SlashCommand[] = [
     execute() {},
   },
 ];
+
+function usageRequiresArg(usage?: string): boolean {
+  return Boolean(usage?.trim().startsWith("<"));
+}
+
+function getAllCommands(commands: SlashCommand[]): SlashCommand[] {
+  const allCommands = [...commands];
+  const existingNames = new Set(allCommands.map((c) => c.name));
+  for (const extra of TUI_EXTRA_COMMANDS) {
+    if (!existingNames.has(extra.name)) {
+      allCommands.push(extra);
+    }
+  }
+  allCommands.sort((a, b) => a.name.localeCompare(b.name));
+  return allCommands;
+}
 
 function getSubArgSuggestions(
   cmdName: string,
@@ -42,12 +65,20 @@ function getSubArgSuggestions(
           label: `/${cmdName} ${lvl}`,
           description: budget ? `~${budget} budget tokens` : "Disable extended thinking",
           completion: `/${cmdName} ${lvl}`,
+          requiresArg: false,
         };
       }),
       {
         label: `/${cmdName} next`,
         description: "Cycle to the next thinking level",
         completion: `/${cmdName} next`,
+        requiresArg: false,
+      },
+      {
+        label: `/${cmdName} show`,
+        description: "Expand the full text of the most recent collapsed thinking block",
+        completion: `/${cmdName} show`,
+        requiresArg: false,
       },
     ];
     return candidates.filter((c) =>
@@ -64,22 +95,26 @@ function getSubArgSuggestions(
         label: "/models --all",
         description: "List models across all configured providers",
         completion: "/models --all",
+        requiresArg: false,
       },
       {
         label: "/models --remote",
         description: "Fetch live models from provider API",
         completion: "/models --remote",
+        requiresArg: false,
       },
       {
         label: "/models use ",
         usage: "<number>",
         description: "Switch to a numbered model from the last /models list",
         completion: "/models use ",
+        requiresArg: true,
       },
       ...providers.map((p) => ({
         label: `/models ${p}`,
         description: `List models for provider "${p}"`,
         completion: `/models ${p}`,
+        requiresArg: false,
       })),
     ];
     return candidates.filter((c) =>
@@ -93,30 +128,35 @@ function getSubArgSuggestions(
         label: `/${cmdName} list`,
         description: "List visible memories",
         completion: `/${cmdName} list`,
+        requiresArg: false,
       },
       {
         label: `/${cmdName} search `,
         usage: "<query>",
         description: "Full-text search memories",
         completion: `/${cmdName} search `,
+        requiresArg: true,
       },
       {
         label: `/${cmdName} save session `,
         usage: "<text>",
         description: "Save L1 session-only memory",
         completion: `/${cmdName} save session `,
+        requiresArg: true,
       },
       {
         label: `/${cmdName} save workspace `,
         usage: "<text>",
         description: "Save L2 project/workspace memory",
         completion: `/${cmdName} save workspace `,
+        requiresArg: true,
       },
       {
         label: `/${cmdName} save global `,
         usage: "<text>",
         description: "Save L3 global user memory",
         completion: `/${cmdName} save global `,
+        requiresArg: true,
       },
     ];
     return candidates.filter((c) =>
@@ -133,29 +173,34 @@ function getSubArgSuggestions(
         label: `/${cmdName} list`,
         description: "List discovered skills (Tier 1 metadata)",
         completion: `/${cmdName} list`,
+        requiresArg: false,
       },
       {
         label: `/${cmdName} reload`,
         description: "Rescan global and workspace skill directories",
         completion: `/${cmdName} reload`,
+        requiresArg: false,
       },
       {
         label: `/${cmdName} show `,
         usage: "<name>",
         description: "Preview Tier 2 SKILL.md instructions and Tier 3 files",
         completion: `/${cmdName} show `,
+        requiresArg: true,
       },
       {
         label: `/${cmdName} use `,
         usage: "<name>",
         description: "Pin a skill's Tier 2 instructions in current session",
         completion: `/${cmdName} use `,
+        requiresArg: true,
       },
       {
         label: `/${cmdName} unload `,
         usage: "<name>",
         description: "Unpin a skill from current session",
         completion: `/${cmdName} unload `,
+        requiresArg: true,
       },
     ];
     return candidates.filter((c) =>
@@ -171,7 +216,7 @@ function getSubArgSuggestions(
 
 /**
  * Computes ranked slash command (and sub-argument) suggestions for the current input line.
- * Pure & UI-agnostic so both the default TUI and future GUI/Web frontends can share it.
+ * Pure & UI-agnostic so both the default TUI and GUI/Web frontends share identical behavior.
  */
 export function getSlashSuggestions(
   rawLine: string,
@@ -183,15 +228,7 @@ export function getSlashSuggestions(
     return { items: [], totalMatched: 0 };
   }
 
-  const allCommands = [...commands];
-  const existingNames = new Set(allCommands.map((c) => c.name));
-  for (const extra of TUI_EXTRA_COMMANDS) {
-    if (!existingNames.has(extra.name)) {
-      allCommands.push(extra);
-    }
-  }
-  allCommands.sort((a, b) => a.name.localeCompare(b.name));
-
+  const allCommands = getAllCommands(commands);
   const withoutSlash = rawLine.slice(1);
   const spaceIdx = withoutSlash.indexOf(" ");
 
@@ -220,6 +257,7 @@ export function getSlashSuggestions(
             usage: matchedCmd.usage,
             description: matchedCmd.description,
             completion: `/${matchedCmd.name} `,
+            requiresArg: usageRequiresArg(matchedCmd.usage),
           },
         ],
         totalMatched: 1,
@@ -262,12 +300,101 @@ export function getSlashSuggestions(
     usage: cmd.usage,
     description: cmd.description,
     completion: cmd.usage ? `/${cmd.name} ` : `/${cmd.name}`,
+    requiresArg: usageRequiresArg(cmd.usage),
   }));
 
   return {
     items,
     totalMatched: scored.length,
   };
+}
+
+/**
+ * Resolves what should happen when the user presses Enter on a slash-prefixed input:
+ * - If the user explicitly moved selection with Up/Down, applies the selected suggestion.
+ * - If the command or sub-argument is incomplete, applies the top/selected suggestion
+ *   (completing into the input buffer if it requires an argument, or executing directly if complete).
+ * - If the user already typed an exact valid command or full custom arguments, executes as-is.
+ */
+export function resolveSlashEnterAction(
+  rawLine: string,
+  commands: SlashCommand[],
+  providers: string[] = [],
+  options?: {
+    selectedIndex?: number;
+    selectionMoved?: boolean;
+    suggestions?: SlashSuggestion[];
+  },
+): SlashEnterResolution {
+  const trimmed = rawLine.trim();
+  if (!trimmed.startsWith("/")) {
+    return { action: "execute", line: trimmed };
+  }
+
+  const suggestions =
+    options?.suggestions ?? getSlashSuggestions(rawLine, commands, providers, 20).items;
+  const idx =
+    options?.selectedIndex !== undefined &&
+    options.selectedIndex >= 0 &&
+    options.selectedIndex < suggestions.length
+      ? options.selectedIndex
+      : 0;
+  const picked = suggestions[idx] ?? suggestions[0];
+  const selectionMoved = Boolean(options?.selectionMoved);
+
+  // Bare "/" submitted without moving selection -> show available commands list
+  if (trimmed === "/" && !selectionMoved) {
+    return { action: "list" };
+  }
+
+  const allCommands = getAllCommands(commands);
+  const withoutSlash = trimmed.slice(1);
+  const spaceIdx = withoutSlash.indexOf(" ");
+
+  if (spaceIdx === -1) {
+    // Command-name stage (e.g. "/st", "/mod", "/help", or "/" with Up/Down selection)
+    const cmdToken = withoutSlash.toLowerCase();
+    const isExactCommand =
+      cmdToken.length > 0 &&
+      allCommands.some((c) => c.name === cmdToken || (c.aliases ?? []).includes(cmdToken));
+
+    if (isExactCommand && !selectionMoved) {
+      return { action: "execute", line: trimmed };
+    }
+
+    if (!picked) {
+      return { action: "execute", line: trimmed };
+    }
+
+    if (picked.requiresArg) {
+      return { action: "complete", text: picked.completion };
+    }
+    return { action: "execute", line: picked.completion.trim() };
+  }
+
+  // Sub-argument stage (e.g. "/thinking h", "/models d", "/memory save workspace foo")
+  const cmdToken = withoutSlash.slice(0, spaceIdx).toLowerCase();
+  const argPart = withoutSlash.slice(spaceIdx + 1).trim();
+
+  const subHints = getSubArgSuggestions(cmdToken, argPart, providers);
+  if (subHints && subHints.length > 0) {
+    const subPicked =
+      options?.selectedIndex !== undefined &&
+      options.selectedIndex >= 0 &&
+      options.selectedIndex < subHints.length
+        ? subHints[options.selectedIndex]
+        : subHints[0];
+
+    if (subPicked) {
+      if (subPicked.requiresArg) {
+        return { action: "complete", text: subPicked.completion };
+      }
+      return { action: "execute", line: subPicked.completion.trim() };
+    }
+  }
+
+  // User typed custom arguments (e.g. "/model 2", "/memory save workspace text") -> run as-is
+  return { action: "execute", line: trimmed };
 }
 
 /**
@@ -278,11 +405,12 @@ export function getSlashSuggestions(
 export function formatSlashHintLines(
   result: SlashSuggestionResult,
   maxWidth = Math.min(process.stdout.columns || 88, 96),
+  selectedIndex = 0,
 ): string[] {
   if (result.items.length === 0) return [];
 
   const safeWidth = Math.max(16, Math.floor(maxWidth));
-  const innerBudget = safeWidth - 2; // 2-space left indent
+  const innerBudget = safeWidth - 2; // 2-column marker/indent ("▸ " or "  ")
 
   const leftTexts = result.items.map((item) =>
     item.usage ? `${item.label} ${item.usage}` : item.label,
@@ -291,23 +419,31 @@ export function formatSlashHintLines(
   const naturalPad = Math.max(...leftTexts.map((t) => displayWidth(t)), 10) + 2;
   const padWidth = Math.min(maxLeftCap, naturalPad);
 
+  const clampedSelected =
+    selectedIndex >= 0 && selectedIndex < result.items.length ? selectedIndex : 0;
+
   const lines = result.items.map((item, idx) => {
+    const isSelected = idx === clampedSelected;
+    const prefix = isSelected ? ansi.brightCyan("▸ ") : "  ";
     const rawLeft = leftTexts[idx] ?? item.label;
     const clippedLeft = truncateDisplayWidth(rawLeft, Math.max(8, padWidth - 2));
     const descBudget = innerBudget - padWidth;
     if (descBudget < 6) {
-      return `  ${ansi.cyan(truncateDisplayWidth(rawLeft, innerBudget))}`;
+      const compact = truncateDisplayWidth(rawLeft, innerBudget);
+      return `${prefix}${isSelected ? ansi.bold(ansi.brightCyan(compact)) : ansi.cyan(compact)}`;
     }
     const padded = padEndDisplayWidth(clippedLeft, padWidth);
     const desc = truncateDisplayWidth(item.description, descBudget);
-    return `  ${ansi.cyan(padded)}${ansi.dim(desc)}`;
+    const styledLeft = isSelected ? ansi.bold(ansi.brightCyan(padded)) : ansi.cyan(padded);
+    const styledDesc = isSelected ? desc : ansi.dim(desc);
+    return `${prefix}${styledLeft}${styledDesc}`;
   });
 
   const hidden = result.totalMatched - result.items.length;
   const footerText =
     hidden > 0
-      ? `... +${hidden} more (type to filter, Tab to complete, Esc to hide)`
-      : "(Tab to complete, Esc to hide)";
+      ? `... +${hidden} more (↑/↓ select, Tab/Enter apply, Esc hide)`
+      : "(↑/↓ select, Tab/Enter apply, Esc hide)";
   lines.push(`  ${ansi.gray(truncateDisplayWidth(footerText, innerBudget))}`);
 
   return lines;

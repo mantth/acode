@@ -145,6 +145,7 @@ export interface SlashSuggestion {
   usage?: string;
   description: string;
   completion: string;
+  requiresArg?: boolean;
 }
 
 export interface SlashSuggestionResult {

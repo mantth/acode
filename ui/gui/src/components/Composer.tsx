@@ -49,6 +49,7 @@ export function Composer({
   const [suggestions, setSuggestions] = useState<SlashSuggestion[]>([]);
   const [totalMatched, setTotalMatched] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [selectionMoved, setSelectionMoved] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
 
   // Auto-resize textarea cleanly
@@ -65,6 +66,7 @@ export function Composer({
     if (!value.startsWith("/") || value.includes("\n")) {
       setSuggestions([]);
       setTotalMatched(0);
+      setSelectionMoved(false);
       setPaletteDismissed(false);
       return;
     }
@@ -78,6 +80,7 @@ export function Composer({
           setSuggestions(res.items);
           setTotalMatched(res.totalMatched);
           setSelectedIdx(0);
+          setSelectionMoved(false);
         })
         .catch(() => {
           if (!cancelled) {
@@ -97,12 +100,13 @@ export function Composer({
 
   const applySuggestion = (item: SlashSuggestion) => {
     onChange(item.completion);
+    setSelectionMoved(false);
     setPaletteDismissed(false);
     textareaRef.current?.focus();
   };
 
-  const handleSubmit = () => {
-    const trimmed = value.trim();
+  const handleSubmit = (overrideText?: string) => {
+    const trimmed = (overrideText ?? value).trim();
     if (!trimmed) return;
     if (isRunning && !trimmed.startsWith("/")) {
       onFollowUp(trimmed);
@@ -110,6 +114,7 @@ export function Composer({
       onSend(trimmed);
     }
     onChange("");
+    setSelectionMoved(false);
     setPaletteDismissed(false);
   };
 
@@ -118,16 +123,18 @@ export function Composer({
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIdx((idx) => (idx + 1) % suggestions.length);
+        setSelectionMoved(true);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedIdx((idx) => (idx - 1 + suggestions.length) % suggestions.length);
+        setSelectionMoved(true);
         return;
       }
       if (e.key === "Tab") {
         e.preventDefault();
-        const hit = suggestions[selectedIdx];
+        const hit = suggestions[selectedIdx] ?? suggestions[0];
         if (hit) applySuggestion(hit);
         return;
       }
@@ -141,10 +148,25 @@ export function Composer({
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (showPalette) {
-        const hit = suggestions[selectedIdx];
-        if (hit && hit.completion.trim() !== value.trim() && hit.completion.endsWith(" ")) {
-          applySuggestion(hit);
-          return;
+        const hit = suggestions[selectedIdx] ?? suggestions[0];
+        const trimmed = value.trim();
+        if (hit) {
+          const hitCmd = hit.completion.trim();
+          const isExactTyped =
+            trimmed.toLowerCase() === hitCmd.toLowerCase() ||
+            trimmed.toLowerCase() === hit.label.trim().toLowerCase();
+          const hasCustomArgs =
+            trimmed.includes(" ") && !hitCmd.toLowerCase().startsWith(trimmed.toLowerCase());
+          const shouldApply = selectionMoved || (!isExactTyped && !hasCustomArgs);
+
+          if (shouldApply) {
+            if (hit.requiresArg) {
+              applySuggestion(hit);
+              return;
+            }
+            handleSubmit(hitCmd);
+            return;
+          }
         }
       }
       handleSubmit();
@@ -306,7 +328,7 @@ export function Composer({
                   type="button"
                   className="btn btn-primary"
                   disabled={!value.trim()}
-                  onClick={handleSubmit}
+                  onClick={() => handleSubmit()}
                 >
                   <SendIcon size={14} />
                   <span>Send</span>

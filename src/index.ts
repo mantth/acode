@@ -219,6 +219,8 @@ export {
   createSlashCompleter,
   formatSlashHintLines,
   getSlashSuggestions,
+  resolveSlashEnterAction,
+  type SlashEnterResolution,
   type SlashSuggestion,
   type SlashSuggestionResult,
 } from "./ui/tui/slash-hints.js";
