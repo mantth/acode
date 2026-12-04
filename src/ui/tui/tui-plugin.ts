@@ -5,6 +5,7 @@ import {
   type Interface as ReadlineInterface,
 } from "node:readline";
 import type { AgentEvent, ToolApprovalDecision, ToolApprovalRequest } from "../../core/types.js";
+import { type Locale, pickText } from "../../i18n/index.js";
 import type { AgentController, AgentPlugin, FrontendAdapter } from "../../plugins/types.js";
 import {
   ansi,
@@ -82,6 +83,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private readonly mdRenderer: StreamingMarkdownRenderer;
   private readonly collapseThinking: boolean;
 
+  private controller: AgentController | null = null;
   private isTTY = false;
   private rl: ReadlineInterface | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -118,6 +120,10 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       color: options.color,
       getWidth: () => this.getColumns(),
     });
+  }
+
+  private getLocale(): Locale {
+    return this.controller?.getLocale() ?? "en";
   }
 
   private getColumns(): number {
@@ -182,15 +188,17 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       this.hintSelectionMoved = false;
     }
 
+    const locale = controller.getLocale();
     const cols = this.getColumns();
     const rows = this.getRows();
-    const maxItems = Math.max(2, Math.min(8, rows - 5));
+    const maxItems = Math.max(2, Math.min(10, rows - 5));
 
     const result = getSlashSuggestions(
       line,
       controller.listCommands(),
       controller.listProviders(),
       maxItems,
+      locale,
     );
     this.activeSuggestions = result.items;
     if (result.items.length === 0) {
@@ -201,7 +209,12 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     }
 
     // Clamp strictly to cols - 1 so no hint line ever soft-wraps onto a second physical row
-    const hintLines = formatSlashHintLines(result, Math.max(16, cols - 1), this.selectedHintIndex);
+    const hintLines = formatSlashHintLines(
+      result,
+      Math.max(16, cols - 1),
+      this.selectedHintIndex,
+      locale,
+    );
     const geom = computePromptGeometry(line, rl.cursor, cols);
 
     const downSeq = geom.rowsBelowCursor > 0 ? `\x1b[${geom.rowsBelowCursor}B` : "";
@@ -228,6 +241,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   }
 
   async start(controller: AgentController): Promise<void> {
+    this.controller = controller;
     this.printBanner(controller);
 
     this.unsubscribe = controller.eventBus.subscribe((event) => {
@@ -299,6 +313,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
                   selectedIndex: this.selectedHintIndex,
                   selectionMoved: this.hintSelectionMoved,
                   suggestions: this.activeSuggestions,
+                  locale: controller.getLocale(),
                 },
               );
               if (resolution.action === "complete") {
@@ -376,6 +391,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     await new Promise<void>((resolve) => {
       rl.on("SIGINT", () => {
+        const locale = this.getLocale();
         this.clearSlashHints();
         if (this.pendingApprovalResolver) {
           const r = this.pendingApprovalResolver;
@@ -384,22 +400,33 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           return;
         }
         if (controller.isRunning()) {
-          this.writeLine(`\n${ansi.yellow("[Aborting current turn...]")}`);
+          this.writeLine(
+            `\n${ansi.yellow(pickText(locale, "[Aborting current turn...]", "[正在中止当前轮次...]"))}`,
+          );
           controller.abort();
           return;
         }
         const now = Date.now();
         if (now - this.lastInterruptAt < 1500) {
-          this.writeLine(`\n${ansi.dim("Goodbye.")}`);
+          this.writeLine(`\n${ansi.dim(pickText(locale, "Goodbye.", "再见。"))}`);
           rl.close();
           return;
         }
         this.lastInterruptAt = now;
-        this.writeLine(`\n${ansi.dim("Press Ctrl+C again to exit, or type /exit.")}`);
+        this.writeLine(
+          `\n${ansi.dim(
+            pickText(
+              locale,
+              "Press Ctrl+C again to exit, or type /exit.",
+              "再按一次 Ctrl+C 退出，或输入 /exit。",
+            ),
+          )}`,
+        );
         rl.prompt();
       });
 
       rl.on("line", (rawLine) => {
+        const locale = this.getLocale();
         const preResolved = this.pendingSlashResolution;
         this.pendingSlashResolution = null;
         this.clearSlashHints();
@@ -427,18 +454,30 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           if (rawTrimmed.startsWith("!steer ")) {
             const msg = rawTrimmed.slice(7).trim();
             controller.steer(msg);
-            this.writeLine(ansi.magenta(`[steering queued] ${truncateInline(msg, 80)}`));
+            this.writeLine(
+              ansi.magenta(
+                `${pickText(locale, "[steering queued]", "[已加入纠偏队列]")} ${truncateInline(msg, 80)}`,
+              ),
+            );
             return;
           }
           if (rawTrimmed.startsWith(">>")) {
             const msg = rawTrimmed.slice(2).trim();
             controller.followUp(msg);
-            this.writeLine(ansi.blue(`[follow-up queued] ${truncateInline(msg, 80)}`));
+            this.writeLine(
+              ansi.blue(
+                `${pickText(locale, "[follow-up queued]", "[已加入后续队列]")} ${truncateInline(msg, 80)}`,
+              ),
+            );
             return;
           }
           // Default behavior while busy: treat plain input as mid-turn steering (pi-style)
           controller.steer(rawTrimmed);
-          this.writeLine(ansi.magenta(`[steering queued] ${truncateInline(rawTrimmed, 80)}`));
+          this.writeLine(
+            ansi.magenta(
+              `${pickText(locale, "[steering queued]", "[已加入纠偏队列]")} ${truncateInline(rawTrimmed, 80)}`,
+            ),
+          );
           return;
         }
 
@@ -451,6 +490,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
               rawTrimmed,
               controller.listCommands(),
               controller.listProviders(),
+              { locale },
             );
 
           if (resolution.action === "list") {
@@ -459,8 +499,14 @@ export class TuiFrontendAdapter implements FrontendAdapter {
               controller.listCommands(),
               controller.listProviders(),
               20,
+              locale,
             );
-            for (const h of formatSlashHintLines(result, Math.max(16, this.getColumns() - 1))) {
+            for (const h of formatSlashHintLines(
+              result,
+              Math.max(16, this.getColumns() - 1),
+              0,
+              locale,
+            )) {
               this.writeLine(h);
             }
             rl.prompt();
@@ -474,7 +520,13 @@ export class TuiFrontendAdapter implements FrontendAdapter {
               this.renderSlashHints(controller, rl);
             } else {
               this.writeLine(
-                ansi.dim(`Incomplete command — expected arguments: ${resolution.text}`),
+                ansi.dim(
+                  pickText(
+                    locale,
+                    `Incomplete command — expected arguments: ${resolution.text}`,
+                    `命令不完整，需要参数：${resolution.text}`,
+                  ),
+                ),
               );
               rl.prompt();
             }
@@ -508,7 +560,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            this.writeLine(ansi.red(`Error: ${msg}`));
+            this.writeLine(ansi.red(`${pickText(this.getLocale(), "Error:", "错误：")} ${msg}`));
           } finally {
             if (this.rl) {
               this.rl.prompt();
@@ -548,39 +600,62 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       this.rl.close();
       this.rl = null;
     }
+    this.controller = null;
   }
 
   private printBanner(controller: AgentController): void {
+    const locale = controller.getLocale();
     const info = controller.getSessionInfo();
     const mcps = controller.listMcpServers();
     const mcpConnected = mcps.filter((m) => m.connected).length;
     const ruleWidth = Math.min(this.getColumns(), 96);
     this.writeLine(horizontalRule(ruleWidth));
     this.writeLine(
-      `${ansi.bold(ansi.cyan("acode"))} ${ansi.dim("— A Simple General-Purpose Agent")}`,
+      `${ansi.bold(ansi.cyan("acode"))} ${ansi.dim(
+        pickText(locale, "— A Simple General-Purpose Agent", "— 轻量通用智能体"),
+      )}`,
     );
     this.writeLine(
-      `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.provider}/${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`,
+      locale === "zh"
+        ? `${ansi.dim("会话:")} ${info.sessionId}  ${ansi.dim("模型:")} ${info.provider}/${info.model}  ${ansi.dim("思考:")} ${controller.getThinkingLevel()}  ${ansi.dim("工具:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`
+        : `${ansi.dim("Session:")} ${info.sessionId}  ${ansi.dim("Model:")} ${info.provider}/${info.model}  ${ansi.dim("Thinking:")} ${controller.getThinkingLevel()}  ${ansi.dim("Tools:")} ${controller.listTools().length}  ${ansi.dim("MCP:")} ${mcpConnected}/${mcps.length}`,
     );
     this.writeLine(
       ansi.dim(
-        "Type /help for commands. While busy: type to steer, '>> msg' to queue follow-up, Ctrl+C to abort.",
+        pickText(
+          locale,
+          "Type /help for commands, /lang to switch language. While busy: type to steer, '>> msg' to queue follow-up, Ctrl+C to abort.",
+          "输入 /help 查看命令，/lang 切换中英文。运行中：直接输入可中途纠偏，'>> 消息' 追加后续任务，Ctrl+C 中止。",
+        ),
       ),
     );
     this.writeLine(horizontalRule(ruleWidth));
   }
 
   private async askApproval(req: ToolApprovalRequest): Promise<ToolApprovalDecision> {
+    const locale = this.getLocale();
     this.flushTextState();
     this.writeLine("");
     this.writeLine(
-      `${ansi.yellow("⚠ Tool Approval Required:")} ${ansi.bold(req.toolName)} ${ansi.dim(`[${req.category}]`)}`,
+      `${ansi.yellow(pickText(locale, "⚠ Tool Approval Required:", "⚠ 需要工具权限审批："))} ${ansi.bold(req.toolName)} ${ansi.dim(`[${req.category}]`)}`,
     );
     if (req.reason) {
-      this.writeLine(ansi.yellow(`  Reason: ${req.reason}`));
+      this.writeLine(ansi.yellow(`  ${pickText(locale, "Reason:", "原因：")} ${req.reason}`));
     }
-    this.writeLine(ansi.dim(`  Args: ${truncateInline(JSON.stringify(req.args), 160)}`));
-    this.write(ansi.yellow("  Allow? [y]es / [s]ession / [n]o: "));
+    this.writeLine(
+      ansi.dim(
+        `  ${pickText(locale, "Args:", "参数：")} ${truncateInline(JSON.stringify(req.args), 160)}`,
+      ),
+    );
+    this.write(
+      ansi.yellow(
+        pickText(
+          locale,
+          "  Allow? [y]es / [s]ession / [n]o: ",
+          "  是否允许？[y]允许一次 / [s]本会话允许 / [n]拒绝: ",
+        ),
+      ),
+    );
 
     const answer = await new Promise<string>((resolve) => {
       this.pendingApprovalResolver = resolve;
@@ -589,7 +664,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     if (answer === "s" || answer === "session" || answer === "a" || answer === "always") {
       return "allow_session";
     }
-    if (answer === "y" || answer === "yes" || answer === "") {
+    if (answer === "y" || answer === "yes" || answer === "是" || answer === "") {
       return "allow";
     }
     return "deny";
@@ -601,6 +676,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     if (!force && now - this.lastThinkingRenderAt < 75) return;
     this.lastThinkingRenderAt = now;
 
+    const locale = this.getLocale();
     const maxWidth = Math.max(16, this.getColumns() - 1);
     const spinner = SPINNER_FRAMES[this.thinkingSpinnerIdx % SPINNER_FRAMES.length] ?? "⠋";
     this.thinkingSpinnerIdx++;
@@ -608,7 +684,11 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     const elapsed = formatDurationSeconds(now - this.thinkingStartedAt);
     const charCount = this.thinkingBuffer.length;
     const header = truncateDisplayWidth(
-      `${spinner} thinking… (${elapsed} · ${charCount.toLocaleString()} chars)`,
+      pickText(
+        locale,
+        `${spinner} thinking… (${elapsed} · ${charCount.toLocaleString()} chars)`,
+        `${spinner} 思考中…（${elapsed} · ${charCount.toLocaleString()} 字符）`,
+      ),
       maxWidth,
     );
 
@@ -632,6 +712,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     if (!this.inThinking) return;
     this.inThinking = false;
 
+    const locale = this.getLocale();
     const fullText = this.thinkingBuffer.trim();
     const durationMs = Math.max(100, Date.now() - this.thinkingStartedAt);
     this.thinkingBuffer = "";
@@ -656,8 +737,11 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     const lineCount = fullText.split("\n").length;
     const elapsed = formatDurationSeconds(durationMs);
-    const hint = this.isTTY ? "  [Ctrl+O to expand]" : "";
-    const summaryPlain = `▸ Thought for ${elapsed} (${fullText.length.toLocaleString()} chars · ${lineCount} ${lineCount === 1 ? "line" : "lines"})${hint}`;
+    const hint = this.isTTY ? pickText(locale, "  [Ctrl+O to expand]", "  [Ctrl+O 展开]") : "";
+    const summaryPlain =
+      locale === "zh"
+        ? `▸ 已思考 ${elapsed}（${fullText.length.toLocaleString()} 字符 · ${lineCount} 行）${hint}`
+        : `▸ Thought for ${elapsed} (${fullText.length.toLocaleString()} chars · ${lineCount} ${lineCount === 1 ? "line" : "lines"})${hint}`;
     const summaryLine = this.isTTY
       ? truncateDisplayWidth(summaryPlain, Math.max(20, this.getColumns() - 1))
       : summaryPlain;
@@ -665,14 +749,23 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   }
 
   private showLastThinking(): void {
+    const locale = this.getLocale();
     if (!this.lastThinkingText) {
-      this.writeLine(ansi.dim("No recent thinking block to display."));
+      this.writeLine(
+        ansi.dim(
+          pickText(locale, "No recent thinking block to display.", "暂无可展开的思考过程。"),
+        ),
+      );
       return;
     }
 
     const width = Math.max(24, Math.min(this.getColumns(), 96));
     const elapsed = formatDurationSeconds(this.lastThinkingDurationMs);
-    const label = ` Thought (${elapsed} · ${this.lastThinkingText.length.toLocaleString()} chars) `;
+    const label = pickText(
+      locale,
+      ` Thought (${elapsed} · ${this.lastThinkingText.length.toLocaleString()} chars) `,
+      ` 思考过程（${elapsed} · ${this.lastThinkingText.length.toLocaleString()} 字符） `,
+    );
     const fillLen = Math.max(4, width - 3 - displayWidth(label));
 
     this.writeLine("");
@@ -699,6 +792,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   }
 
   private renderEvent(event: AgentEvent): void {
+    const locale = this.getLocale();
     switch (event.type) {
       case "turn_start":
         this.mdRenderer.reset();
@@ -714,7 +808,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           this.thinkingPreviewLines = 0;
           this.lastThinkingRenderAt = 0;
           if (!this.collapseThinking) {
-            this.writeLine(ansi.dim(ansi.italic("┄ thinking")));
+            this.writeLine(ansi.dim(ansi.italic(pickText(locale, "┄ thinking", "┄ 思考中"))));
             this.write(ansi.dim(ansi.italic("  ")));
           }
         }
@@ -751,7 +845,9 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
       case "tool_end": {
         const icon = event.result.isError ? ansi.red("✗") : ansi.green("✓");
-        const truncBadge = event.result.truncated ? ansi.yellow(" [truncated]") : "";
+        const truncBadge = event.result.truncated
+          ? ansi.yellow(pickText(locale, " [truncated]", " [已截断]"))
+          : "";
         const preview = truncateInline(event.result.content, Math.max(40, this.getColumns() - 26));
         this.writeLine(
           `  ${icon} ${ansi.dim(`${event.durationMs}ms`)}${truncBadge} ${ansi.gray(preview)}`,
@@ -763,24 +859,45 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         this.flushTextState();
         this.writeLine(
           ansi.magenta(
-            `↳ Steering injected${event.skippedToolCalls > 0 ? ` (skipped ${event.skippedToolCalls} pending tool calls)` : ""}`,
+            locale === "zh"
+              ? `↳ 已注入中途纠偏${event.skippedToolCalls > 0 ? `（跳过 ${event.skippedToolCalls} 个待执行工具调用）` : ""}`
+              : `↳ Steering injected${event.skippedToolCalls > 0 ? ` (skipped ${event.skippedToolCalls} pending tool calls)` : ""}`,
           ),
         );
         break;
 
-      case "compaction_start":
+      case "compaction_start": {
         this.flushTextState();
-        this.writeLine(ansi.yellow(`⟳ Compacting session context (${event.reason})...`));
+        const reasonLabel =
+          locale === "zh" ? (event.reason === "auto" ? "自动" : "手动") : event.reason;
+        this.writeLine(
+          ansi.yellow(
+            pickText(
+              locale,
+              `⟳ Compacting session context (${reasonLabel})...`,
+              `⟳ 正在压缩会话上下文（${reasonLabel}）...`,
+            ),
+          ),
+        );
         break;
+      }
 
       case "compaction_end": {
         const memInfo =
           event.consolidatedMemoryCount && event.consolidatedMemoryCount > 0
-            ? `, +${event.consolidatedMemoryCount} memories consolidated`
+            ? pickText(
+                locale,
+                `, +${event.consolidatedMemoryCount} memories consolidated`,
+                `，沉淀 ${event.consolidatedMemoryCount} 条长期记忆`,
+              )
             : "";
         this.writeLine(
           ansi.yellow(
-            `✓ Compacted ${event.compactedEntryCount} entries (summary: ${event.summaryLength} chars${memInfo})`,
+            pickText(
+              locale,
+              `✓ Compacted ${event.compactedEntryCount} entries (summary: ${event.summaryLength} chars${memInfo})`,
+              `✓ 已压缩 ${event.compactedEntryCount} 条记录（摘要 ${event.summaryLength} 字符${memInfo}）`,
+            ),
           ),
         );
         break;
@@ -789,7 +906,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       case "subagent_start":
         this.flushTextState();
         this.writeLine(
-          `${ansi.blue("↳ Sub-agent started:")} ${ansi.bold(event.role)} ${ansi.dim(`(${event.subSessionId}, depth=${event.depth}, ${event.provider}/${event.model})`)} — ${ansi.gray(truncateInline(event.task, 90))}`,
+          `${ansi.blue(pickText(locale, "↳ Sub-agent started:", "↳ 子智能体已启动："))} ${ansi.bold(event.role)} ${ansi.dim(`(${event.subSessionId}, depth=${event.depth}, ${event.provider}/${event.model})`)} — ${ansi.gray(truncateInline(event.task, 90))}`,
         );
         break;
 
@@ -800,7 +917,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
             : ansi.green("✓");
         const tokenInfo = event.usage ? `, tokens=${event.usage.totalTokens}` : "";
         this.writeLine(
-          `  ${icon} ${ansi.blue("Sub-agent finished:")} ${event.role} ${ansi.dim(`(${event.subSessionId}, ${event.stopReason}, ${event.durationMs}ms${tokenInfo})`)}`,
+          `  ${icon} ${ansi.blue(pickText(locale, "Sub-agent finished:", "子智能体已完成："))} ${event.role} ${ansi.dim(`(${event.subSessionId}, ${event.stopReason}, ${event.durationMs}ms${tokenInfo})`)}`,
         );
         break;
       }
@@ -808,11 +925,17 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       case "turn_end":
         if (event.usage) {
           const cacheInfo = event.usage.cacheReadTokens
-            ? `, cache_read=${event.usage.cacheReadTokens}`
+            ? pickText(
+                locale,
+                `, cache_read=${event.usage.cacheReadTokens}`,
+                `, 缓存读取=${event.usage.cacheReadTokens}`,
+              )
             : "";
           this.writeLine(
             ansi.gray(
-              `[turn #${event.turnIndex} ${event.stopReason} | tokens: in=${event.usage.inputTokens}, out=${event.usage.outputTokens}${cacheInfo}]`,
+              locale === "zh"
+                ? `[第 #${event.turnIndex} 轮 ${event.stopReason} | tokens: 输入=${event.usage.inputTokens}, 输出=${event.usage.outputTokens}${cacheInfo}]`
+                : `[turn #${event.turnIndex} ${event.stopReason} | tokens: in=${event.usage.inputTokens}, out=${event.usage.outputTokens}${cacheInfo}]`,
             ),
           );
         }

@@ -1,3 +1,4 @@
+import { pickText } from "../../i18n/index.js";
 import type { AgentController, AgentPlugin, FrontendAdapter } from "../../plugins/types.js";
 import { GuiServer, type GuiServerOptions } from "./server.js";
 
@@ -30,15 +31,26 @@ export class GuiFrontendAdapter implements FrontendAdapter {
     const info = await server.start();
 
     if (this.options.logStartup !== false) {
+      const locale = controller.getLocale();
       const session = controller.getSessionInfo();
       console.log("");
-      console.log("  acode — A Simple General-Purpose Agent (GUI)");
-      console.log(`  Local URL : ${info.url}`);
-      console.log(`  Workspace : ${controller.getWorkspaceRoot()}`);
       console.log(
-        `  Model     : ${session.provider}/${session.model} (thinking=${controller.getThinkingLevel()})`,
+        pickText(
+          locale,
+          "  acode — A Simple General-Purpose Agent (GUI)",
+          "  acode — 轻量通用智能体 (GUI)",
+        ),
       );
-      console.log("  Press Ctrl+C to stop the GUI server.");
+      console.log(`  ${pickText(locale, "Local URL :", "本地地址 :")} ${info.url}`);
+      console.log(
+        `  ${pickText(locale, "Workspace :", "工作区   :")} ${controller.getWorkspaceRoot()}`,
+      );
+      console.log(
+        `  ${pickText(locale, "Model     :", "当前模型 :")} ${session.provider}/${session.model} (thinking=${controller.getThinkingLevel()})`,
+      );
+      console.log(
+        pickText(locale, "  Press Ctrl+C to stop the GUI server.", "  按 Ctrl+C 停止 GUI 服务。"),
+      );
       console.log("");
     }
 

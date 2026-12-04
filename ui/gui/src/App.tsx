@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { guiApi } from "./api/client";
 import { Composer } from "./components/Composer";
 import {
@@ -12,6 +12,7 @@ import {
 import { Inspector } from "./components/Inspector";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
+import { getGuiMessages, readStoredLocale, saveStoredLocale } from "./i18n";
 import type {
   AgentEvent,
   CommandNotice,
@@ -19,6 +20,7 @@ import type {
   ListedModel,
   LiveSubAgentActivity,
   LiveToolActivity,
+  Locale,
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
@@ -52,6 +54,10 @@ function basenameOfPath(fullPath: string): string {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(readInitialTheme);
+  const initialStoredLocaleRef = useRef<Locale | null>(readStoredLocale());
+  const initialLocaleSyncedRef = useRef(false);
+  const [locale, setLocale] = useState<Locale>(() => initialStoredLocaleRef.current ?? "en");
+
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
 
@@ -70,6 +76,8 @@ export function App() {
 
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [compacting, setCompacting] = useState(false);
+
+  const uiMessages = getGuiMessages(locale);
 
   // Apply theme preference & react to OS theme changes
   useEffect(() => {
@@ -90,12 +98,32 @@ export function App() {
     return () => mq.removeEventListener("change", listener);
   }, [themePref]);
 
+  // Sync document language attribute & page title
+  useEffect(() => {
+    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+    document.title = getGuiMessages(locale).documentTitle;
+  }, [locale]);
+
   const refreshState = useCallback(async () => {
     try {
       const next = await guiApi.getState();
       setSnapshot(next);
       setMemories(next.memories);
       setPendingApprovals(next.pendingApprovals);
+
+      if (!initialLocaleSyncedRef.current) {
+        initialLocaleSyncedRef.current = true;
+        const stored = initialStoredLocaleRef.current;
+        if (stored && stored !== next.locale) {
+          void guiApi.setLocale(stored).catch(() => {});
+        } else if (next.locale) {
+          setLocale(next.locale);
+        }
+      } else if (next.locale) {
+        setLocale(next.locale);
+        saveStoredLocale(next.locale);
+      }
+
       if (!next.isRunning) {
         setDraft(null);
         setLiveTools([]);
@@ -280,6 +308,16 @@ export function App() {
     return unsubscribe;
   }, [refreshState]);
 
+  const handleSelectLocale = async (nextLocale: Locale) => {
+    setLocale(nextLocale);
+    saveStoredLocale(nextLocale);
+    try {
+      await guiApi.setLocale(nextLocale);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleSend = async (text: string) => {
     setErrorBanner(null);
     try {
@@ -291,7 +329,9 @@ export function App() {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             command: text,
             lines:
-              res.output.length > 0 ? res.output : [res.handled ? "Done." : "Unknown command."],
+              res.output.length > 0
+                ? res.output
+                : [res.handled ? uiMessages.common.done : uiMessages.common.unknownCommand],
             createdAt: new Date().toISOString(),
           },
         ]);
@@ -439,10 +479,6 @@ export function App() {
     setCompacting(true);
     try {
       const res = await guiApi.compact();
-      const memNote =
-        res.consolidatedMemoryCount && res.consolidatedMemoryCount > 0
-          ? ` (+${res.consolidatedMemoryCount} durable memories consolidated)`
-          : "";
       setNotices((prev) => [
         ...prev,
         {
@@ -450,8 +486,8 @@ export function App() {
           command: "/compact",
           lines: [
             res.compacted
-              ? `Compacted ${res.compactedEntryCount} entries${memNote}.`
-              : "Nothing needed compaction yet.",
+              ? uiMessages.compact.compacted(res.compactedEntryCount, res.consolidatedMemoryCount)
+              : uiMessages.compact.nothingNeeded,
           ],
           createdAt: new Date().toISOString(),
         },
@@ -478,7 +514,7 @@ export function App() {
           <button
             type="button"
             className={`icon-btn${sidebarOpen ? " active" : ""}`}
-            title="Toggle left sidebar"
+            title={uiMessages.topbar.toggleSidebar}
             onClick={() => setSidebarOpen((v) => !v)}
           >
             <PanelLeftIcon size={16} />
@@ -499,16 +535,38 @@ export function App() {
 
         <div className="topbar-center">
           <div className="session-heading">
-            <span className={statusClass} title={connected ? "Connected" : "Reconnecting..."} />
-            <span>{session?.title || "Loading session..."}</span>
+            <span
+              className={statusClass}
+              title={connected ? uiMessages.topbar.connected : uiMessages.topbar.reconnecting}
+            />
+            <span>{session?.title || uiMessages.topbar.loadingSession}</span>
           </div>
         </div>
 
         <div className="topbar-right">
-          <fieldset className="theme-toggle" aria-label="Theme preference">
+          <fieldset className="theme-toggle" aria-label={uiMessages.topbar.languageAriaLabel}>
             <button
               type="button"
-              title="Light theme"
+              title={uiMessages.topbar.switchToEn}
+              className={`theme-toggle-btn lang-toggle-btn${locale === "en" ? " active" : ""}`}
+              onClick={() => void handleSelectLocale("en")}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              title={uiMessages.topbar.switchToZh}
+              className={`theme-toggle-btn lang-toggle-btn${locale === "zh" ? " active" : ""}`}
+              onClick={() => void handleSelectLocale("zh")}
+            >
+              中文
+            </button>
+          </fieldset>
+
+          <fieldset className="theme-toggle" aria-label={uiMessages.topbar.themeAriaLabel}>
+            <button
+              type="button"
+              title={uiMessages.topbar.themeLight}
               className={`theme-toggle-btn${themePref === "light" ? " active" : ""}`}
               onClick={() => setThemePref("light")}
             >
@@ -516,7 +574,7 @@ export function App() {
             </button>
             <button
               type="button"
-              title="Dark theme"
+              title={uiMessages.topbar.themeDark}
               className={`theme-toggle-btn${themePref === "dark" ? " active" : ""}`}
               onClick={() => setThemePref("dark")}
             >
@@ -524,7 +582,7 @@ export function App() {
             </button>
             <button
               type="button"
-              title="System theme"
+              title={uiMessages.topbar.themeSystem}
               className={`theme-toggle-btn${themePref === "system" ? " active" : ""}`}
               onClick={() => setThemePref("system")}
             >
@@ -535,7 +593,7 @@ export function App() {
           <button
             type="button"
             className={`icon-btn${inspectorOpen ? " active" : ""}`}
-            title="Toggle right inspector"
+            title={uiMessages.topbar.toggleInspector}
             onClick={() => setInspectorOpen((v) => !v)}
           >
             <PanelRightIcon size={16} />
@@ -546,6 +604,7 @@ export function App() {
       <div className="workbench">
         {sidebarOpen && snapshot && (
           <Sidebar
+            messages={uiMessages}
             activeSessionId={snapshot.session.sessionId}
             sessions={snapshot.sessions}
             skills={snapshot.skills}
@@ -564,6 +623,7 @@ export function App() {
 
         <main className="canvas-pane">
           <MessageList
+            uiMessages={uiMessages}
             messages={snapshot?.messages ?? []}
             draft={draft}
             liveTools={liveTools}
@@ -580,13 +640,15 @@ export function App() {
             <div className="error-toast" role="alert">
               <span>{errorBanner}</span>
               <button type="button" className="icon-text-btn" onClick={() => setErrorBanner(null)}>
-                Dismiss
+                {uiMessages.common.dismiss}
               </button>
             </div>
           )}
 
           {snapshot && (
             <Composer
+              locale={locale}
+              messages={uiMessages}
               value={composerValue}
               onChange={setComposerValue}
               isRunning={snapshot.isRunning}
@@ -609,6 +671,7 @@ export function App() {
 
         {inspectorOpen && snapshot && (
           <Inspector
+            messages={uiMessages}
             session={snapshot.session}
             subagents={snapshot.subagents}
             tools={snapshot.tools}

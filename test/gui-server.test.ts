@@ -152,16 +152,54 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       expect(stateRes.status).toBe(200);
       const state = (await stateRes.json()) as GuiStateSnapshot;
       expect(state.workspaceRoot).toBe(wsRoot);
+      expect(state.locale).toBe("en");
       expect(state.session.model).toBe("mock-model-1");
       expect(state.skills.some((s) => s.name === "demo-skill")).toBe(true);
 
-      // 4. Slash command hints endpoint
+      // 4. Slash command hints endpoint & locale switching
       const hintsRes = await fetch(`${url}/api/slash-hints?q=${encodeURIComponent("/thinking ")}`, {
         headers: authHeaders,
       });
       expect(hintsRes.status).toBe(200);
-      const hints = (await hintsRes.json()) as { items: Array<{ label: string }> };
+      const hints = (await hintsRes.json()) as {
+        items: Array<{ label: string; description: string }>;
+      };
       expect(hints.items.some((i) => i.label === "/thinking high")).toBe(true);
+
+      // Switch locale to zh via POST /api/locale -> slash command labels stay English, descriptions translate
+      const badLocaleRes = await fetch(`${url}/api/locale`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ locale: "invalid" }),
+      });
+      expect(badLocaleRes.status).toBe(400);
+
+      const zhLocaleRes = await fetch(`${url}/api/locale`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ locale: "zh" }),
+      });
+      expect(zhLocaleRes.status).toBe(200);
+      expect(runtime.getLocale()).toBe("zh");
+
+      const zhHintsRes = await fetch(`${url}/api/slash-hints?q=${encodeURIComponent("/models")}`, {
+        headers: authHeaders,
+      });
+      expect(zhHintsRes.status).toBe(200);
+      const zhHints = (await zhHintsRes.json()) as {
+        items: Array<{ label: string; description: string }>;
+      };
+      const zhModels = zhHints.items.find((i) => i.label === "/models");
+      expect(zhModels?.description).toContain("模型");
+
+      // Switch back to en via /lang en command
+      const langCmdRes = await fetch(`${url}/api/command`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ line: "/lang en" }),
+      });
+      expect(langCmdRes.status).toBe(200);
+      expect(runtime.getLocale()).toBe("en");
 
       // 5. Runtime mutations: thinking, model, skill pin, memory create/delete
       const thinkRes = await fetch(`${url}/api/thinking`, {

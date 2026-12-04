@@ -12,6 +12,7 @@ import {
   type ToolApprovalDecision,
   type ToolApprovalRequest,
 } from "../../core/types.js";
+import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
 import type { AgentController, MCPServerStatus } from "../../plugins/types.js";
 import type { MemoryRecord, MemoryScope, SessionRecord } from "../../storage/sqlite-store.js";
@@ -53,6 +54,7 @@ export interface GuiToolSummary {
 export interface GuiStateSnapshot {
   session: SessionRecord;
   workspaceRoot: string;
+  locale: Locale;
   messages: AgentMessage[];
   sessions: SessionRecord[];
   subagents: SessionRecord[];
@@ -385,6 +387,7 @@ export class GuiServer {
     return {
       session,
       workspaceRoot: this.controller.getWorkspaceRoot(),
+      locale: this.controller.getLocale(),
       messages: this.controller.getActiveMessages(),
       sessions: this.controller.listSessions(50),
       subagents: this.controller.listSubAgents(30),
@@ -459,11 +462,15 @@ export class GuiServer {
       const q = url.searchParams.get("q") ?? "/";
       const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "12", 10);
       const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 30) : 12;
+      const hintLocale =
+        normalizeLocale(url.searchParams.get("lang") ?? url.searchParams.get("locale")) ??
+        this.controller.getLocale();
       const result = getSlashSuggestions(
         q,
         this.controller.listCommands(),
         this.controller.listProviders(),
         limit,
+        hintLocale,
       );
       // Filter out TUI-only /exit in GUI suggestions
       const items = result.items.filter((item) => item.label !== "/exit");
@@ -636,6 +643,19 @@ export class GuiServer {
       this.controller.setThinkingLevel(level as ThinkingLevel);
       this.broadcastSse("state_changed", { reason: "thinking_changed", level });
       sendJson(res, 200, { level });
+      return;
+    }
+
+    if (pathname === "/api/locale" && method === "POST") {
+      const body = await readJsonBody(req);
+      const raw = typeof body.locale === "string" ? body.locale : "";
+      const locale = normalizeLocale(raw);
+      if (!locale) {
+        throw new HttpError(400, `Invalid locale "${raw}". Expected one of: ${LOCALES.join(", ")}`);
+      }
+      this.controller.setLocale(locale);
+      this.broadcastSse("state_changed", { reason: "locale_changed", locale });
+      sendJson(res, 200, { locale });
       return;
     }
 

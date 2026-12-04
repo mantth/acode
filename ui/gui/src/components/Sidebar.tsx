@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { GuiMessages } from "../i18n";
 import type {
   GuiSkillItem,
   MCPServerStatus,
@@ -11,6 +12,7 @@ import { ForkIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "./Icons"
 type SidebarTab = "sessions" | "skills" | "memories" | "mcp";
 
 interface SidebarProps {
+  messages: GuiMessages;
   activeSessionId: string;
   sessions: SessionRecord[];
   skills: GuiSkillItem[];
@@ -27,6 +29,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
+  messages,
   activeSessionId,
   sessions,
   skills,
@@ -46,6 +49,9 @@ export function Sidebar({
   const [newMemContent, setNewMemContent] = useState("");
   const [newMemScope, setNewMemScope] = useState<MemoryScope>("workspace");
   const [savingMem, setSavingMem] = useState(false);
+  const searchComposingRef = useRef(false);
+
+  const t = messages.sidebar;
 
   const handleSaveMemory = async () => {
     const trimmed = newMemContent.trim();
@@ -60,11 +66,11 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sidebar" aria-label="Workspace sidebar">
+    <aside className="sidebar" aria-label={t.ariaLabel}>
       <div className="sidebar-top">
         <button type="button" className="new-session-btn" onClick={onCreateSession}>
           <PlusIcon size={15} />
-          <span>New Session</span>
+          <span>{t.newSession}</span>
         </button>
 
         <div className="segmented-tabs" role="tablist">
@@ -75,7 +81,7 @@ export function Sidebar({
             className={`segmented-tab-btn${tab === "sessions" ? " active" : ""}`}
             onClick={() => setTab("sessions")}
           >
-            Sessions
+            {t.tabSessions}
           </button>
           <button
             type="button"
@@ -84,7 +90,7 @@ export function Sidebar({
             className={`segmented-tab-btn${tab === "skills" ? " active" : ""}`}
             onClick={() => setTab("skills")}
           >
-            Skills
+            {t.tabSkills}
           </button>
           <button
             type="button"
@@ -93,7 +99,7 @@ export function Sidebar({
             className={`segmented-tab-btn${tab === "memories" ? " active" : ""}`}
             onClick={() => setTab("memories")}
           >
-            Memory
+            {t.tabMemory}
           </button>
           <button
             type="button"
@@ -102,7 +108,7 @@ export function Sidebar({
             className={`segmented-tab-btn${tab === "mcp" ? " active" : ""}`}
             onClick={() => setTab("mcp")}
           >
-            MCP
+            {t.tabMcp}
           </button>
         </div>
       </div>
@@ -111,19 +117,19 @@ export function Sidebar({
         {tab === "sessions" && (
           <>
             <div className="sidebar-toolbar">
-              <span className="sidebar-count">{sessions.length} sessions</span>
+              <span className="sidebar-count">{t.sessionCount(sessions.length)}</span>
               <button
                 type="button"
                 className="icon-text-btn"
                 onClick={onForkSession}
-                title="Fork active session"
+                title={t.forkTitle}
               >
                 <ForkIcon size={13} />
-                <span>Fork</span>
+                <span>{t.fork}</span>
               </button>
             </div>
             {sessions.length === 0 ? (
-              <div className="empty-hint">No sessions yet.</div>
+              <div className="empty-hint">{t.noSessions}</div>
             ) : (
               sessions.map((s) => {
                 const isActive = s.sessionId === activeSessionId;
@@ -136,10 +142,10 @@ export function Sidebar({
                     onClick={() => onSwitchSession(s.sessionId)}
                   >
                     <div className="sidebar-row-main">
-                      <span className="sidebar-row-title">{s.title || "Untitled session"}</span>
+                      <span className="sidebar-row-title">{s.title || t.untitledSession}</span>
                       <span className="sidebar-row-meta">
                         {isSub && <span className="pill accent">{s.role}</span>}
-                        <span>{s.messageCount} msgs</span>
+                        <span>{t.msgsCount(s.messageCount)}</span>
                         <span className="mono">{s.model}</span>
                       </span>
                     </div>
@@ -153,16 +159,14 @@ export function Sidebar({
         {tab === "skills" && (
           <>
             <div className="sidebar-toolbar">
-              <span className="sidebar-count">{skills.length} discovered</span>
+              <span className="sidebar-count">{t.skillsDiscovered(skills.length)}</span>
               <button type="button" className="icon-text-btn" onClick={onReloadSkills}>
                 <RefreshIcon size={13} />
-                <span>Reload</span>
+                <span>{t.reload}</span>
               </button>
             </div>
             {skills.length === 0 ? (
-              <div className="empty-hint">
-                No skills found in workspace or global skill directories.
-              </div>
+              <div className="empty-hint">{t.noSkills}</div>
             ) : (
               skills.map((skill) => (
                 <div key={skill.name} className="sidebar-card">
@@ -173,14 +177,14 @@ export function Sidebar({
                       className={`pin-btn${skill.active ? " active" : ""}`}
                       onClick={() => onToggleSkill(skill.name, !skill.active)}
                     >
-                      {skill.active ? "Pinned" : "Pin"}
+                      {skill.active ? t.pinned : t.pin}
                     </button>
                   </div>
                   <div className="sidebar-card-desc">{skill.description}</div>
                   <div className="sidebar-row-meta">
                     <span className="pill">{skill.scope}</span>
                     {skill.resourceFiles.length > 0 && (
-                      <span className="pill">{skill.resourceFiles.length} files</span>
+                      <span className="pill">{t.filesCount(skill.resourceFiles.length)}</span>
                     )}
                   </div>
                 </div>
@@ -195,19 +199,28 @@ export function Sidebar({
               <SearchIcon size={13} />
               <input
                 type="search"
-                placeholder="Search memories..."
+                placeholder={t.searchMemoriesPlaceholder}
                 value={memQuery}
+                onCompositionStart={() => {
+                  searchComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  searchComposingRef.current = false;
+                  onSearchMemories(e.currentTarget.value);
+                }}
                 onChange={(e) => {
                   const val = e.target.value;
                   setMemQuery(val);
-                  onSearchMemories(val);
+                  if (!searchComposingRef.current) {
+                    onSearchMemories(val);
+                  }
                 }}
               />
             </div>
 
             <div className="memory-form">
               <textarea
-                placeholder="Save a persistent note (L1 session / L2 workspace / L3 global)..."
+                placeholder={t.memoryNotePlaceholder}
                 value={newMemContent}
                 onChange={(e) => setNewMemContent(e.target.value)}
               />
@@ -217,9 +230,9 @@ export function Sidebar({
                   value={newMemScope}
                   onChange={(e) => setNewMemScope(e.target.value as MemoryScope)}
                 >
-                  <option value="session">L1 Session</option>
-                  <option value="workspace">L2 Workspace</option>
-                  <option value="global">L3 Global</option>
+                  <option value="session">{t.memoryScopeLabels.session}</option>
+                  <option value="workspace">{t.memoryScopeLabels.workspace}</option>
+                  <option value="global">{t.memoryScopeLabels.global}</option>
                 </select>
                 <button
                   type="button"
@@ -227,13 +240,13 @@ export function Sidebar({
                   disabled={!newMemContent.trim() || savingMem}
                   onClick={() => void handleSaveMemory()}
                 >
-                  Save
+                  {messages.common.save}
                 </button>
               </div>
             </div>
 
             {memories.length === 0 ? (
-              <div className="empty-hint">No memories found.</div>
+              <div className="empty-hint">{t.noMemories}</div>
             ) : (
               memories.map((m) => (
                 <div key={m.id} className="sidebar-card">
@@ -244,7 +257,7 @@ export function Sidebar({
                     <button
                       type="button"
                       className="icon-btn"
-                      title="Delete memory"
+                      title={t.deleteMemoryTitle}
                       onClick={() => onDeleteMemory(m.id)}
                     >
                       <TrashIcon size={13} />
@@ -260,22 +273,22 @@ export function Sidebar({
         {tab === "mcp" && (
           <>
             <div className="sidebar-toolbar">
-              <span className="sidebar-count">{mcpServers.length} servers</span>
+              <span className="sidebar-count">{t.serversCount(mcpServers.length)}</span>
             </div>
             {mcpServers.length === 0 ? (
-              <div className="empty-hint">No MCP servers configured.</div>
+              <div className="empty-hint">{t.noMcpServers}</div>
             ) : (
               mcpServers.map((srv) => (
                 <div key={srv.name} className="sidebar-card">
                   <div className="sidebar-card-head">
                     <span className="sidebar-card-title">{srv.name}</span>
                     <span className={`pill ${srv.connected ? "success" : "danger"}`}>
-                      {srv.connected ? "Connected" : "Error"}
+                      {srv.connected ? t.mcpConnected : t.mcpError}
                     </span>
                   </div>
                   <div className="sidebar-row-meta">
                     <span className="pill">{srv.transport}</span>
-                    <span>{srv.toolCount} tools</span>
+                    <span>{t.toolsCount(srv.toolCount)}</span>
                   </div>
                   {srv.error && <div className="sidebar-card-desc">{srv.error}</div>}
                 </div>

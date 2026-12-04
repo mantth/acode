@@ -8,6 +8,7 @@ import type {
   ToolDefinition,
   ToolResultContentBlock,
 } from "../core/types.js";
+import type { Locale } from "../i18n/index.js";
 import type { ListedModel, LLMProvider, LLMRequest } from "../llm/types.js";
 import type { MemoryManager } from "../memory/manager.js";
 import type { SkillManager } from "../skills/manager.js";
@@ -59,6 +60,8 @@ export interface SlashCommand {
   name: string;
   aliases?: string[];
   description: string;
+  /** Optional localized descriptions keyed by Locale (e.g. { zh: "..." }) */
+  descriptionI18n?: Partial<Record<Locale, string>>;
   usage?: string;
   execute: (ctx: SlashCommandContext) => Promise<void> | void;
 }
@@ -109,10 +112,12 @@ export interface AgentController {
     consolidatedMemoryCount?: number;
   }>;
 
-  /** Runtime model, provider & thinking level switching */
+  /** Runtime model, provider, thinking level & UI locale switching */
   setModel(provider: string, model: string): void;
   getThinkingLevel(): ThinkingLevel;
   setThinkingLevel(level: ThinkingLevel): void;
+  getLocale(): Locale;
+  setLocale(locale: Locale): void;
   listProviders(): string[];
   listModels(options?: {
     provider?: string;

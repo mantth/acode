@@ -1,7 +1,9 @@
+import type { GuiMessages } from "../i18n";
 import type { GuiToolSummary, SessionRecord } from "../types";
 import { LayersIcon } from "./Icons";
 
 interface InspectorProps {
+  messages: GuiMessages;
   session: SessionRecord;
   subagents: SessionRecord[];
   tools: GuiToolSummary[];
@@ -11,6 +13,7 @@ interface InspectorProps {
 }
 
 export function Inspector({
+  messages,
   session,
   subagents,
   tools,
@@ -18,6 +21,7 @@ export function Inspector({
   onCompact,
   onSwitchSession,
 }: InspectorProps) {
+  const t = messages.inspector;
   const groupedTools = new Map<string, GuiToolSummary[]>();
   for (const tool of tools) {
     const list = groupedTools.get(tool.category) ?? [];
@@ -26,30 +30,30 @@ export function Inspector({
   }
 
   return (
-    <aside className="inspector" aria-label="Session inspector">
+    <aside className="inspector" aria-label={t.ariaLabel}>
       <div className="inspector-section">
         <div className="inspector-heading">
-          <span>Context & Usage</span>
+          <span>{t.contextAndUsage}</span>
           <button type="button" className="icon-text-btn" disabled={compacting} onClick={onCompact}>
-            {compacting ? "Compacting..." : "Compact"}
+            {compacting ? t.compacting : t.compact}
           </button>
         </div>
 
         <div className="stat-grid">
           <div className="stat-box">
-            <span className="stat-label">Messages</span>
+            <span className="stat-label">{t.messages}</span>
             <span className="stat-value">{session.messageCount}</span>
           </div>
           <div className="stat-box">
-            <span className="stat-label">Role</span>
+            <span className="stat-label">{t.role}</span>
             <span className="stat-value">{session.role}</span>
           </div>
           <div className="stat-box">
-            <span className="stat-label">Input Tokens</span>
+            <span className="stat-label">{t.inputTokens}</span>
             <span className="stat-value">{session.totalInputTokens.toLocaleString()}</span>
           </div>
           <div className="stat-box">
-            <span className="stat-label">Output Tokens</span>
+            <span className="stat-label">{t.outputTokens}</span>
             <span className="stat-value">{session.totalOutputTokens.toLocaleString()}</span>
           </div>
         </div>
@@ -64,17 +68,17 @@ export function Inspector({
               }
             }}
           >
-            Back to Parent Session
+            {t.backToParent}
           </button>
         )}
       </div>
 
       <div className="inspector-section">
         <div className="inspector-heading">
-          <span>Sub-Agents ({subagents.length})</span>
+          <span>{t.subAgents(subagents.length)}</span>
         </div>
         {subagents.length === 0 ? (
-          <div className="sidebar-card-desc">No child sub-agents in this session yet.</div>
+          <div className="sidebar-card-desc">{t.noSubAgents}</div>
         ) : (
           subagents.map((sub) => (
             <button
@@ -89,7 +93,7 @@ export function Inspector({
                   {sub.role}: {sub.title}
                 </span>
                 <span className="sidebar-row-meta">
-                  <span>{sub.messageCount} msgs</span>
+                  <span>{messages.sidebar.msgsCount(sub.messageCount)}</span>
                   <span className="mono">{sub.model}</span>
                 </span>
               </div>
@@ -100,12 +104,12 @@ export function Inspector({
 
       <div className="inspector-section">
         <div className="inspector-heading">
-          <span>Tools ({tools.length})</span>
+          <span>{t.tools(tools.length)}</span>
         </div>
         {[...groupedTools.entries()].map(([category, group]) => (
           <div key={category} className="tool-group">
             <div className="tool-group-title">
-              {category} ({group.length})
+              {t.toolCategoryLabel(category)} ({group.length})
             </div>
             <div className="tool-chip-list">
               {group.map((tool) => (

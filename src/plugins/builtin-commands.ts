@@ -1,4 +1,12 @@
 import { THINKING_LEVELS, type ThinkingLevel, thinkingLevelToBudgetTokens } from "../core/types.js";
+import {
+  getCommandDescription,
+  LOCALES,
+  localeDisplayName,
+  normalizeLocale,
+  pickText,
+  toggleLocale,
+} from "../i18n/index.js";
 import type { AgentPlugin } from "./types.js";
 
 /**
@@ -15,21 +23,106 @@ export const builtinCommandsPlugin: AgentPlugin = {
       name: "help",
       aliases: ["h", "?"],
       description: "Show available slash commands and input tips",
+      descriptionI18n: {
+        zh: "显示可用斜杠命令与输入提示",
+      },
       execute({ controller, print }) {
+        const locale = controller.getLocale();
         const lines = controller.listCommands().map((c) => {
           const usage = c.usage ? ` ${c.usage}` : "";
-          return `  /${c.name}${usage} — ${c.description}`;
+          return `  /${c.name}${usage} — ${getCommandDescription(c, locale)}`;
         });
         print(
-          [
-            "Available commands:",
-            ...lines,
-            "",
-            "Mid-turn controls (while agent is running):",
-            "  !steer <message>  — Inject mid-turn steering to redirect the current turn",
-            "  >> <message>      — Queue a follow-up turn for the outer loop",
-            "  Ctrl+C            — Abort the current turn (press twice while idle to exit)",
-          ].join("\n"),
+          locale === "zh"
+            ? [
+                "可用命令：",
+                ...lines,
+                "",
+                "运行中控制（智能体执行期间）：",
+                "  !steer <message>  — 注入中途纠偏指令，调整当前轮次方向",
+                "  >> <message>      — 追加后续轮次任务到外层队列",
+                "  Ctrl+C            — 中止当前轮次（空闲时连按两次退出）",
+              ].join("\n")
+            : [
+                "Available commands:",
+                ...lines,
+                "",
+                "Mid-turn controls (while agent is running):",
+                "  !steer <message>  — Inject mid-turn steering to redirect the current turn",
+                "  >> <message>      — Queue a follow-up turn for the outer loop",
+                "  Ctrl+C            — Abort the current turn (press twice while idle to exit)",
+              ].join("\n"),
+        );
+      },
+    });
+
+    api.registerCommand({
+      name: "lang",
+      aliases: ["language", "locale"],
+      description: "Inspect or switch UI language (en / zh)",
+      descriptionI18n: {
+        zh: "查看或切换界面语言（en / zh）",
+      },
+      usage: "[en | zh | toggle]",
+      execute({ controller, args, print }) {
+        const current = controller.getLocale();
+        const raw = args.trim().toLowerCase();
+
+        if (!raw) {
+          const items = LOCALES.map((loc) => {
+            const mark = loc === current ? "*" : " ";
+            return `${mark} ${loc.padEnd(4, " ")} — ${localeDisplayName(loc, current)}`;
+          });
+          print(
+            current === "zh"
+              ? [
+                  `当前界面语言：${localeDisplayName(current, current)}`,
+                  ...items,
+                  "",
+                  "提示：运行 `/lang en` 切换到英文，`/lang zh` 切换到中文，或 `/lang toggle` 快速切换。",
+                ].join("\n")
+              : [
+                  `Current UI language: ${localeDisplayName(current, current)}`,
+                  ...items,
+                  "",
+                  "Tip: run `/lang zh` for Chinese, `/lang en` for English, or `/lang toggle` to switch.",
+                ].join("\n"),
+          );
+          return;
+        }
+
+        if (raw === "toggle" || raw === "next" || raw === "switch") {
+          const next = toggleLocale(current);
+          controller.setLocale(next);
+          print(
+            pickText(
+              next,
+              `Switched UI language to ${localeDisplayName(next, next)}.`,
+              `已切换界面语言为 ${localeDisplayName(next, next)}。`,
+            ),
+          );
+          return;
+        }
+
+        const parsed = normalizeLocale(raw);
+        if (!parsed) {
+          print(
+            pickText(
+              current,
+              `Invalid language "${args.trim()}". Available: ${LOCALES.join(", ")} (or "toggle")`,
+              `无效的语言参数 "${args.trim()}"。可选值：${LOCALES.join(", ")}（或 "toggle"）`,
+            ),
+          );
+          return;
+        }
+
+        controller.setLocale(parsed);
+        print(
+          pickText(
+            parsed,
+            `Switched UI language to ${localeDisplayName(parsed, parsed)}.`,
+            `已切换界面语言为 ${localeDisplayName(parsed, parsed)}。`,
+          ),
         );
       },
     });
@@ -37,7 +130,11 @@ export const builtinCommandsPlugin: AgentPlugin = {
     api.registerCommand({
       name: "status",
       description: "Show current isolated session, provider/model, thinking, tools, and MCP status",
+      descriptionI18n: {
+        zh: "显示当前会话、模型提供商、思考强度、工具与 MCP 状态",
+      },
       execute({ controller, print }) {
+        const locale = controller.getLocale();
         const s = controller.getSessionInfo();
         const mcps = controller.listMcpServers();
         const connectedMcps = mcps.filter((m) => m.connected).length;
@@ -47,16 +144,29 @@ export const builtinCommandsPlugin: AgentPlugin = {
         const skillCount = controller.skills.list().length;
         const activeSkillCount = controller.skills.listActiveForSession(s.sessionId).length;
         print(
-          [
-            `Session:   ${s.sessionId} (${s.title})`,
-            `Workspace: ${s.workspaceId}`,
-            `Provider:  ${s.provider} / ${s.model}`,
-            `Thinking:  ${thinkingStr}`,
-            `Messages:  ${s.messageCount} (in=${s.totalInputTokens}, out=${s.totalOutputTokens})`,
-            `Tools:     ${controller.listTools().length} registered`,
-            `Skills:    ${skillCount} discovered (${activeSkillCount} pinned)`,
-            `MCP:       ${connectedMcps}/${mcps.length} connected`,
-          ].join("\n"),
+          locale === "zh"
+            ? [
+                `会话:     ${s.sessionId} (${s.title})`,
+                `工作区:   ${s.workspaceId}`,
+                `提供商:   ${s.provider} / ${s.model}`,
+                `思考强度: ${thinkingStr}`,
+                `界面语言: ${localeDisplayName(locale, locale)}`,
+                `消息统计: ${s.messageCount} (输入=${s.totalInputTokens}, 输出=${s.totalOutputTokens})`,
+                `工具数量: ${controller.listTools().length} 已注册`,
+                `技能数量: ${skillCount} 已发现 (${activeSkillCount} 已固定)`,
+                `MCP 服务: ${connectedMcps}/${mcps.length} 已连接`,
+              ].join("\n")
+            : [
+                `Session:   ${s.sessionId} (${s.title})`,
+                `Workspace: ${s.workspaceId}`,
+                `Provider:  ${s.provider} / ${s.model}`,
+                `Thinking:  ${thinkingStr}`,
+                `Language:  ${localeDisplayName(locale, locale)}`,
+                `Messages:  ${s.messageCount} (in=${s.totalInputTokens}, out=${s.totalOutputTokens})`,
+                `Tools:     ${controller.listTools().length} registered`,
+                `Skills:    ${skillCount} discovered (${activeSkillCount} pinned)`,
+                `MCP:       ${connectedMcps}/${mcps.length} connected`,
+              ].join("\n"),
         );
       },
     });
@@ -64,10 +174,20 @@ export const builtinCommandsPlugin: AgentPlugin = {
     api.registerCommand({
       name: "new",
       description: "Create and switch to a new isolated session",
+      descriptionI18n: {
+        zh: "创建并切换到新的独立会话",
+      },
       usage: "[title]",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const session = controller.createNewSession(args || undefined);
-        print(`Created new session: ${session.sessionId} (${session.title})`);
+        print(
+          pickText(
+            locale,
+            `Created new session: ${session.sessionId} (${session.title})`,
+            `已创建新会话：${session.sessionId} (${session.title})`,
+          ),
+        );
       },
     });
 
@@ -75,16 +195,22 @@ export const builtinCommandsPlugin: AgentPlugin = {
       name: "sessions",
       aliases: ["ls"],
       description: "List sessions in the current workspace",
+      descriptionI18n: {
+        zh: "列出当前工作区的所有会话",
+      },
       execute({ controller, print }) {
+        const locale = controller.getLocale();
         const current = controller.getSessionInfo().sessionId;
         const sessions = controller.listSessions(20);
         if (sessions.length === 0) {
-          print("No sessions in this workspace.");
+          print(pickText(locale, "No sessions in this workspace.", "当前工作区暂无会话。"));
           return;
         }
         const lines = sessions.map((s) => {
           const mark = s.sessionId === current ? "*" : " ";
-          return `${mark} ${s.sessionId}  [${s.messageCount} msgs]  ${s.title}  (${s.provider}/${s.model})`;
+          const countLabel =
+            locale === "zh" ? `${s.messageCount} 条消息` : `${s.messageCount} msgs`;
+          return `${mark} ${s.sessionId}  [${countLabel}]  ${s.title}  (${s.provider}/${s.model})`;
         });
         print(lines.join("\n"));
       },
@@ -93,43 +219,81 @@ export const builtinCommandsPlugin: AgentPlugin = {
     api.registerCommand({
       name: "switch",
       description: "Switch to an existing session ID in this workspace",
+      descriptionI18n: {
+        zh: "切换到当前工作区中的指定会话 ID",
+      },
       usage: "<session-id>",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         if (!args) {
-          print("Usage: /switch <session-id>");
+          print(pickText(locale, "Usage: /switch <session-id>", "用法：/switch <session-id>"));
           return;
         }
         const session = controller.switchSession(args);
-        print(`Switched to session: ${session.sessionId} (${session.title})`);
+        print(
+          pickText(
+            locale,
+            `Switched to session: ${session.sessionId} (${session.title})`,
+            `已切换到会话：${session.sessionId} (${session.title})`,
+          ),
+        );
       },
     });
 
     api.registerCommand({
       name: "fork",
       description: "Fork the current session branch into a new isolated session",
+      descriptionI18n: {
+        zh: "从当前会话分支派生出一个新会话",
+      },
       usage: "[title]",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const forked = controller.forkCurrentSession(args || undefined);
-        print(`Forked into new session: ${forked.sessionId} (${forked.title})`);
+        print(
+          pickText(
+            locale,
+            `Forked into new session: ${forked.sessionId} (${forked.title})`,
+            `已派生新会话：${forked.sessionId} (${forked.title})`,
+          ),
+        );
       },
     });
 
     api.registerCommand({
       name: "compact",
       description: "Compact older messages in the current session non-destructively",
+      descriptionI18n: {
+        zh: "无损压缩当前会话中较早的上下文消息",
+      },
       usage: "[focus instructions]",
       async execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const result = await controller.compact(args || undefined);
         if (!result.compacted) {
-          print("Session is already compact (not enough older messages to summarize).");
+          print(
+            pickText(
+              locale,
+              "Session is already compact (not enough older messages to summarize).",
+              "当前会话已经足够精简（暂无可摘要的历史消息）。",
+            ),
+          );
           return;
         }
         const memNote =
           result.consolidatedMemoryCount && result.consolidatedMemoryCount > 0
-            ? ` (auto-consolidated ${result.consolidatedMemoryCount} durable memories)`
+            ? pickText(
+                locale,
+                ` (auto-consolidated ${result.consolidatedMemoryCount} durable memories)`,
+                `（已自动沉淀 ${result.consolidatedMemoryCount} 条长期记忆）`,
+              )
             : "";
         print(
-          `Compacted ${result.compactedEntryCount} entries${memNote}.\n\nSummary:\n${result.summary}`,
+          pickText(
+            locale,
+            `Compacted ${result.compactedEntryCount} entries${memNote}.\n\nSummary:\n${result.summary}`,
+            `已压缩 ${result.compactedEntryCount} 条记录${memNote}。\n\n摘要：\n${result.summary}`,
+          ),
         );
       },
     });
@@ -139,8 +303,12 @@ export const builtinCommandsPlugin: AgentPlugin = {
     api.registerCommand({
       name: "models",
       description: "List available models from config or fetch remotely from provider API",
+      descriptionI18n: {
+        zh: "列出已配置的可用模型，或从提供商 API 远程拉取模型列表",
+      },
       usage: "[provider | --all | --remote [provider] | use <number>]",
       async execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const current = controller.getSessionInfo();
         const tokens = args.split(/\s+/).filter(Boolean);
 
@@ -150,12 +318,22 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const picked = Number.isInteger(idx) && idx >= 1 ? lastListedModels[idx - 1] : undefined;
           if (!picked) {
             print(
-              `Invalid model number "${tokens[1]}". Run /models first to see numbered options.`,
+              pickText(
+                locale,
+                `Invalid model number "${tokens[1]}". Run /models first to see numbered options.`,
+                `无效的模型编号 "${tokens[1]}"。请先运行 /models 查看编号列表。`,
+              ),
             );
             return;
           }
           controller.setModel(picked.provider, picked.id);
-          print(`Switched model to ${picked.provider}/${picked.id}`);
+          print(
+            pickText(
+              locale,
+              `Switched model to ${picked.provider}/${picked.id}`,
+              `已切换模型为 ${picked.provider}/${picked.id}`,
+            ),
+          );
           return;
         }
 
@@ -176,7 +354,11 @@ export const builtinCommandsPlugin: AgentPlugin = {
         const targetProvider = explicitProvider ?? (showAll ? undefined : current.provider);
         if (explicitProvider && !controller.listProviders().includes(explicitProvider)) {
           print(
-            `Unknown provider "${explicitProvider}". Available: ${controller.listProviders().join(", ")}`,
+            pickText(
+              locale,
+              `Unknown provider "${explicitProvider}". Available: ${controller.listProviders().join(", ")}`,
+              `未知提供商 "${explicitProvider}"。可用提供商：${controller.listProviders().join(", ")}`,
+            ),
           );
           return;
         }
@@ -189,8 +371,12 @@ export const builtinCommandsPlugin: AgentPlugin = {
         if (models.length === 0) {
           print(
             targetProvider
-              ? `No models configured for provider "${targetProvider}". Add "models" in config.json or run /models --remote ${targetProvider}.`
-              : "No models configured.",
+              ? pickText(
+                  locale,
+                  `No models configured for provider "${targetProvider}". Add "models" in config.json or run /models --remote ${targetProvider}.`,
+                  `提供商 "${targetProvider}" 暂未配置模型。请在 config.json 中添加 "models"，或运行 /models --remote ${targetProvider}。`,
+                )
+              : pickText(locale, "No models configured.", "暂未配置任何模型。"),
           );
           return;
         }
@@ -200,22 +386,31 @@ export const builtinCommandsPlugin: AgentPlugin = {
         const lines = models.map((m, i) => {
           const active = m.provider === current.provider && m.id === current.model ? "*" : " ";
           const ctxStr = m.contextWindow ? ` ctx=${Math.round(m.contextWindow / 1000)}k` : "";
-          const srcStr = m.source === "remote" ? " [remote]" : "";
+          const srcStr = m.source === "remote" ? pickText(locale, " [remote]", " [远程]") : "";
           const labelStr = m.label && m.label !== m.id ? ` (${m.label})` : "";
           return `${active} ${String(i + 1).padStart(2, " ")}. ${m.provider}/${m.id}${labelStr}${ctxStr}${srcStr}`;
         });
 
         const allRemote = models.every((m) => m.source === "remote");
-        const scopeTitle = targetProvider
-          ? `Models for "${targetProvider}"${allRemote ? " (remote)" : fetchRemote ? " (config + remote)" : " (config)"}:`
-          : `All models${fetchRemote ? " (config + remote)" : ""}:`;
+        const scopeTitle =
+          locale === "zh"
+            ? targetProvider
+              ? `提供商 "${targetProvider}" 的模型列表${allRemote ? "（远程）" : fetchRemote ? "（本地配置 + 远程）" : "（本地配置）"}：`
+              : `全部模型${fetchRemote ? "（本地配置 + 远程）" : ""}：`
+            : targetProvider
+              ? `Models for "${targetProvider}"${allRemote ? " (remote)" : fetchRemote ? " (config + remote)" : " (config)"}:`
+              : `All models${fetchRemote ? " (config + remote)" : ""}:`;
 
         print(
           [
             scopeTitle,
             ...lines,
             "",
-            "Tip: run `/model <number>` or `/model <provider>/<model>` to switch. Use `/models --all` or `/models --remote` for more.",
+            pickText(
+              locale,
+              "Tip: run `/model <number>` or `/model <provider>/<model>` to switch. Use `/models --all` or `/models --remote` for more.",
+              "提示：运行 `/model <编号>` 或 `/model <provider>/<model>` 切换模型。使用 `/models --all` 或 `/models --remote` 查看更多。",
+            ),
           ].join("\n"),
         );
       },
@@ -224,12 +419,20 @@ export const builtinCommandsPlugin: AgentPlugin = {
     api.registerCommand({
       name: "model",
       description: "Inspect or switch provider and model",
+      descriptionI18n: {
+        zh: "查看或切换当前模型与提供商",
+      },
       usage: "[number | provider/model | model]",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const current = controller.getSessionInfo();
         if (!args) {
           print(
-            `Current: ${current.provider}/${current.model}\nProviders: ${controller.listProviders().join(", ")}\nTip: run /models to see configured models.`,
+            pickText(
+              locale,
+              `Current: ${current.provider}/${current.model}\nProviders: ${controller.listProviders().join(", ")}\nTip: run /models to see configured models.`,
+              `当前模型：${current.provider}/${current.model}\n可用提供商：${controller.listProviders().join(", ")}\n提示：运行 /models 查看已配置的模型列表。`,
+            ),
           );
           return;
         }
@@ -241,11 +444,23 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const idx = Number.parseInt(trimmed, 10);
           const picked = idx >= 1 ? lastListedModels[idx - 1] : undefined;
           if (!picked) {
-            print(`No model #${trimmed} in last /models list. Run /models first.`);
+            print(
+              pickText(
+                locale,
+                `No model #${trimmed} in last /models list. Run /models first.`,
+                `上次 /models 列表中没有编号 #${trimmed}。请先运行 /models。`,
+              ),
+            );
             return;
           }
           controller.setModel(picked.provider, picked.id);
-          print(`Switched model to ${picked.provider}/${picked.id}`);
+          print(
+            pickText(
+              locale,
+              `Switched model to ${picked.provider}/${picked.id}`,
+              `已切换模型为 ${picked.provider}/${picked.id}`,
+            ),
+          );
           return;
         }
 
@@ -256,13 +471,25 @@ export const builtinCommandsPlugin: AgentPlugin = {
           // Only treat prefix as provider if it is actually a known provider (preserves OpenRouter org/model IDs)
           if (controller.listProviders().includes(candidateProvider) && restModel) {
             controller.setModel(candidateProvider, restModel);
-            print(`Switched model to ${candidateProvider}/${restModel}`);
+            print(
+              pickText(
+                locale,
+                `Switched model to ${candidateProvider}/${restModel}`,
+                `已切换模型为 ${candidateProvider}/${restModel}`,
+              ),
+            );
             return;
           }
         }
 
         controller.setModel(current.provider, trimmed);
-        print(`Switched model to ${current.provider}/${trimmed}`);
+        print(
+          pickText(
+            locale,
+            `Switched model to ${current.provider}/${trimmed}`,
+            `已切换模型为 ${current.provider}/${trimmed}`,
+          ),
+        );
       },
     });
 
@@ -270,8 +497,12 @@ export const builtinCommandsPlugin: AgentPlugin = {
       name: "thinking",
       aliases: ["think", "t"],
       description: "Inspect or switch thinking/reasoning effort level",
+      descriptionI18n: {
+        zh: "查看或切换深度思考/推理强度等级",
+      },
       usage: "[off | low | medium | high | xhigh | next]",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const current = controller.getThinkingLevel();
         const arg = args.trim().toLowerCase();
 
@@ -279,15 +510,21 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const items = THINKING_LEVELS.map((lvl) => {
             const mark = lvl === current ? "*" : " ";
             const budget = thinkingLevelToBudgetTokens(lvl);
-            const desc = budget ? `~${budget} budget tokens` : "disabled";
+            const desc = budget
+              ? pickText(locale, `~${budget} budget tokens`, `约 ${budget} 推理 token 预算`)
+              : pickText(locale, "disabled", "关闭");
             return `${mark} ${lvl.padEnd(6, " ")} (${desc})`;
           });
           print(
             [
-              `Current thinking level: ${current}`,
+              pickText(locale, `Current thinking level: ${current}`, `当前思考强度：${current}`),
               ...items,
               "",
-              "Tip: `/thinking <level>` to switch or `/thinking next` to cycle.",
+              pickText(
+                locale,
+                "Tip: `/thinking <level>` to switch or `/thinking next` to cycle.",
+                "提示：运行 `/thinking <level>` 切换等级，或 `/thinking next` 循环切换。",
+              ),
             ].join("\n"),
           );
           return;
@@ -297,13 +534,23 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const idx = THINKING_LEVELS.indexOf(current);
           const next = THINKING_LEVELS[(idx + 1) % THINKING_LEVELS.length] ?? "off";
           controller.setThinkingLevel(next);
-          print(`Switched thinking level: ${current} -> ${next}`);
+          print(
+            pickText(
+              locale,
+              `Switched thinking level: ${current} -> ${next}`,
+              `已切换思考强度：${current} -> ${next}`,
+            ),
+          );
           return;
         }
 
         if (!THINKING_LEVELS.includes(arg as ThinkingLevel)) {
           print(
-            `Invalid thinking level "${arg}". Available: ${THINKING_LEVELS.join(", ")} (or "next")`,
+            pickText(
+              locale,
+              `Invalid thinking level "${arg}". Available: ${THINKING_LEVELS.join(", ")} (or "next")`,
+              `无效的思考强度 "${arg}"。可选值：${THINKING_LEVELS.join(", ")}（或 "next"）`,
+            ),
           );
           return;
         }
@@ -311,7 +558,11 @@ export const builtinCommandsPlugin: AgentPlugin = {
         controller.setThinkingLevel(arg as ThinkingLevel);
         const budget = thinkingLevelToBudgetTokens(arg as ThinkingLevel);
         print(
-          `Switched thinking level to ${arg}${budget ? ` (~${budget} budget tokens)` : " (disabled)"}`,
+          pickText(
+            locale,
+            `Switched thinking level to ${arg}${budget ? ` (~${budget} budget tokens)` : " (disabled)"}`,
+            `已切换思考强度为 ${arg}${budget ? `（约 ${budget} 推理 token 预算）` : "（已关闭）"}`,
+          ),
         );
       },
     });
@@ -320,8 +571,12 @@ export const builtinCommandsPlugin: AgentPlugin = {
       name: "memory",
       aliases: ["mem"],
       description: "List, search, or save multi-layer memories",
+      descriptionI18n: {
+        zh: "查看、搜索或保存多层持久化记忆",
+      },
       usage: "[list | search <query> | save <session|workspace|global> <text>]",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const s = controller.getSessionInfo();
         const scopeCtx = { workspaceId: s.workspaceId, sessionId: s.sessionId };
         const parts = args.split(/\s+/).filter(Boolean);
@@ -330,7 +585,9 @@ export const builtinCommandsPlugin: AgentPlugin = {
         if (sub === "list") {
           const items = controller.memory.list(scopeCtx, { limit: 20 });
           if (items.length === 0) {
-            print("No memories saved for this scope.");
+            print(
+              pickText(locale, "No memories saved for this scope.", "当前作用域下暂无已保存记忆。"),
+            );
             return;
           }
           print(
@@ -347,7 +604,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const q = args.replace(/^search\s*/i, "").trim();
           const items = controller.memory.search(q, scopeCtx, { limit: 15 });
           if (items.length === 0) {
-            print("No matching memories.");
+            print(pickText(locale, "No matching memories.", "未找到匹配的记忆。"));
             return;
           }
           print(items.map((m) => `- [${m.id}] (${m.scope}/${m.category}) ${m.content}`).join("\n"));
@@ -357,26 +614,47 @@ export const builtinCommandsPlugin: AgentPlugin = {
         if (sub === "save") {
           const scope = parts[1];
           if (scope !== "session" && scope !== "workspace" && scope !== "global") {
-            print("Usage: /memory save <session|workspace|global> <content>");
+            print(
+              pickText(
+                locale,
+                "Usage: /memory save <session|workspace|global> <content>",
+                "用法：/memory save <session|workspace|global> <内容>",
+              ),
+            );
             return;
           }
           const content = parts.slice(2).join(" ").trim();
           if (!content) {
-            print("Memory content cannot be empty.");
+            print(pickText(locale, "Memory content cannot be empty.", "记忆内容不能为空。"));
             return;
           }
           const saved = controller.memory.save({ scope, content }, scopeCtx);
-          print(`Saved ${saved.scope} memory [${saved.id}]: ${saved.content}`);
+          print(
+            pickText(
+              locale,
+              `Saved ${saved.scope} memory [${saved.id}]: ${saved.content}`,
+              `已保存 ${saved.scope} 记忆 [${saved.id}]：${saved.content}`,
+            ),
+          );
           return;
         }
 
-        print("Usage: /memory [list | search <query> | save <session|workspace|global> <text>]");
+        print(
+          pickText(
+            locale,
+            "Usage: /memory [list | search <query> | save <session|workspace|global> <text>]",
+            "用法：/memory [list | search <query> | save <session|workspace|global> <text>]",
+          ),
+        );
       },
     });
 
     api.registerCommand({
       name: "tools",
       description: "List all registered built-in, plugin, and MCP tools",
+      descriptionI18n: {
+        zh: "列出所有已注册的内置、插件及 MCP 工具",
+      },
       execute({ controller, print }) {
         const tools = controller.listTools();
         print(
@@ -391,10 +669,20 @@ export const builtinCommandsPlugin: AgentPlugin = {
       name: "subagents",
       aliases: ["subs"],
       description: "List sub-agent sessions spawned from the current session",
+      descriptionI18n: {
+        zh: "列出当前会话派生的子智能体会话",
+      },
       execute({ controller, print }) {
+        const locale = controller.getLocale();
         const subs = controller.listSubAgents(30);
         if (subs.length === 0) {
-          print("No sub-agent sessions spawned from this session yet.");
+          print(
+            pickText(
+              locale,
+              "No sub-agent sessions spawned from this session yet.",
+              "当前会话尚未派生任何子智能体。",
+            ),
+          );
           return;
         }
         print(
@@ -412,8 +700,12 @@ export const builtinCommandsPlugin: AgentPlugin = {
       name: "skills",
       aliases: ["skill"],
       description: "List, reload, inspect, or pin skills (progressive disclosure)",
+      descriptionI18n: {
+        zh: "查看、重载、预览或固定技能（渐进式加载）",
+      },
       usage: "[reload | show <name> | use <name> | unload <name>]",
       execute({ controller, args, print }) {
+        const locale = controller.getLocale();
         const sessionId = controller.getSessionInfo().sessionId;
         const parts = args.split(/\s+/).filter(Boolean);
         const sub = (parts[0] ?? "list").toLowerCase();
@@ -423,19 +715,34 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const all = controller.skills.list();
           if (all.length === 0) {
             print(
-              "No skills discovered. Place SKILL.md files under .acode/skills/<name>/SKILL.md or ~/.acode/skills/<name>/SKILL.md.",
+              pickText(
+                locale,
+                "No skills discovered. Place SKILL.md files under .acode/skills/<name>/SKILL.md or ~/.acode/skills/<name>/SKILL.md.",
+                "未发现技能。请将 SKILL.md 放在 .acode/skills/<name>/SKILL.md 或 ~/.acode/skills/<name>/SKILL.md。",
+              ),
             );
             return;
           }
           const activeSet = new Set(controller.skills.listActiveForSession(sessionId));
           const lines = all.map((s) => {
             const mark = activeSet.has(s.name) ? "*" : " ";
-            const res = s.resourceFiles.length > 0 ? ` [${s.resourceFiles.length} files]` : "";
+            const res =
+              s.resourceFiles.length > 0
+                ? pickText(
+                    locale,
+                    ` [${s.resourceFiles.length} files]`,
+                    ` [${s.resourceFiles.length} 个文件]`,
+                  )
+                : "";
             return `${mark} ${s.name} (${s.scope}${res}) — ${s.description}`;
           });
           print(
             [
-              "Discovered skills (* = pinned in current session; others load progressively on demand):",
+              pickText(
+                locale,
+                "Discovered skills (* = pinned in current session; others load progressively on demand):",
+                "已发现的技能（* 表示当前会话已固定，其余按需渐进加载）：",
+              ),
               ...lines,
             ].join("\n"),
           );
@@ -444,71 +751,112 @@ export const builtinCommandsPlugin: AgentPlugin = {
 
         if (sub === "reload") {
           const reloaded = controller.skills.reload();
-          print(`Reloaded ${reloaded.length} skill(s).`);
+          print(
+            pickText(
+              locale,
+              `Reloaded ${reloaded.length} skill(s).`,
+              `已重新加载 ${reloaded.length} 个技能。`,
+            ),
+          );
           return;
         }
 
         if (sub === "show") {
           if (!target) {
-            print("Usage: /skills show <name>");
+            print(pickText(locale, "Usage: /skills show <name>", "用法：/skills show <name>"));
             return;
           }
           const loaded = controller.skills.loadInstructions(target);
           const resList =
             loaded.metadata.resourceFiles.length > 0
-              ? `\nResources:\n${loaded.metadata.resourceFiles.map((f) => `  - ${f}`).join("\n")}`
+              ? `\n${pickText(locale, "Resources:", "附带资源：")}\n${loaded.metadata.resourceFiles.map((f) => `  - ${f}`).join("\n")}`
               : "";
           print(
-            `Skill: ${loaded.metadata.name} (${loaded.metadata.scope})\nFile:  ${loaded.metadata.filePath}${resList}\n\n${loaded.instructions}`,
+            `${pickText(locale, "Skill:", "技能：")} ${loaded.metadata.name} (${loaded.metadata.scope})\n${pickText(locale, "File: ", "路径：")} ${loaded.metadata.filePath}${resList}\n\n${loaded.instructions}`,
           );
           return;
         }
 
         if (sub === "use" || sub === "load") {
           if (!target) {
-            print("Usage: /skills use <name>");
+            print(pickText(locale, "Usage: /skills use <name>", "用法：/skills use <name>"));
             return;
           }
           const loaded = controller.skills.activateForSession(sessionId, target);
           print(
-            `Pinned skill "${loaded.metadata.name}" into current session context (${loaded.instructions.length} chars, ${loaded.metadata.resourceFiles.length} bundled resource files).`,
+            pickText(
+              locale,
+              `Pinned skill "${loaded.metadata.name}" into current session context (${loaded.instructions.length} chars, ${loaded.metadata.resourceFiles.length} bundled resource files).`,
+              `已将技能 "${loaded.metadata.name}" 固定到当前会话上下文（${loaded.instructions.length} 字符，${loaded.metadata.resourceFiles.length} 个附带资源文件）。`,
+            ),
           );
           return;
         }
 
         if (sub === "unload" || sub === "remove") {
           if (!target) {
-            print("Usage: /skills unload <name>");
+            print(pickText(locale, "Usage: /skills unload <name>", "用法：/skills unload <name>"));
             return;
           }
           const removed = controller.skills.deactivateForSession(sessionId, target);
           print(
             removed
-              ? `Unpinned skill "${target}" from current session.`
-              : `Skill "${target}" was not pinned in current session.`,
+              ? pickText(
+                  locale,
+                  `Unpinned skill "${target}" from current session.`,
+                  `已从当前会话取消固定技能 "${target}"。`,
+                )
+              : pickText(
+                  locale,
+                  `Skill "${target}" was not pinned in current session.`,
+                  `当前会话未固定技能 "${target}"。`,
+                ),
           );
           return;
         }
 
-        print("Usage: /skills [list | reload | show <name> | use <name> | unload <name>]");
+        print(
+          pickText(
+            locale,
+            "Usage: /skills [list | reload | show <name> | use <name> | unload <name>]",
+            "用法：/skills [list | reload | show <name> | use <name> | unload <name>]",
+          ),
+        );
       },
     });
 
     api.registerCommand({
       name: "mcp",
       description: "List connected MCP servers and their resolved transport mode",
+      descriptionI18n: {
+        zh: "列出已连接的 MCP 服务及其传输模式",
+      },
       execute({ controller, print }) {
+        const locale = controller.getLocale();
         const servers = controller.listMcpServers();
         if (servers.length === 0) {
-          print("No MCP servers configured. Add entries under mcpServers in .acode/config.json.");
+          print(
+            pickText(
+              locale,
+              "No MCP servers configured. Add entries under mcpServers in .acode/config.json.",
+              "暂未配置 MCP 服务。请在 .acode/config.json 的 mcpServers 中添加配置。",
+            ),
+          );
           return;
         }
         print(
           servers
             .map((m) => {
-              const state = m.connected ? "connected" : `error: ${m.error ?? "disconnected"}`;
+              const state = m.connected
+                ? pickText(locale, "connected", "已连接")
+                : pickText(
+                    locale,
+                    `error: ${m.error ?? "disconnected"}`,
+                    `错误: ${m.error ?? "未连接"}`,
+                  );
               const sess = m.sessionId ? ` session=${m.sessionId}` : "";
-              return `- ${m.name} [${m.transport}] ${state} (${m.toolCount} tools${sess})`;
+              const toolLabel = pickText(locale, `${m.toolCount} tools`, `${m.toolCount} 个工具`);
+              return `- ${m.name} [${m.transport}] ${state} (${toolLabel}${sess})`;
             })
             .join("\n"),
         );

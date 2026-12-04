@@ -1,5 +1,6 @@
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type Locale = "en" | "zh";
 
 export const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -156,6 +157,7 @@ export interface SlashSuggestionResult {
 export interface GuiStateSnapshot {
   session: SessionRecord;
   workspaceRoot: string;
+  locale: Locale;
   messages: AgentMessage[];
   sessions: SessionRecord[];
   subagents: SessionRecord[];

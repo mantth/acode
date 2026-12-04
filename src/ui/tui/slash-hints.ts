@@ -1,4 +1,5 @@
 import { THINKING_LEVELS, thinkingLevelToBudgetTokens } from "../../core/types.js";
+import { getCommandDescription, type Locale, pickText } from "../../i18n/index.js";
 import type { AgentController, SlashCommand } from "../../plugins/types.js";
 import { ansi, displayWidth, padEndDisplayWidth, truncateDisplayWidth } from "./ansi.js";
 
@@ -30,6 +31,9 @@ const TUI_EXTRA_COMMANDS: SlashCommand[] = [
     name: "exit",
     aliases: ["quit"],
     description: "Exit acode TUI cleanly",
+    descriptionI18n: {
+      zh: "安全退出 acode 终端界面",
+    },
     execute() {},
   },
 ];
@@ -54,8 +58,42 @@ function getSubArgSuggestions(
   cmdName: string,
   argPrefix: string,
   providers: string[],
+  locale: Locale,
 ): SlashSuggestion[] | null {
   const lower = argPrefix.toLowerCase();
+
+  if (cmdName === "lang" || cmdName === "language" || cmdName === "locale") {
+    const candidates: SlashSuggestion[] = [
+      {
+        label: `/${cmdName} en`,
+        description: pickText(locale, "Switch UI language to English", "将界面语言切换为英文"),
+        completion: `/${cmdName} en`,
+        requiresArg: false,
+      },
+      {
+        label: `/${cmdName} zh`,
+        description: pickText(locale, "Switch UI language to Chinese", "将界面语言切换为中文"),
+        completion: `/${cmdName} zh`,
+        requiresArg: false,
+      },
+      {
+        label: `/${cmdName} toggle`,
+        description: pickText(
+          locale,
+          "Toggle between English and Chinese",
+          "在中英文界面之间快速切换",
+        ),
+        completion: `/${cmdName} toggle`,
+        requiresArg: false,
+      },
+    ];
+    return candidates.filter((c) =>
+      c.label
+        .slice(cmdName.length + 2)
+        .toLowerCase()
+        .startsWith(lower),
+    );
+  }
 
   if (cmdName === "thinking" || cmdName === "think" || cmdName === "t") {
     const candidates: SlashSuggestion[] = [
@@ -63,20 +101,30 @@ function getSubArgSuggestions(
         const budget = thinkingLevelToBudgetTokens(lvl);
         return {
           label: `/${cmdName} ${lvl}`,
-          description: budget ? `~${budget} budget tokens` : "Disable extended thinking",
+          description: budget
+            ? pickText(locale, `~${budget} budget tokens`, `约 ${budget} 推理 token 预算`)
+            : pickText(locale, "Disable extended thinking", "关闭深度思考"),
           completion: `/${cmdName} ${lvl}`,
           requiresArg: false,
         };
       }),
       {
         label: `/${cmdName} next`,
-        description: "Cycle to the next thinking level",
+        description: pickText(
+          locale,
+          "Cycle to the next thinking level",
+          "循环切换到下一个思考强度",
+        ),
         completion: `/${cmdName} next`,
         requiresArg: false,
       },
       {
         label: `/${cmdName} show`,
-        description: "Expand the full text of the most recent collapsed thinking block",
+        description: pickText(
+          locale,
+          "Expand the full text of the most recent collapsed thinking block",
+          "展开最近一次折叠的完整思考过程",
+        ),
         completion: `/${cmdName} show`,
         requiresArg: false,
       },
@@ -93,26 +141,42 @@ function getSubArgSuggestions(
     const candidates: SlashSuggestion[] = [
       {
         label: "/models --all",
-        description: "List models across all configured providers",
+        description: pickText(
+          locale,
+          "List models across all configured providers",
+          "列出所有已配置提供商的模型",
+        ),
         completion: "/models --all",
         requiresArg: false,
       },
       {
         label: "/models --remote",
-        description: "Fetch live models from provider API",
+        description: pickText(
+          locale,
+          "Fetch live models from provider API",
+          "从提供商 API 实时拉取可用模型",
+        ),
         completion: "/models --remote",
         requiresArg: false,
       },
       {
         label: "/models use ",
         usage: "<number>",
-        description: "Switch to a numbered model from the last /models list",
+        description: pickText(
+          locale,
+          "Switch to a numbered model from the last /models list",
+          "按上次 /models 列表编号切换模型",
+        ),
         completion: "/models use ",
         requiresArg: true,
       },
       ...providers.map((p) => ({
         label: `/models ${p}`,
-        description: `List models for provider "${p}"`,
+        description: pickText(
+          locale,
+          `List models for provider "${p}"`,
+          `列出提供商 "${p}" 的模型`,
+        ),
         completion: `/models ${p}`,
         requiresArg: false,
       })),
@@ -126,35 +190,39 @@ function getSubArgSuggestions(
     const candidates: SlashSuggestion[] = [
       {
         label: `/${cmdName} list`,
-        description: "List visible memories",
+        description: pickText(locale, "List visible memories", "列出当前可见的记忆"),
         completion: `/${cmdName} list`,
         requiresArg: false,
       },
       {
         label: `/${cmdName} search `,
         usage: "<query>",
-        description: "Full-text search memories",
+        description: pickText(locale, "Full-text search memories", "全文搜索记忆"),
         completion: `/${cmdName} search `,
         requiresArg: true,
       },
       {
         label: `/${cmdName} save session `,
         usage: "<text>",
-        description: "Save L1 session-only memory",
+        description: pickText(locale, "Save L1 session-only memory", "保存 L1 会话级记忆"),
         completion: `/${cmdName} save session `,
         requiresArg: true,
       },
       {
         label: `/${cmdName} save workspace `,
         usage: "<text>",
-        description: "Save L2 project/workspace memory",
+        description: pickText(
+          locale,
+          "Save L2 project/workspace memory",
+          "保存 L2 项目/工作区记忆",
+        ),
         completion: `/${cmdName} save workspace `,
         requiresArg: true,
       },
       {
         label: `/${cmdName} save global `,
         usage: "<text>",
-        description: "Save L3 global user memory",
+        description: pickText(locale, "Save L3 global user memory", "保存 L3 全局用户记忆"),
         completion: `/${cmdName} save global `,
         requiresArg: true,
       },
@@ -171,34 +239,54 @@ function getSubArgSuggestions(
     const candidates: SlashSuggestion[] = [
       {
         label: `/${cmdName} list`,
-        description: "List discovered skills (Tier 1 metadata)",
+        description: pickText(
+          locale,
+          "List discovered skills (Tier 1 metadata)",
+          "列出已发现的技能（Tier 1 元数据）",
+        ),
         completion: `/${cmdName} list`,
         requiresArg: false,
       },
       {
         label: `/${cmdName} reload`,
-        description: "Rescan global and workspace skill directories",
+        description: pickText(
+          locale,
+          "Rescan global and workspace skill directories",
+          "重新扫描全局与工作区技能目录",
+        ),
         completion: `/${cmdName} reload`,
         requiresArg: false,
       },
       {
         label: `/${cmdName} show `,
         usage: "<name>",
-        description: "Preview Tier 2 SKILL.md instructions and Tier 3 files",
+        description: pickText(
+          locale,
+          "Preview Tier 2 SKILL.md instructions and Tier 3 files",
+          "预览 Tier 2 SKILL.md 指令与 Tier 3 资源文件",
+        ),
         completion: `/${cmdName} show `,
         requiresArg: true,
       },
       {
         label: `/${cmdName} use `,
         usage: "<name>",
-        description: "Pin a skill's Tier 2 instructions in current session",
+        description: pickText(
+          locale,
+          "Pin a skill's Tier 2 instructions in current session",
+          "将技能的 Tier 2 指令固定到当前会话",
+        ),
         completion: `/${cmdName} use `,
         requiresArg: true,
       },
       {
         label: `/${cmdName} unload `,
         usage: "<name>",
-        description: "Unpin a skill from current session",
+        description: pickText(
+          locale,
+          "Unpin a skill from current session",
+          "取消固定当前会话的技能",
+        ),
         completion: `/${cmdName} unload `,
         requiresArg: true,
       },
@@ -223,6 +311,7 @@ export function getSlashSuggestions(
   commands: SlashCommand[],
   providers: string[] = [],
   maxItems = 10,
+  locale: Locale = "en",
 ): SlashSuggestionResult {
   if (!rawLine.startsWith("/")) {
     return { items: [], totalMatched: 0 };
@@ -237,7 +326,7 @@ export function getSlashSuggestions(
     const cmdToken = withoutSlash.slice(0, spaceIdx).toLowerCase();
     const argPart = withoutSlash.slice(spaceIdx + 1).trimStart();
 
-    const subHints = getSubArgSuggestions(cmdToken, argPart, providers);
+    const subHints = getSubArgSuggestions(cmdToken, argPart, providers, locale);
     if (subHints && subHints.length > 0) {
       return {
         items: subHints.slice(0, maxItems),
@@ -255,7 +344,7 @@ export function getSlashSuggestions(
           {
             label: `/${matchedCmd.name}`,
             usage: matchedCmd.usage,
-            description: matchedCmd.description,
+            description: getCommandDescription(matchedCmd, locale),
             completion: `/${matchedCmd.name} `,
             requiresArg: usageRequiresArg(matchedCmd.usage),
           },
@@ -287,7 +376,9 @@ export function getSlashSuggestions(
   // Only fall back to description substring match if no command name or alias matched
   if (prefix && scored.length === 0) {
     for (const cmd of allCommands) {
-      if (cmd.description.toLowerCase().includes(prefix)) {
+      const descEn = cmd.description.toLowerCase();
+      const descLocalized = getCommandDescription(cmd, locale).toLowerCase();
+      if (descEn.includes(prefix) || descLocalized.includes(prefix)) {
         scored.push({ rank: 3, cmd });
       }
     }
@@ -298,7 +389,7 @@ export function getSlashSuggestions(
   const items: SlashSuggestion[] = scored.slice(0, maxItems).map(({ cmd }) => ({
     label: `/${cmd.name}`,
     usage: cmd.usage,
-    description: cmd.description,
+    description: getCommandDescription(cmd, locale),
     completion: cmd.usage ? `/${cmd.name} ` : `/${cmd.name}`,
     requiresArg: usageRequiresArg(cmd.usage),
   }));
@@ -324,6 +415,7 @@ export function resolveSlashEnterAction(
     selectedIndex?: number;
     selectionMoved?: boolean;
     suggestions?: SlashSuggestion[];
+    locale?: Locale;
   },
 ): SlashEnterResolution {
   const trimmed = rawLine.trim();
@@ -331,8 +423,9 @@ export function resolveSlashEnterAction(
     return { action: "execute", line: trimmed };
   }
 
+  const locale = options?.locale ?? "en";
   const suggestions =
-    options?.suggestions ?? getSlashSuggestions(rawLine, commands, providers, 20).items;
+    options?.suggestions ?? getSlashSuggestions(rawLine, commands, providers, 20, locale).items;
   const idx =
     options?.selectedIndex !== undefined &&
     options.selectedIndex >= 0 &&
@@ -376,7 +469,7 @@ export function resolveSlashEnterAction(
   const cmdToken = withoutSlash.slice(0, spaceIdx).toLowerCase();
   const argPart = withoutSlash.slice(spaceIdx + 1).trim();
 
-  const subHints = getSubArgSuggestions(cmdToken, argPart, providers);
+  const subHints = getSubArgSuggestions(cmdToken, argPart, providers, locale);
   if (subHints && subHints.length > 0) {
     const subPicked =
       options?.selectedIndex !== undefined &&
@@ -406,6 +499,7 @@ export function formatSlashHintLines(
   result: SlashSuggestionResult,
   maxWidth = Math.min(process.stdout.columns || 88, 96),
   selectedIndex = 0,
+  locale: Locale = "en",
 ): string[] {
   if (result.items.length === 0) return [];
 
@@ -441,9 +535,13 @@ export function formatSlashHintLines(
 
   const hidden = result.totalMatched - result.items.length;
   const footerText =
-    hidden > 0
-      ? `... +${hidden} more (↑/↓ select, Tab/Enter apply, Esc hide)`
-      : "(↑/↓ select, Tab/Enter apply, Esc hide)";
+    locale === "zh"
+      ? hidden > 0
+        ? `... 还有 ${hidden} 项（↑/↓ 选择，Tab/Enter 应用，Esc 隐藏）`
+        : "（↑/↓ 选择，Tab/Enter 应用，Esc 隐藏）"
+      : hidden > 0
+        ? `... +${hidden} more (↑/↓ select, Tab/Enter apply, Esc hide)`
+        : "(↑/↓ select, Tab/Enter apply, Esc hide)";
   lines.push(`  ${ansi.gray(truncateDisplayWidth(footerText, innerBudget))}`);
 
   return lines;
@@ -464,6 +562,7 @@ export function createSlashCompleter(
       controller.listCommands(),
       controller.listProviders(),
       30,
+      controller.getLocale(),
     );
     const allHits = result.items.map((item) => item.completion);
     const prefixHits = allHits.filter((h) => h.toLowerCase().startsWith(line.toLowerCase()));

@@ -3,6 +3,7 @@ import { loadConfig } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
 import { SessionRuntime } from "./core/session-runtime.js";
 import { THINKING_LEVELS, type ThinkingLevel } from "./core/types.js";
+import { LOCALES, type Locale, normalizeLocale } from "./i18n/index.js";
 import { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 import { createGuiPlugin } from "./ui/gui/gui-plugin.js";
 import { defaultTuiPlugin } from "./ui/tui/tui-plugin.js";
@@ -15,6 +16,7 @@ interface CliArgs {
   cwd?: string;
   sessionId?: string;
   frontend?: string;
+  locale?: Locale;
   host?: string;
   port?: number;
   configPath?: string;
@@ -56,6 +58,15 @@ function parseCliArgs(argv: string[]): CliArgs {
       args.sessionId = argv[++i];
     } else if (token === "--frontend" && argv[i + 1]) {
       args.frontend = argv[++i];
+    } else if ((token === "--lang" || token === "--locale") && argv[i + 1]) {
+      const raw = argv[++i];
+      const normalized = normalizeLocale(raw);
+      if (!normalized) {
+        throw new Error(
+          `Invalid --lang value "${raw ?? ""}". Expected one of: ${LOCALES.join(", ")}`,
+        );
+      }
+      args.locale = normalized;
     } else if (token === "--host" && argv[i + 1]) {
       args.host = argv[++i];
     } else if (token === "--port" && argv[i + 1]) {
@@ -81,7 +92,33 @@ function parseCliArgs(argv: string[]): CliArgs {
   return args;
 }
 
-function printHelp(): void {
+function printHelp(locale: Locale = "en"): void {
+  if (locale === "zh") {
+    console.log(`acode — 通用 TypeScript 智能体
+
+用法:
+  acode [选项] [提示词]
+
+选项:
+  -p, --print <prompt>     以无头打印模式运行单次提示并退出
+  -P, --provider <name>    LLM 提供商 (openai, openai-compat, openai-responses, deepseek, openrouter, ollama, anthropic, gemini)
+  -m, --model <model>      模型名称
+  -t, --thinking <level>   思考/推理强度 (off, low, medium, high, xhigh)
+      --base-url <url>     覆盖当前提供商的 API Base URL
+      --plugin <name|path> 启用内置可选插件 (如 deepseek-search) 或外部模块 (可重复)
+  -C, --cwd <dir>          工作区根目录 (默认: 当前目录)
+  -s, --session <id>       恢复或创建指定会话 ID
+      --frontend <name>    前端适配器插件名 (tui | gui, 默认: tui)
+      --lang <en|zh>       界面语言 (en | zh, 默认: en; 也可通过 ACODE_LANG 设置)
+      --host <host>        GUI 服务监听地址 (默认: 127.0.0.1)
+      --port <port>        GUI 服务监听端口 (默认: 3789)
+  -c, --config <path>      额外配置文件 JSON 路径
+  -y, --auto-approve       自动批准所有工具类别，无需交互确认
+  -v, --version            显示版本号
+  -h, --help               显示此帮助信息`);
+    return;
+  }
+
   console.log(`acode — General-Purpose TypeScript Agent
 
 Usage:
@@ -97,6 +134,7 @@ Options:
   -C, --cwd <dir>          Workspace root directory (default: current directory)
   -s, --session <id>       Resume or create a specific session ID
       --frontend <name>    Frontend adapter plugin name (tui | gui, default: tui)
+      --lang <en|zh>       UI language (en | zh, default: en; also configurable via ACODE_LANG)
       --host <host>        Bind host for GUI server (default: 127.0.0.1)
       --port <port>        Listen port for GUI server (default: 3789)
   -c, --config <path>      Additional config JSON file path
@@ -109,7 +147,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   const parsed = parseCliArgs(argv);
 
   if (parsed.help) {
-    printHelp();
+    const helpLocale =
+      parsed.locale ?? normalizeLocale(process.env.ACODE_LANG ?? process.env.ACODE_LOCALE) ?? "en";
+    printHelp(helpLocale);
     return;
   }
 
@@ -123,6 +163,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   if (parsed.model) overrides.defaultModel = parsed.model;
   if (parsed.thinking) overrides.thinkingLevel = parsed.thinking;
   if (parsed.frontend) overrides.frontend = parsed.frontend;
+  if (parsed.locale) overrides.locale = parsed.locale;
   if (parsed.autoApprove) {
     overrides.permissions = {
       read: "allow",

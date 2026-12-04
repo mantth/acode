@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { GuiMessages } from "../i18n";
 import type {
   AgentMessage,
   CommandNotice,
@@ -21,6 +22,7 @@ import {
 import { Markdown } from "./Markdown";
 
 interface MessageListProps {
+  uiMessages: GuiMessages;
   messages: AgentMessage[];
   draft: StreamingDraft | null;
   liveTools: LiveToolActivity[];
@@ -45,7 +47,17 @@ function summarizeArgs(args: Record<string, unknown>): string {
   return `${firstKey}: ${clipped}`;
 }
 
-function ThinkingBlock({ text, streaming }: { text: string; streaming?: boolean }) {
+function ThinkingBlock({
+  text,
+  streaming,
+  streamingLabel,
+  doneLabel,
+}: {
+  text: string;
+  streaming?: boolean;
+  streamingLabel: string;
+  doneLabel: string;
+}) {
   const [open, setOpen] = useState(Boolean(streaming));
 
   return (
@@ -53,7 +65,7 @@ function ThinkingBlock({ text, streaming }: { text: string; streaming?: boolean 
       <button type="button" className="thinking-trigger" onClick={() => setOpen((v) => !v)}>
         {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         <SparkleIcon size={13} />
-        <span>{streaming ? "Thinking..." : "Thought process"}</span>
+        <span>{streaming ? streamingLabel : doneLabel}</span>
       </button>
       {open && <div className="thinking-content">{text}</div>}
     </div>
@@ -61,6 +73,7 @@ function ThinkingBlock({ text, streaming }: { text: string; streaming?: boolean 
 }
 
 function ToolExecutionCard({
+  uiMessages,
   toolName,
   args,
   output,
@@ -69,6 +82,7 @@ function ToolExecutionCard({
   truncated,
   artifactPath,
 }: {
+  uiMessages: GuiMessages;
   toolName: string;
   args: Record<string, unknown>;
   output?: string;
@@ -78,6 +92,7 @@ function ToolExecutionCard({
   artifactPath?: string;
 }) {
   const [open, setOpen] = useState(status === "error");
+  const t = uiMessages.messageList;
 
   return (
     <div className="tool-card">
@@ -89,23 +104,24 @@ function ToolExecutionCard({
           <span className="tool-arg-preview">{summarizeArgs(args)}</span>
         </div>
         <div className="tool-card-right">
-          {truncated && <span className="pill warning">truncated</span>}
-          {status === "running" && <span className="pill accent">running</span>}
-          {status === "error" && <span className="pill danger">error</span>}
+          {truncated && <span className="pill warning">{t.toolTruncated}</span>}
+          {status === "running" && <span className="pill accent">{t.toolRunning}</span>}
+          {status === "error" && <span className="pill danger">{t.toolError}</span>}
           {typeof durationMs === "number" && <span className="mono">{durationMs}ms</span>}
         </div>
       </button>
 
       {open && (
         <div className="tool-card-body">
-          <div className="tool-section-label">Arguments</div>
+          <div className="tool-section-label">{t.toolArguments}</div>
           <pre className="tool-pre mono">{JSON.stringify(args, null, 2)}</pre>
           {output !== undefined && (
             <>
               <div className="tool-section-label">
-                Output{artifactPath ? ` (full artifact: ${artifactPath})` : ""}
+                {t.toolOutput}
+                {artifactPath ? t.toolFullArtifact(artifactPath) : ""}
               </div>
-              <pre className="tool-pre mono">{output || "(empty output)"}</pre>
+              <pre className="tool-pre mono">{output || t.toolEmptyOutput}</pre>
             </>
           )}
         </div>
@@ -114,25 +130,8 @@ function ToolExecutionCard({
   );
 }
 
-const STARTER_PROMPTS = [
-  {
-    title: "Explore workspace",
-    subtitle: "Summarize architecture and key modules",
-    prompt: "Inspect this workspace and summarize its architecture, entry points, and key modules.",
-  },
-  {
-    title: "Run diagnostics",
-    subtitle: "Check git status and test suite health",
-    prompt: "Check the current git status and run tests to verify everything is healthy.",
-  },
-  {
-    title: "Plan a change",
-    subtitle: "Draft an implementation plan before editing",
-    prompt: "Help me review recent changes and plan the next engineering milestone.",
-  },
-];
-
 export function MessageList({
+  uiMessages,
   messages,
   draft,
   liveTools,
@@ -145,6 +144,7 @@ export function MessageList({
   onInspectSubAgent,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const t = uiMessages.messageList;
 
   // Build map from toolCallId -> ToolResultContentBlock across persisted tool messages
   const toolResultById = new Map<string, ToolResultContentBlock>();
@@ -184,13 +184,14 @@ export function MessageList({
           <div className="welcome-badge">ac</div>
           <h1 className="welcome-title">acode</h1>
           <p className="welcome-sub">
-            A Simple General-Purpose Agent — type a task or press{" "}
-            <code className="md-inline-code">/</code> for commands.
+            {t.welcomeSubtitlePrefix}
+            <code className="md-inline-code">/</code>
+            {t.welcomeSubtitleSuffix}
           </p>
           <div className="starter-grid">
-            {STARTER_PROMPTS.map((item) => (
+            {t.starterPrompts.map((item) => (
               <button
-                key={item.title}
+                key={item.id}
                 type="button"
                 className="starter-card"
                 onClick={() => onStarterPrompt(item.prompt)}
@@ -223,7 +224,7 @@ export function MessageList({
             );
             const fullThinking = thinkingBlocks
               .map((b) => b.thinking)
-              .filter((t) => t.trim().length > 0)
+              .filter((txt) => txt.trim().length > 0)
               .join("\n\n");
             const fullText = textBlocks.map((b) => b.text).join("");
 
@@ -231,25 +232,42 @@ export function MessageList({
               <div key={msg.id} className="msg-assistant">
                 <div className="msg-meta">
                   <span className="msg-meta-model">
-                    {msg.provider && msg.model ? `${msg.provider}/${msg.model}` : "assistant"}
+                    {msg.provider && msg.model
+                      ? `${msg.provider}/${msg.model}`
+                      : t.assistantFallback}
                   </span>
                   {msg.usage && (
                     <span className="mono">
-                      {msg.usage.inputTokens.toLocaleString()} in ·{" "}
-                      {msg.usage.outputTokens.toLocaleString()} out
+                      {t.tokensInOut(
+                        msg.usage.inputTokens.toLocaleString(),
+                        msg.usage.outputTokens.toLocaleString(),
+                      )}
                     </span>
                   )}
                 </div>
 
-                {fullThinking.length > 0 && <ThinkingBlock text={fullThinking} />}
+                {fullThinking.length > 0 && (
+                  <ThinkingBlock
+                    text={fullThinking}
+                    streamingLabel={t.thinkingStreaming}
+                    doneLabel={t.thoughtProcess}
+                  />
+                )}
 
-                {fullText.trim().length > 0 && <Markdown content={fullText} />}
+                {fullText.trim().length > 0 && (
+                  <Markdown
+                    content={fullText}
+                    copyLabel={uiMessages.common.copy}
+                    copiedLabel={uiMessages.common.copied}
+                  />
+                )}
 
                 {toolCalls.map((call) => {
                   const res = toolResultById.get(call.id);
                   return (
                     <ToolExecutionCard
                       key={call.id}
+                      uiMessages={uiMessages}
                       toolName={call.name}
                       args={call.arguments}
                       output={res?.content}
@@ -271,16 +289,30 @@ export function MessageList({
                 <span className="msg-meta-model">
                   {draft.provider}/{draft.model}
                 </span>
-                <span className="pill accent">streaming</span>
+                <span className="pill accent">{t.streaming}</span>
               </div>
-              {draft.thinking.length > 0 && <ThinkingBlock text={draft.thinking} streaming />}
-              {draft.text.length > 0 && <Markdown content={draft.text} />}
+              {draft.thinking.length > 0 && (
+                <ThinkingBlock
+                  text={draft.thinking}
+                  streaming
+                  streamingLabel={t.thinkingStreaming}
+                  doneLabel={t.thoughtProcess}
+                />
+              )}
+              {draft.text.length > 0 && (
+                <Markdown
+                  content={draft.text}
+                  copyLabel={uiMessages.common.copy}
+                  copiedLabel={uiMessages.common.copied}
+                />
+              )}
             </div>
           )}
 
           {liveTools.map((tool) => (
             <ToolExecutionCard
               key={`live-${tool.toolCallId}`}
+              uiMessages={uiMessages}
               toolName={tool.toolName}
               args={tool.args}
               output={tool.output}
@@ -296,9 +328,13 @@ export function MessageList({
               <div className="subagent-card-info">
                 <div className="subagent-card-title">
                   <LayersIcon size={14} />
-                  <span>Sub-Agent: {sub.role}</span>
+                  <span>
+                    {t.subAgentPrefix} {sub.role}
+                  </span>
                   <span className={`pill ${sub.status === "running" ? "accent" : "success"}`}>
-                    {sub.status === "running" ? "running" : sub.stopReason || "done"}
+                    {sub.status === "running"
+                      ? t.subAgentRunning
+                      : sub.stopReason || t.subAgentDone}
                   </span>
                   <span className="mono">{sub.model}</span>
                   {typeof sub.durationMs === "number" && (
@@ -312,7 +348,7 @@ export function MessageList({
                 className="btn"
                 onClick={() => onInspectSubAgent(sub.subSessionId)}
               >
-                Inspect
+                {t.inspect}
               </button>
             </div>
           ))}
@@ -322,7 +358,7 @@ export function MessageList({
               <div className="approval-head">
                 <div className="approval-title">
                   <ShieldIcon size={15} />
-                  <span>Approval Required: {item.request.toolName}</span>
+                  <span>{t.approvalRequired(item.request.toolName)}</span>
                 </div>
                 <span className="pill warning">{item.request.category}</span>
               </div>
@@ -336,21 +372,21 @@ export function MessageList({
                   className="btn btn-primary"
                   onClick={() => onResolveApproval(item.id, "allow")}
                 >
-                  Allow Once
+                  {t.allowOnce}
                 </button>
                 <button
                   type="button"
                   className="btn btn-success"
                   onClick={() => onResolveApproval(item.id, "allow_session")}
                 >
-                  Allow for Session
+                  {t.allowSession}
                 </button>
                 <button
                   type="button"
                   className="btn btn-danger"
                   onClick={() => onResolveApproval(item.id, "deny")}
                 >
-                  Deny
+                  {t.deny}
                 </button>
               </div>
             </div>
@@ -360,7 +396,7 @@ export function MessageList({
             <div key={notice.id} className="command-card">
               <div className="command-card-head">
                 <span className="mono">{notice.command}</span>
-                <span>command output</span>
+                <span>{t.commandOutput}</span>
               </div>
               <pre className="mono">{notice.lines.join("\n")}</pre>
             </div>

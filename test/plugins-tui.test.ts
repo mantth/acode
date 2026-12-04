@@ -600,4 +600,120 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       await runtime.dispose();
     }
   });
+
+  it("switches UI language between en and zh via /lang while keeping slash command names intact", async () => {
+    const homeDir = makeTempDir("acode-i18n-home-");
+    const wsRoot = makeTempDir("acode-i18n-ws-");
+
+    const mockProvider: LLMProvider = {
+      name: "mock-i18n",
+      protocol: "mock",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        yield { type: "thinking_delta", delta: "先分析问题。" };
+        yield { type: "text_delta", delta: "中文回复正常。" };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultProvider: "mock-i18n", defaultModel: "m1" },
+      }),
+      plugins: [
+        builtinCommandsPlugin,
+        {
+          name: "mock-i18n-plugin",
+          setup(api) {
+            api.registerProvider("mock-i18n", mockProvider);
+          },
+        },
+      ],
+      connectMcp: false,
+    });
+
+    try {
+      expect(runtime.getLocale()).toBe("en");
+
+      // Switch to Chinese via /lang zh
+      const out: string[] = [];
+      await runtime.runCommand("/lang zh", (m) => out.push(m));
+      expect(runtime.getLocale()).toBe("zh");
+      expect(out.join("\n")).toContain("已切换界面语言为 中文 (zh)");
+
+      // Slash command labels & subcommands remain unchanged English, only descriptions translate
+      const zhRoot = getSlashSuggestions(
+        "/",
+        runtime.listCommands(),
+        runtime.listProviders(),
+        30,
+        "zh",
+      );
+      const modelsItem = zhRoot.items.find((i) => i.label === "/models");
+      expect(modelsItem).toBeDefined();
+      expect(modelsItem?.completion).toBe("/models ");
+      expect(modelsItem?.description).toContain("模型");
+
+      const zhThinking = getSlashSuggestions(
+        "/thinking ",
+        runtime.listCommands(),
+        runtime.listProviders(),
+        10,
+        "zh",
+      );
+      expect(zhThinking.items.map((i) => i.label)).toContain("/thinking high");
+      expect(zhThinking.items.find((i) => i.label === "/thinking off")?.description).toBe(
+        "关闭深度思考",
+      );
+
+      // Formatted Chinese hint lines strictly fit narrow terminal widths
+      const hintLines = formatSlashHintLines(zhRoot, 56, 0, "zh");
+      expect(hintLines[hintLines.length - 1]).toContain("Tab/Enter 应用");
+      for (const line of hintLines) {
+        expect(displayWidth(line)).toBeLessThanOrEqual(56);
+      }
+
+      // End-to-end TUI in zh renders Chinese banner, /help, and collapsed thinking summary
+      const input = new PassThrough() as PassThrough & { isTTY?: boolean };
+      input.isTTY = true;
+      const output = new PassThrough() as PassThrough & { columns?: number; rows?: number };
+      output.columns = 90;
+      output.rows = 24;
+
+      let rendered = "";
+      output.on("data", (chunk) => {
+        rendered += chunk.toString("utf8");
+      });
+
+      const tui = new TuiFrontendAdapter({ input, output });
+      const runPromise = tui.start(runtime);
+
+      input.write("/help\n");
+      await new Promise((r) => setTimeout(r, 30));
+      input.write("你好\n");
+      await new Promise((r) => setTimeout(r, 80));
+
+      const plain = stripAnsi(rendered);
+      expect(plain).toContain("轻量通用智能体");
+      expect(plain).toContain("可用命令：");
+      expect(plain).toContain("/models");
+      expect(plain).toContain("▸ 已思考");
+      expect(plain).toContain("[Ctrl+O 展开]");
+      expect(plain).toContain("中文回复正常。");
+
+      // Toggle back to English via /lang toggle
+      input.write("/lang toggle\n");
+      await new Promise((r) => setTimeout(r, 30));
+      expect(runtime.getLocale()).toBe("en");
+
+      input.write("/exit\n");
+      input.end();
+      await runPromise;
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

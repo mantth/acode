@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LOCALES } from "../i18n/index.js";
 
 export const ProviderProtocolSchema = z.enum([
   "openai-compat",
@@ -20,6 +21,7 @@ export const ModelEntrySchema = z.union([z.string().min(1), ModelConfigObjectSch
 export type ModelEntry = z.infer<typeof ModelEntrySchema>;
 
 export const ThinkingLevelSchema = z.enum(["off", "low", "medium", "high", "xhigh"]);
+export const LocaleSchema = z.enum(LOCALES);
 
 export const ProviderConfigSchema = z.object({
   protocol: ProviderProtocolSchema.default("openai-compat"),
@@ -139,6 +141,7 @@ export const AgentConfigSchema = z.object({
   thinkingBudgetTokens: z.number().int().positive().optional(),
   systemPrompt: z.string().optional(),
   frontend: z.string().default("tui"),
+  locale: LocaleSchema.default("en"),
   /** Maximum LLM steps per inner loop turn (0 or omitted = unlimited) */
   maxInnerSteps: z.number().int().min(0).default(0),
   /** Maximum individual tool executions per turn (0 or omitted = unlimited) */

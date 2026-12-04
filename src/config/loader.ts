@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { normalizeLocale } from "../i18n/index.js";
 import {
   type AgentConfig,
   AgentConfigSchema,
@@ -234,6 +235,10 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   if (env.ACODE_THINKING) {
     merged.thinkingLevel = env.ACODE_THINKING.trim().toLowerCase();
   }
+  const envLocale = normalizeLocale(env.ACODE_LANG ?? env.ACODE_LOCALE);
+  if (envLocale) {
+    merged.locale = envLocale;
+  }
   if (env.ACODE_BASE_URL) {
     const activeProvider = String(merged.defaultProvider ?? "openai");
     merged = deepMerge(merged, {
@@ -253,6 +258,13 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
 
   if (options.overrides) {
     merged = deepMerge(merged, options.overrides as Record<string, unknown>);
+  }
+
+  if (typeof merged.locale === "string") {
+    const normalized = normalizeLocale(merged.locale);
+    if (normalized) {
+      merged.locale = normalized;
+    }
   }
 
   const parsed = AgentConfigSchema.parse(merged);

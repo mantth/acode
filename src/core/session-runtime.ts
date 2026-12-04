@@ -1,6 +1,7 @@
 import type { AgentConfig } from "../config/types.js";
 import type { ContextBuilder } from "../context/builder.js";
 import type { ContextCompactor } from "../context/compactor.js";
+import { LOCALES, type Locale, pickText } from "../i18n/index.js";
 import type { LLMProviderRegistry } from "../llm/registry.js";
 import type { ListedModel } from "../llm/types.js";
 import type { MCPManager } from "../mcp/manager.js";
@@ -79,6 +80,7 @@ export class SessionRuntime implements AgentController {
   private activeProviderName: string;
   private activeModel: string;
   private activeThinkingLevel: ThinkingLevel;
+  private activeLocale: Locale;
   private activeLoop: AgentLoop;
   private lastObservedInputTokens?: number;
   private disposed = false;
@@ -110,6 +112,7 @@ export class SessionRuntime implements AgentController {
     this.activeProviderName = session.provider;
     this.activeModel = session.model;
     this.activeThinkingLevel = container.config.thinkingLevel;
+    this.activeLocale = container.config.locale;
 
     this.subAgentManager = new SubAgentManager({
       config: this.config,
@@ -349,6 +352,17 @@ export class SessionRuntime implements AgentController {
     this.activeThinkingLevel = level;
   }
 
+  getLocale(): Locale {
+    return this.activeLocale;
+  }
+
+  setLocale(locale: Locale): void {
+    if (!LOCALES.includes(locale)) {
+      throw new Error(`Invalid locale "${locale}". Expected one of: ${LOCALES.join(", ")}`);
+    }
+    this.activeLocale = locale;
+  }
+
   listProviders(): string[] {
     return this.providerRegistry.listConfiguredProviders();
   }
@@ -378,7 +392,13 @@ export class SessionRuntime implements AgentController {
 
     const cmd = this.pluginHost.getCommand(name);
     if (!cmd) {
-      print(`Unknown command "/${name}". Type /help to see available commands.`);
+      print(
+        pickText(
+          this.activeLocale,
+          `Unknown command "/${name}". Type /help to see available commands.`,
+          `未知命令 "/${name}"。输入 /help 查看可用命令。`,
+        ),
+      );
       return true;
     }
 

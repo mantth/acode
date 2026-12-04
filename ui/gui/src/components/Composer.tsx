@@ -1,7 +1,9 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { guiApi } from "../api/client";
+import type { GuiMessages } from "../i18n";
 import {
   type ListedModel,
+  type Locale,
   type SlashSuggestion,
   THINKING_LEVELS,
   type ThinkingLevel,
@@ -9,6 +11,8 @@ import {
 import { RefreshIcon, SendIcon, StopIcon } from "./Icons";
 
 interface ComposerProps {
+  locale: Locale;
+  messages: GuiMessages;
   value: string;
   onChange: (value: string) => void;
   isRunning: boolean;
@@ -28,6 +32,8 @@ interface ComposerProps {
 }
 
 export function Composer({
+  locale,
+  messages,
   value,
   onChange,
   isRunning,
@@ -46,11 +52,16 @@ export function Composer({
   onSelectThinking,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef(false);
+  const compositionEndAtRef = useRef(0);
+
   const [suggestions, setSuggestions] = useState<SlashSuggestion[]>([]);
   const [totalMatched, setTotalMatched] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [selectionMoved, setSelectionMoved] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
+
+  const t = messages.composer;
 
   // Auto-resize textarea cleanly
   // biome-ignore lint/correctness/useExhaustiveDependencies: recompute height when input changes
@@ -61,7 +72,7 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [value]);
 
-  // Fetch live slash hints when input starts with "/"
+  // Fetch live slash hints when input starts with "/" (also refreshes when locale switches)
   useEffect(() => {
     if (!value.startsWith("/") || value.includes("\n")) {
       setSuggestions([]);
@@ -74,7 +85,7 @@ export function Composer({
     let cancelled = false;
     const timer = setTimeout(() => {
       void guiApi
-        .getSlashHints(value)
+        .getSlashHints(value, locale)
         .then((res) => {
           if (cancelled) return;
           setSuggestions(res.items);
@@ -94,7 +105,7 @@ export function Composer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [value]);
+  }, [value, locale]);
 
   const showPalette = !paletteDismissed && value.startsWith("/") && suggestions.length > 0;
 
@@ -119,6 +130,17 @@ export function Composer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Ignore keydown events during IME composition (e.g. Chinese pinyin candidate confirmation).
+    // Checking compositionEndAtRef also prevents Safari's post-compositionend Enter from submitting.
+    if (
+      isComposingRef.current ||
+      e.nativeEvent.isComposing ||
+      e.keyCode === 229 ||
+      (e.key === "Enter" && Date.now() - compositionEndAtRef.current < 30)
+    ) {
+      return;
+    }
+
     if (showPalette) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -188,10 +210,10 @@ export function Composer({
     <div className="composer-dock">
       <div className="composer-wrap">
         {showPalette && (
-          <div className="slash-palette" role="listbox" aria-label="Slash command suggestions">
+          <div className="slash-palette" role="listbox" aria-label={t.slashPaletteAria}>
             <div className="slash-palette-head">
-              <span>Commands ({totalMatched})</span>
-              <span>Tab to complete · Esc to hide</span>
+              <span>{t.commandsCount(totalMatched)}</span>
+              <span>{t.slashPaletteHint}</span>
             </div>
             <div className="slash-palette-list">
               {suggestions.map((item, idx) => (
@@ -222,12 +244,15 @@ export function Composer({
             ref={textareaRef}
             className="composer-textarea"
             rows={1}
-            placeholder={
-              isRunning
-                ? "Type to steer or queue a follow-up..."
-                : "Ask acode anything, or type / for commands..."
-            }
+            placeholder={isRunning ? t.placeholderRunning : t.placeholderIdle}
             value={value}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+              compositionEndAtRef.current = Date.now();
+            }}
             onChange={(e) => {
               onChange(e.target.value);
               setPaletteDismissed(false);
@@ -239,7 +264,7 @@ export function Composer({
             <div className="composer-controls">
               <select
                 className="control-select mono"
-                aria-label="Active model"
+                aria-label={t.activeModelAria}
                 value={currentValue}
                 onChange={(e) => {
                   const [nextProvider, ...rest] = e.target.value.split("::");
@@ -257,7 +282,7 @@ export function Composer({
                       {group.map((m) => (
                         <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
                           {m.id}
-                          {m.source === "remote" ? " (remote)" : ""}
+                          {m.source === "remote" ? t.remoteTag : ""}
                         </option>
                       ))}
                     </optgroup>
@@ -268,7 +293,7 @@ export function Composer({
               <button
                 type="button"
                 className="icon-btn"
-                title="Refresh remote models from provider API"
+                title={t.refreshRemoteModelsTitle}
                 disabled={refreshingModels}
                 onClick={onRefreshRemoteModels}
               >
@@ -277,13 +302,13 @@ export function Composer({
 
               <select
                 className="control-select"
-                aria-label="Thinking level"
+                aria-label={t.thinkingLevelAria}
                 value={thinkingLevel}
                 onChange={(e) => onSelectThinking(e.target.value as ThinkingLevel)}
               >
                 {THINKING_LEVELS.map((lvl) => (
                   <option key={lvl} value={lvl}>
-                    Thinking: {lvl}
+                    {t.thinkingPrefix} {t.thinkingLabels[lvl]}
                   </option>
                 ))}
               </select>
@@ -303,7 +328,7 @@ export function Composer({
                       onChange("");
                     }}
                   >
-                    Steer
+                    {t.steer}
                   </button>
                   <button
                     type="button"
@@ -316,11 +341,11 @@ export function Composer({
                       onChange("");
                     }}
                   >
-                    Follow-up
+                    {t.followUp}
                   </button>
                   <button type="button" className="btn btn-danger" onClick={onAbort}>
                     <StopIcon size={13} />
-                    <span>Stop</span>
+                    <span>{t.stop}</span>
                   </button>
                 </>
               ) : (
@@ -331,7 +356,7 @@ export function Composer({
                   onClick={() => handleSubmit()}
                 >
                   <SendIcon size={14} />
-                  <span>Send</span>
+                  <span>{t.send}</span>
                 </button>
               )}
             </div>

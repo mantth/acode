@@ -18,6 +18,10 @@
             pref === "dark" ||
             (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.dataset.theme = dark ? "dark" : "light";
+          const storedLocale = localStorage.getItem("acode-locale");
+          if (storedLocale === "zh") {
+            document.documentElement.lang = "zh-CN";
+          }
         } catch {
           document.documentElement.dataset.theme = "light";
         }

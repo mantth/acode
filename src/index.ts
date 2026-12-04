@@ -12,6 +12,7 @@ export {
   type AgentConfig,
   AgentConfigSchema,
   type ContextConfig,
+  LocaleSchema,
   type MCPServerConfig,
   type MemoryConfig,
   type ModelConfigObject,
@@ -93,6 +94,15 @@ export {
   type ScopedPathInspection,
   type WorkspaceContext,
 } from "./core/workspace.js";
+export {
+  getCommandDescription,
+  LOCALES,
+  type Locale,
+  localeDisplayName,
+  normalizeLocale,
+  pickText,
+  toggleLocale,
+} from "./i18n/index.js";
 export { AnthropicProvider } from "./llm/providers/anthropic.js";
 export { GeminiProvider } from "./llm/providers/gemini.js";
 export { OpenAICompatProvider } from "./llm/providers/openai-compat.js";

@@ -4,9 +4,11 @@ import { CheckIcon, CopyIcon } from "./Icons";
 interface CodeBlockProps {
   lang: string;
   code: string;
+  copyLabel: string;
+  copiedLabel: string;
 }
 
-function CodeBlock({ lang, code }: CodeBlockProps) {
+function CodeBlock({ lang, code, copyLabel, copiedLabel }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -22,7 +24,7 @@ function CodeBlock({ lang, code }: CodeBlockProps) {
         <span className="md-codeblock-lang">{lang || "text"}</span>
         <button type="button" className="icon-text-btn" onClick={handleCopy}>
           {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          <span>{copied ? copiedLabel : copyLabel}</span>
         </button>
       </div>
       <pre className="md-pre">
@@ -79,12 +81,14 @@ function renderInline(text: string): ReactNode[] {
 
 interface MarkdownProps {
   content: string;
+  copyLabel?: string;
+  copiedLabel?: string;
 }
 
 /**
  * Lightweight, zero-dependency safe Markdown renderer for streaming agent output.
  */
-export function Markdown({ content }: MarkdownProps) {
+export function Markdown({ content, copyLabel = "Copy", copiedLabel = "Copied" }: MarkdownProps) {
   const blocks: ReactNode[] = [];
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   let i = 0;
@@ -104,7 +108,15 @@ export function Markdown({ content }: MarkdownProps) {
         i++;
       }
       if (i < lines.length) i++;
-      blocks.push(<CodeBlock key={`cb-${key++}`} lang={lang} code={codeLines.join("\n")} />);
+      blocks.push(
+        <CodeBlock
+          key={`cb-${key++}`}
+          lang={lang}
+          code={codeLines.join("\n")}
+          copyLabel={copyLabel}
+          copiedLabel={copiedLabel}
+        />,
+      );
       continue;
     }
 

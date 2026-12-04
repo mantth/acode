@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   GuiStateSnapshot,
   ListedModel,
+  Locale,
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
@@ -91,8 +92,9 @@ export const guiApi = {
     });
   },
 
-  getSlashHints(q: string): Promise<SlashSuggestionResult> {
+  getSlashHints(q: string, locale?: Locale): Promise<SlashSuggestionResult> {
     const params = new URLSearchParams({ q, limit: "12" });
+    if (locale) params.set("lang", locale);
     return apiFetch(`/api/slash-hints?${params.toString()}`);
   },
 
@@ -151,6 +153,13 @@ export const guiApi = {
     return apiFetch("/api/thinking", {
       method: "POST",
       body: JSON.stringify({ level }),
+    });
+  },
+
+  setLocale(locale: Locale): Promise<{ locale: Locale }> {
+    return apiFetch("/api/locale", {
+      method: "POST",
+      body: JSON.stringify({ locale }),
     });
   },
 
