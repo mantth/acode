@@ -1,0 +1,184 @@
+export { runCli } from "./cli.js";
+export {
+  BUILTIN_PROVIDERS,
+  type LoadConfigOptions,
+  loadConfig,
+  normalizeModelEntry,
+  resolveHomeDir,
+  resolveModelLimits,
+  resolveProviderApiKey,
+} from "./config/loader.js";
+export {
+  type AgentConfig,
+  AgentConfigSchema,
+  type ContextConfig,
+  type MCPServerConfig,
+  type MemoryConfig,
+  type ModelConfigObject,
+  ModelConfigObjectSchema,
+  type ModelEntry,
+  ModelEntrySchema,
+  type PermissionsConfig,
+  type ProviderConfig,
+  type ProviderProtocol,
+  type SkillsConfig,
+  SkillsConfigSchema,
+  type SubAgentsConfig,
+  SubAgentsConfigSchema,
+  ThinkingLevelSchema,
+} from "./config/types.js";
+export {
+  type BuildContextInput,
+  type BuiltContext,
+  ContextBuilder,
+  DEFAULT_SYSTEM_PROMPT,
+} from "./context/builder.js";
+export {
+  type CompactSessionOptions,
+  type CompactSessionResult,
+  ContextCompactor,
+} from "./context/compactor.js";
+export {
+  estimateMessageTokens,
+  estimateTextTokens,
+  estimateToolsTokens,
+  evaluateTokenBudget,
+  type TokenBudgetSummary,
+} from "./context/token-budget.js";
+export { AgentLoop, type AgentLoopDependencies } from "./core/agent-loop.js";
+export { AgentEventBus, type EventListener } from "./core/event-bus.js";
+export {
+  LLMRequestPipeline,
+  type LLMRequestPipelineDeps,
+  type PrepareLLMRequestParams,
+} from "./core/request-pipeline.js";
+export {
+  type CreateRuntimeContainerOptions,
+  createRuntimeContainer,
+  disposeRuntimeContainer,
+  type RuntimeContainer,
+} from "./core/runtime-container.js";
+export {
+  type CreateSessionRuntimeOptions,
+  type FromContainerOptions,
+  SessionRuntime,
+} from "./core/session-runtime.js";
+export {
+  createSubAgentTools,
+  SubAgentManager,
+  type SubAgentManagerDeps,
+  type SubAgentParentContext,
+  type SubAgentRunOptions,
+  type SubAgentRunResult,
+} from "./core/subagent.js";
+export {
+  type ToolApprovalHandler,
+  type ToolAuthorizationResult,
+  ToolAuthorizer,
+} from "./core/tool-authorizer.js";
+export * from "./core/types.js";
+export {
+  computeWorkspaceId,
+  createWorkspaceContext,
+  getSessionScratchDir,
+  resolveScopedPath,
+  type WorkspaceContext,
+} from "./core/workspace.js";
+export { AnthropicProvider } from "./llm/providers/anthropic.js";
+export { GeminiProvider } from "./llm/providers/gemini.js";
+export { OpenAICompatProvider } from "./llm/providers/openai-compat.js";
+export {
+  OpenAIResponsesProvider,
+  type OpenAIResponsesProviderOptions,
+} from "./llm/providers/openai-responses.js";
+export {
+  type ListModelsOptions,
+  LLMProviderRegistry,
+  type ProviderFactory,
+} from "./llm/registry.js";
+export { parseSSEStream, type SSEMessage, safeJsonParseObject } from "./llm/sse.js";
+export type {
+  ListedModel,
+  LLMProvider,
+  LLMRequest,
+  LLMStreamEvent,
+  LLMToolSchema,
+  RemoteModelInfo,
+} from "./llm/types.js";
+export { MCPManager } from "./mcp/manager.js";
+export { type ConnectedMCPClient, connectMCPServer } from "./mcp/transport-factory.js";
+export { MemoryManager, type MemorySessionScope, type SaveMemoryInput } from "./memory/manager.js";
+export { createMemoryTools } from "./memory/tools.js";
+export {
+  formatWorkspaceInstructions,
+  type InstructionFile,
+  loadWorkspaceInstructions,
+} from "./memory/workspace-loader.js";
+export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
+export {
+  buildDeepSeekToolEndpoint,
+  createDeepSeekSearchPlugin,
+  createDeepSeekWebTools,
+  type DeepSeekSearchPluginOptions,
+  type DeepSeekWebToolsOptions,
+  deepseekSearchPlugin,
+} from "./plugins/deepseek-search.js";
+export { PluginHost } from "./plugins/host.js";
+export type {
+  AgentController,
+  AgentPlugin,
+  BeforeToolCallHookResult,
+  ContextSegment,
+  FrontendAdapter,
+  MCPServerStatus,
+  PluginAPI,
+  PluginHooks,
+  SlashCommand,
+  SlashCommandContext,
+} from "./plugins/types.js";
+export {
+  type DiscoverSkillsOptions,
+  discoverSkills,
+  type LoadedSkill,
+  loadSkillInstructions,
+  parseSkillMarkdown,
+  readSkillResourceFile,
+  type SkillMetadata,
+  type SkillScope,
+} from "./skills/loader.js";
+export { SkillManager } from "./skills/manager.js";
+export { createSkillTools } from "./skills/tools.js";
+export {
+  type ActiveBranchWindow,
+  type BranchSummaryEntry,
+  type CompactionEntry,
+  type CustomEntry,
+  JsonlSessionStore,
+  type MessageEntry,
+  type SessionEntry,
+  type SessionMetaEntry,
+} from "./storage/jsonl-store.js";
+export { SessionRepository } from "./storage/session-repo.js";
+export {
+  buildSafeFtsQuery,
+  type MemoryRecord,
+  type MemoryScope,
+  type MessageSearchHit,
+  type SessionRecord,
+  SqliteStore,
+} from "./storage/sqlite-store.js";
+export { createBuiltinTools } from "./tools/builtin/index.js";
+export {
+  type GuardedOutput,
+  guardToolOutput,
+  type OutputGuardOptions,
+} from "./tools/output-guard.js";
+export { ToolRegistry } from "./tools/registry.js";
+export {
+  createSlashCompleter,
+  formatSlashHintLines,
+  getSlashSuggestions,
+  type SlashSuggestion,
+  type SlashSuggestionResult,
+} from "./ui/tui/slash-hints.js";
+export { defaultTuiPlugin, TuiFrontendAdapter } from "./ui/tui/tui-plugin.js";

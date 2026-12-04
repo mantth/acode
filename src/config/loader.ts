@@ -1,0 +1,281 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  type AgentConfig,
+  AgentConfigSchema,
+  type ModelConfigObject,
+  type ModelEntry,
+  type ProviderConfig,
+} from "./types.js";
+
+export function normalizeModelEntry(entry: ModelEntry): ModelConfigObject {
+  return typeof entry === "string" ? { id: entry } : entry;
+}
+
+export function resolveModelLimits(
+  providerCfg: ProviderConfig | undefined,
+  modelId: string,
+  fallback: { contextWindow: number; maxOutputTokens: number },
+): { contextWindow: number; maxOutputTokens: number } {
+  const modelObj = providerCfg?.models?.map(normalizeModelEntry).find((m) => m.id === modelId);
+  return {
+    contextWindow: modelObj?.contextWindow ?? providerCfg?.contextWindow ?? fallback.contextWindow,
+    maxOutputTokens:
+      modelObj?.maxOutputTokens ?? providerCfg?.maxOutputTokens ?? fallback.maxOutputTokens,
+  };
+}
+
+export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
+  openai: {
+    protocol: "openai-compat",
+    apiKeyEnv: "OPENAI_API_KEY",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o",
+    models: [
+      { id: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 },
+      { id: "gpt-4o-mini", contextWindow: 128_000, maxOutputTokens: 16_384 },
+      { id: "o3-mini", contextWindow: 200_000, maxOutputTokens: 100_000 },
+    ],
+    contextWindow: 128_000,
+    maxOutputTokens: 16_384,
+  },
+  "openai-compat": {
+    protocol: "openai-compat",
+    apiKeyEnv: "OPENAI_API_KEY",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    models: ["gpt-4o-mini", "gpt-4o"],
+    contextWindow: 128_000,
+    maxOutputTokens: 8_192,
+  },
+  "openai-responses": {
+    protocol: "openai-responses",
+    apiKeyEnv: "OPENAI_API_KEY",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o",
+    models: [
+      { id: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 },
+      { id: "gpt-4o-mini", contextWindow: 128_000, maxOutputTokens: 16_384 },
+      { id: "o3-mini", contextWindow: 200_000, maxOutputTokens: 100_000 },
+    ],
+    contextWindow: 128_000,
+    maxOutputTokens: 16_384,
+    store: false,
+  },
+  deepseek: {
+    protocol: "openai-compat",
+    apiKeyEnv: "DEEPSEEK_API_KEY",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    models: [
+      { id: "deepseek-chat", contextWindow: 64_000, maxOutputTokens: 8_192 },
+      { id: "deepseek-reasoner", contextWindow: 64_000, maxOutputTokens: 8_192 },
+    ],
+    contextWindow: 64_000,
+    maxOutputTokens: 8_192,
+  },
+  openrouter: {
+    protocol: "openai-compat",
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "anthropic/claude-sonnet-4",
+    models: [
+      "anthropic/claude-sonnet-4",
+      "openai/gpt-4o",
+      "google/gemini-2.5-flash",
+      "deepseek/deepseek-chat",
+    ],
+    contextWindow: 200_000,
+    maxOutputTokens: 8_192,
+  },
+  ollama: {
+    protocol: "openai-compat",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5-coder:14b",
+    models: ["qwen2.5-coder:14b", "llama3.3:70b", "deepseek-r1:14b"],
+    contextWindow: 32_768,
+    maxOutputTokens: 4_096,
+  },
+  anthropic: {
+    protocol: "anthropic",
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    baseUrl: "https://api.anthropic.com",
+    defaultModel: "claude-sonnet-4-20250514",
+    models: [
+      { id: "claude-sonnet-4-20250514", contextWindow: 200_000, maxOutputTokens: 16_384 },
+      { id: "claude-3-7-sonnet-20250219", contextWindow: 200_000, maxOutputTokens: 16_384 },
+      { id: "claude-3-5-haiku-20241022", contextWindow: 200_000, maxOutputTokens: 8_192 },
+    ],
+    contextWindow: 200_000,
+    maxOutputTokens: 8_192,
+  },
+  gemini: {
+    protocol: "gemini",
+    apiKeyEnv: "GEMINI_API_KEY",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-2.5-flash",
+    models: [
+      { id: "gemini-2.5-flash", contextWindow: 1_000_000, maxOutputTokens: 8_192 },
+      { id: "gemini-2.5-pro", contextWindow: 1_000_000, maxOutputTokens: 8_192 },
+    ],
+    contextWindow: 1_000_000,
+    maxOutputTokens: 8_192,
+  },
+};
+
+export interface LoadConfigOptions {
+  workspaceRoot?: string;
+  configPath?: string;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  overrides?: Partial<AgentConfig>;
+}
+
+function readJsonFileIfExists(filePath: string): Record<string, unknown> {
+  if (!existsSync(filePath)) return {};
+  const raw = readFileSync(filePath, "utf8");
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Invalid config JSON object in ${filePath}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepMerge(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    if (value === undefined) continue;
+    const existing = result[key];
+    if (isPlainObject(existing) && isPlainObject(value)) {
+      result[key] = deepMerge(existing, value);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+export function resolveHomeDir(
+  explicitHome?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (explicitHome) return resolve(explicitHome);
+  if (env.ATEAM_HOME) return resolve(env.ATEAM_HOME);
+  return join(homedir(), ".ateam");
+}
+
+function inferDefaultProviderFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.ATEAM_PROVIDER) return env.ATEAM_PROVIDER;
+  if (env.OPENAI_API_KEY) return "openai";
+  if (env.ANTHROPIC_API_KEY) return "anthropic";
+  if (env.GEMINI_API_KEY) return "gemini";
+  if (env.DEEPSEEK_API_KEY) return "deepseek";
+  if (env.OPENROUTER_API_KEY) return "openrouter";
+  return undefined;
+}
+
+export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
+  const env = options.env ?? process.env;
+  const homeDir = resolveHomeDir(options.homeDir, env);
+  const workspaceRoot = resolve(options.workspaceRoot ?? process.cwd());
+
+  const globalConfigPath = join(homeDir, "config.json");
+  const projectConfigPath = join(workspaceRoot, ".ateam", "config.json");
+
+  let merged: Record<string, unknown> = {
+    homeDir,
+    providers: BUILTIN_PROVIDERS,
+  };
+
+  merged = deepMerge(merged, readJsonFileIfExists(globalConfigPath));
+  merged = deepMerge(merged, readJsonFileIfExists(projectConfigPath));
+
+  if (options.configPath) {
+    merged = deepMerge(merged, readJsonFileIfExists(resolve(options.configPath)));
+  }
+
+  // Apply standard environment overrides
+  const envProviders: Record<string, Record<string, unknown>> = {};
+  if (env.OPENAI_BASE_URL) {
+    envProviders.openai = { baseUrl: env.OPENAI_BASE_URL, preferRemoteModels: true };
+    envProviders["openai-compat"] = { baseUrl: env.OPENAI_BASE_URL, preferRemoteModels: true };
+    envProviders["openai-responses"] = { baseUrl: env.OPENAI_BASE_URL, preferRemoteModels: true };
+  }
+  if (env.ANTHROPIC_BASE_URL) {
+    envProviders.anthropic = { baseUrl: env.ANTHROPIC_BASE_URL };
+  }
+  if (env.GEMINI_BASE_URL) {
+    envProviders.gemini = { baseUrl: env.GEMINI_BASE_URL };
+  }
+  if (Object.keys(envProviders).length > 0) {
+    merged = deepMerge(merged, { providers: envProviders });
+  }
+
+  const inferredProvider = inferDefaultProviderFromEnv(env);
+  if (inferredProvider && !merged.defaultProvider) {
+    merged.defaultProvider = inferredProvider;
+  }
+  if (env.ATEAM_PROVIDER) {
+    merged.defaultProvider = env.ATEAM_PROVIDER;
+  }
+  if (env.ATEAM_MODEL) {
+    merged.defaultModel = env.ATEAM_MODEL;
+  }
+  if (env.ATEAM_THINKING) {
+    merged.thinkingLevel = env.ATEAM_THINKING.trim().toLowerCase();
+  }
+  if (env.ATEAM_BASE_URL) {
+    const activeProvider = String(merged.defaultProvider ?? "openai");
+    merged = deepMerge(merged, {
+      providers: {
+        [activeProvider]: { baseUrl: env.ATEAM_BASE_URL, preferRemoteModels: true },
+      },
+    });
+  }
+  if (env.ATEAM_API_KEY) {
+    const activeProvider = String(merged.defaultProvider ?? "openai");
+    merged = deepMerge(merged, {
+      providers: {
+        [activeProvider]: { apiKey: env.ATEAM_API_KEY },
+      },
+    });
+  }
+
+  if (options.overrides) {
+    merged = deepMerge(merged, options.overrides as Record<string, unknown>);
+  }
+
+  const parsed = AgentConfigSchema.parse(merged);
+
+  // If user switched defaultProvider but did not explicitly set defaultModel, pick provider default
+  const providerCfg = parsed.providers[parsed.defaultProvider];
+  if (
+    providerCfg?.defaultModel &&
+    !env.ATEAM_MODEL &&
+    !options.overrides?.defaultModel &&
+    merged.defaultModel === undefined
+  ) {
+    parsed.defaultModel = providerCfg.defaultModel;
+  }
+
+  return parsed;
+}
+
+export function resolveProviderApiKey(
+  providerConfig: ProviderConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (providerConfig.apiKey) return providerConfig.apiKey;
+  if (providerConfig.apiKeyEnv && env[providerConfig.apiKeyEnv]) {
+    return env[providerConfig.apiKeyEnv];
+  }
+  return undefined;
+}

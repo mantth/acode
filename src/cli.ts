@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+import { loadConfig } from "./config/loader.js";
+import type { AgentConfig } from "./config/types.js";
+import { SessionRuntime } from "./core/session-runtime.js";
+import { THINKING_LEVELS, type ThinkingLevel } from "./core/types.js";
+import { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
+import { defaultTuiPlugin } from "./ui/tui/tui-plugin.js";
+
+interface CliArgs {
+  provider?: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  baseUrl?: string;
+  cwd?: string;
+  sessionId?: string;
+  frontend?: string;
+  configPath?: string;
+  plugins: string[];
+  printPrompt?: string;
+  autoApprove?: boolean;
+  help?: boolean;
+  version?: boolean;
+}
+
+function parseCliArgs(argv: string[]): CliArgs {
+  const args: CliArgs = { plugins: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token) continue;
+    if (token === "-h" || token === "--help") {
+      args.help = true;
+    } else if (token === "-v" || token === "--version") {
+      args.version = true;
+    } else if (token === "--auto-approve" || token === "-y") {
+      args.autoApprove = true;
+    } else if ((token === "--provider" || token === "-P") && argv[i + 1]) {
+      args.provider = argv[++i];
+    } else if ((token === "--model" || token === "-m") && argv[i + 1]) {
+      args.model = argv[++i];
+    } else if ((token === "--thinking" || token === "-t") && argv[i + 1]) {
+      const val = argv[++i]?.trim().toLowerCase();
+      if (!val || !THINKING_LEVELS.includes(val as ThinkingLevel)) {
+        throw new Error(
+          `Invalid --thinking value "${val ?? ""}". Expected one of: ${THINKING_LEVELS.join(", ")}`,
+        );
+      }
+      args.thinking = val as ThinkingLevel;
+    } else if (token === "--base-url" && argv[i + 1]) {
+      args.baseUrl = argv[++i];
+    } else if ((token === "--cwd" || token === "-C") && argv[i + 1]) {
+      args.cwd = argv[++i];
+    } else if ((token === "--session" || token === "-s") && argv[i + 1]) {
+      args.sessionId = argv[++i];
+    } else if (token === "--frontend" && argv[i + 1]) {
+      args.frontend = argv[++i];
+    } else if (token === "--plugin" && argv[i + 1]) {
+      const spec = argv[++i];
+      if (spec) args.plugins.push(spec);
+    } else if ((token === "--config" || token === "-c") && argv[i + 1]) {
+      args.configPath = argv[++i];
+    } else if ((token === "--print" || token === "-p") && argv[i + 1]) {
+      args.printPrompt = argv[++i];
+    } else if (!token.startsWith("-") && !args.printPrompt) {
+      args.printPrompt = token;
+    }
+  }
+  return args;
+}
+
+function printHelp(): void {
+  console.log(`ateam — General-Purpose TypeScript Agent
+
+Usage:
+  ateam [options] [prompt]
+
+Options:
+  -p, --print <prompt>     Run a single prompt in headless print mode and exit
+  -P, --provider <name>    LLM provider (openai, openai-compat, openai-responses, deepseek, openrouter, ollama, anthropic, gemini)
+  -m, --model <model>      Model name
+  -t, --thinking <level>   Thinking/reasoning effort (off, low, medium, high, xhigh)
+      --base-url <url>     Override API base URL for active provider
+      --plugin <name|path> Enable an optional plugin (e.g. deepseek-search) or external module (repeatable)
+  -C, --cwd <dir>          Workspace root directory (default: current directory)
+  -s, --session <id>       Resume or create a specific session ID
+      --frontend <name>    Frontend adapter plugin name (default: tui)
+  -c, --config <path>      Additional config JSON file path
+  -y, --auto-approve       Auto-approve all tool categories without interactive prompts
+  -v, --version            Show version
+  -h, --help               Show this help message`);
+}
+
+export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const parsed = parseCliArgs(argv);
+
+  if (parsed.help) {
+    printHelp();
+    return;
+  }
+
+  if (parsed.version) {
+    console.log("ateam 0.1.0");
+    return;
+  }
+
+  const overrides: Partial<AgentConfig> = {};
+  if (parsed.provider) overrides.defaultProvider = parsed.provider;
+  if (parsed.model) overrides.defaultModel = parsed.model;
+  if (parsed.thinking) overrides.thinkingLevel = parsed.thinking;
+  if (parsed.frontend) overrides.frontend = parsed.frontend;
+  if (parsed.autoApprove) {
+    overrides.permissions = {
+      read: "allow",
+      memory: "allow",
+      write: "allow",
+      execute: "allow",
+      network: "allow",
+      mcp: "allow",
+      custom: "allow",
+    };
+  }
+
+  const workspaceRoot = parsed.cwd ?? process.cwd();
+  const config = loadConfig({
+    workspaceRoot,
+    configPath: parsed.configPath,
+    overrides,
+  });
+
+  if (parsed.plugins.length > 0) {
+    for (const p of parsed.plugins) {
+      if (!config.plugins.includes(p)) {
+        config.plugins.push(p);
+      }
+    }
+  }
+
+  if (parsed.baseUrl) {
+    const activeProvider = config.providers[config.defaultProvider];
+    if (activeProvider) {
+      activeProvider.baseUrl = parsed.baseUrl;
+      activeProvider.preferRemoteModels = true;
+    }
+  }
+
+  const runtime = await SessionRuntime.create({
+    workspaceRoot,
+    config,
+    sessionId: parsed.sessionId,
+    plugins: [builtinCommandsPlugin, defaultTuiPlugin],
+  });
+
+  try {
+    if (parsed.printPrompt) {
+      runtime.eventBus.subscribe((event) => {
+        if (event.type === "message_delta") {
+          process.stdout.write(event.delta);
+        } else if (event.type === "error") {
+          process.stderr.write(`\nError: ${event.error}\n`);
+        }
+      });
+      await runtime.prompt(parsed.printPrompt);
+      process.stdout.write("\n");
+      return;
+    }
+
+    const frontend = runtime.getFrontend(config.frontend);
+    if (!frontend) {
+      throw new Error(
+        `Frontend adapter "${config.frontend}" is not registered. Loaded frontends: ${runtime.pluginHost
+          .listFrontends()
+          .map((f) => f.name)
+          .join(", ")}`,
+      );
+    }
+
+    await frontend.start(runtime);
+  } finally {
+    await runtime.dispose();
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  runCli().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

@@ -1,0 +1,299 @@
+import type { z } from "zod";
+
+export const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export function thinkingLevelToBudgetTokens(level: ThinkingLevel): number | undefined {
+  switch (level) {
+    case "off":
+      return undefined;
+    case "low":
+      return 2_048;
+    case "medium":
+      return 8_192;
+    case "high":
+      return 16_384;
+    case "xhigh":
+      return 32_768;
+  }
+}
+
+export type MessageRole = "system" | "user" | "assistant" | "tool";
+
+export type StopReason = "stop" | "tool_use" | "length" | "aborted" | "error";
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens: number;
+}
+
+export interface TextContentBlock {
+  type: "text";
+  text: string;
+}
+
+export interface ThinkingContentBlock {
+  type: "thinking";
+  thinking: string;
+  signature?: string;
+}
+
+export interface ToolCallContentBlock {
+  type: "tool_call";
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ToolResultContentBlock {
+  type: "tool_result";
+  toolCallId: string;
+  toolName: string;
+  content: string;
+  isError?: boolean;
+  truncated?: boolean;
+  artifactPath?: string;
+}
+
+export type ContentBlock =
+  | TextContentBlock
+  | ThinkingContentBlock
+  | ToolCallContentBlock
+  | ToolResultContentBlock;
+
+export interface AgentMessage {
+  id: string;
+  role: MessageRole;
+  content: ContentBlock[];
+  createdAt: string;
+  model?: string;
+  provider?: string;
+  usage?: TokenUsage;
+  stopReason?: StopReason;
+  metadata?: Record<string, unknown>;
+}
+
+export type ToolCategory = "read" | "write" | "execute" | "network" | "memory" | "mcp" | "custom";
+
+export type PermissionPolicy = "allow" | "ask" | "deny";
+
+export interface ToolApprovalRequest {
+  sessionId: string;
+  workspaceId: string;
+  toolCallId: string;
+  toolName: string;
+  category: ToolCategory;
+  args: Record<string, unknown>;
+  reason?: string;
+}
+
+export type ToolApprovalDecision = "allow" | "allow_session" | "deny";
+
+export interface ToolExecutionContext {
+  sessionId: string;
+  workspaceId: string;
+  workspaceRoot: string;
+  scratchDir: string;
+  signal: AbortSignal;
+  emitUpdate?: (chunk: string) => void;
+}
+
+export interface ToolExecutionResult {
+  content: string;
+  isError?: boolean;
+  details?: Record<string, unknown>;
+}
+
+export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {
+  name: string;
+  description: string;
+  category: ToolCategory;
+  /** Optional Zod schema for runtime validation & JSON Schema generation */
+  parameters?: TSchema;
+  /** Raw JSON Schema fallback (used by MCP or dynamically bridged tools) */
+  jsonSchema?: Record<string, unknown>;
+  execute: (
+    args: Record<string, unknown>,
+    ctx: ToolExecutionContext,
+  ) => Promise<ToolExecutionResult>;
+}
+
+export interface QueuedInput {
+  id: string;
+  text: string;
+  kind: "prompt" | "steer" | "follow_up";
+  createdAt: string;
+  metadata?: Record<string, unknown>;
+}
+
+export type AgentEvent =
+  | {
+      type: "agent_start";
+      sessionId: string;
+      workspaceId: string;
+      timestamp: string;
+    }
+  | {
+      type: "turn_start";
+      sessionId: string;
+      turnIndex: number;
+      input: AgentMessage;
+      timestamp: string;
+    }
+  | {
+      type: "message_start";
+      sessionId: string;
+      messageId: string;
+      role: "assistant";
+      model: string;
+      provider: string;
+      timestamp: string;
+    }
+  | {
+      type: "thinking_delta";
+      sessionId: string;
+      messageId: string;
+      delta: string;
+    }
+  | {
+      type: "message_delta";
+      sessionId: string;
+      messageId: string;
+      delta: string;
+    }
+  | {
+      type: "tool_call_delta";
+      sessionId: string;
+      messageId: string;
+      toolCallId: string;
+      toolName: string;
+      argumentsDelta: string;
+    }
+  | {
+      type: "message_end";
+      sessionId: string;
+      message: AgentMessage;
+      timestamp: string;
+    }
+  | {
+      type: "tool_start";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+      timestamp: string;
+    }
+  | {
+      type: "tool_update";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      chunk: string;
+    }
+  | {
+      type: "tool_end";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      result: ToolResultContentBlock;
+      durationMs: number;
+      timestamp: string;
+    }
+  | {
+      type: "steering_injected";
+      sessionId: string;
+      message: AgentMessage;
+      skippedToolCalls: number;
+      timestamp: string;
+    }
+  | {
+      type: "compaction_start";
+      sessionId: string;
+      reason: "auto" | "manual";
+      timestamp: string;
+    }
+  | {
+      type: "compaction_end";
+      sessionId: string;
+      compactedEntryCount: number;
+      summaryLength: number;
+      timestamp: string;
+    }
+  | {
+      type: "subagent_start";
+      sessionId: string;
+      subSessionId: string;
+      role: string;
+      depth: number;
+      task: string;
+      provider: string;
+      model: string;
+      timestamp: string;
+    }
+  | {
+      type: "subagent_end";
+      sessionId: string;
+      subSessionId: string;
+      role: string;
+      depth: number;
+      stopReason: StopReason;
+      durationMs: number;
+      usage?: TokenUsage;
+      timestamp: string;
+    }
+  | {
+      type: "turn_end";
+      sessionId: string;
+      turnIndex: number;
+      stopReason: StopReason;
+      usage?: TokenUsage;
+      timestamp: string;
+    }
+  | {
+      type: "agent_end";
+      sessionId: string;
+      totalTurns: number;
+      stopReason: StopReason;
+      timestamp: string;
+    }
+  | {
+      type: "info";
+      sessionId: string;
+      message: string;
+      timestamp: string;
+    }
+  | {
+      type: "error";
+      sessionId: string;
+      error: string;
+      recoverable: boolean;
+      timestamp: string;
+    };
+
+export function extractTextFromBlocks(blocks: ContentBlock[]): string {
+  return blocks
+    .filter((b): b is TextContentBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("");
+}
+
+export function extractToolCallsFromBlocks(blocks: ContentBlock[]): ToolCallContentBlock[] {
+  return blocks.filter((b): b is ToolCallContentBlock => b.type === "tool_call");
+}
+
+export function createUserMessage(
+  id: string,
+  text: string,
+  metadata?: Record<string, unknown>,
+): AgentMessage {
+  return {
+    id,
+    role: "user",
+    content: [{ type: "text", text }],
+    createdAt: new Date().toISOString(),
+    metadata,
+  };
+}

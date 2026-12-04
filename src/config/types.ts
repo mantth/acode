@@ -1,0 +1,176 @@
+import { z } from "zod";
+import type { PermissionPolicy, ToolCategory } from "../core/types.js";
+
+export const ProviderProtocolSchema = z.enum([
+  "openai-compat",
+  "openai-responses",
+  "anthropic",
+  "gemini",
+]);
+export type ProviderProtocol = z.infer<typeof ProviderProtocolSchema>;
+
+export const ModelConfigObjectSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().optional(),
+  contextWindow: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+});
+export type ModelConfigObject = z.infer<typeof ModelConfigObjectSchema>;
+
+export const ModelEntrySchema = z.union([z.string().min(1), ModelConfigObjectSchema]);
+export type ModelEntry = z.infer<typeof ModelEntrySchema>;
+
+export const ThinkingLevelSchema = z.enum(["off", "low", "medium", "high", "xhigh"]);
+
+export const ProviderConfigSchema = z.object({
+  protocol: ProviderProtocolSchema.default("openai-compat"),
+  apiKey: z.string().optional(),
+  apiKeyEnv: z.string().optional(),
+  baseUrl: z.string().optional(),
+  defaultModel: z.string().optional(),
+  /** Optional list of available models for this provider (string IDs or detailed objects) */
+  models: z.array(ModelEntrySchema).optional(),
+  /** When true, fetch remote /models by default and override configured models (auto-enabled by OPENAI_BASE_URL) */
+  preferRemoteModels: z.boolean().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  contextWindow: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  /** Optional server-side response storage flag for OpenAI Responses API (default false) */
+  store: z.boolean().optional(),
+  /** Optional reasoning effort for OpenAI Responses API */
+  reasoningEffort: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+});
+export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
+
+export const MCPServerConfigSchema = z.discriminatedUnion("transport", [
+  z.object({
+    transport: z.literal("stdio"),
+    command: z.string(),
+    args: z.array(z.string()).default([]),
+    env: z.record(z.string(), z.string()).optional(),
+    cwd: z.string().optional(),
+    enabled: z.boolean().default(true),
+    timeoutMs: z.number().int().positive().default(30_000),
+  }),
+  z.object({
+    transport: z.enum(["streamable-http", "sse", "auto"]),
+    url: z.string().url(),
+    headers: z.record(z.string(), z.string()).optional(),
+    /** Optional initial session ID for stateful Streamable HTTP servers */
+    sessionId: z.string().optional(),
+    enabled: z.boolean().default(true),
+    timeoutMs: z.number().int().positive().default(30_000),
+  }),
+]);
+export type MCPServerConfig = z.infer<typeof MCPServerConfigSchema>;
+
+export const ContextConfigSchema = z.object({
+  contextWindow: z.number().int().positive().default(128_000),
+  maxOutputTokens: z.number().int().positive().default(8_192),
+  /** Trigger auto-compaction when estimated prompt tokens exceed this ratio of available budget */
+  compactionThresholdRatio: z.number().min(0.3).max(0.95).default(0.78),
+  /** Minimum number of recent entries to keep verbatim after compaction */
+  keepRecentEntries: z.number().int().min(2).default(8),
+  /** Max bytes per tool result before spilling full output to scratch file */
+  toolOutputMaxBytes: z.number().int().min(512).default(8_192),
+  /** Max lines per tool result before spilling full output to scratch file */
+  toolOutputMaxLines: z.number().int().min(20).default(200),
+});
+export type ContextConfig = z.infer<typeof ContextConfigSchema>;
+
+export const MemoryConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  autoRecall: z.boolean().default(true),
+  maxRecallItems: z.number().int().min(0).max(50).default(6),
+  loadWorkspaceInstructions: z.boolean().default(true),
+});
+export type MemoryConfig = z.infer<typeof MemoryConfigSchema>;
+
+export const PermissionPolicySchema = z.enum(["allow", "ask", "deny"]);
+
+export const PermissionsConfigSchema = z.object({
+  read: PermissionPolicySchema.default("allow"),
+  memory: PermissionPolicySchema.default("allow"),
+  write: PermissionPolicySchema.default("ask"),
+  execute: PermissionPolicySchema.default("ask"),
+  network: PermissionPolicySchema.default("ask"),
+  mcp: PermissionPolicySchema.default("ask"),
+  custom: PermissionPolicySchema.default("ask"),
+});
+export type PermissionsConfig = Record<ToolCategory, PermissionPolicy>;
+
+export const SubAgentsConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Maximum nesting depth (0 = root only / no sub-agents, 2 = root -> child -> grandchild) */
+  maxDepth: z.number().int().min(0).max(5).default(2),
+  /** Maximum number of sub-agents allowed to run concurrently */
+  maxConcurrent: z.number().int().min(1).max(16).default(4),
+  /** Default inner loop step limit for spawned sub-agents (0 = unlimited) */
+  defaultMaxInnerSteps: z.number().int().min(0).max(200).default(15),
+  /** Default total tool call limit per sub-agent turn (0 = unlimited) */
+  defaultMaxToolCallsPerTurn: z.number().int().min(0).max(500).default(0),
+});
+export type SubAgentsConfig = z.infer<typeof SubAgentsConfigSchema>;
+
+export const SkillsConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Additional skill directories to scan (absolute or relative to workspace root) */
+  dirs: z.array(z.string()).default([]),
+});
+export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
+
+export const AgentConfigSchema = z.object({
+  homeDir: z.string().optional(),
+  defaultProvider: z.string().default("openai"),
+  defaultModel: z.string().default("gpt-4o-mini"),
+  temperature: z.number().min(0).max(2).optional(),
+  thinkingLevel: ThinkingLevelSchema.default("off"),
+  thinkingBudgetTokens: z.number().int().positive().optional(),
+  systemPrompt: z.string().optional(),
+  frontend: z.string().default("tui"),
+  /** Maximum LLM steps per inner loop turn (0 or omitted = unlimited) */
+  maxInnerSteps: z.number().int().min(0).default(0),
+  /** Maximum individual tool executions per turn (0 or omitted = unlimited) */
+  maxToolCallsPerTurn: z.number().int().min(0).default(0),
+  /** Circuit breaker: stop turn after N consecutive failed tool executions (0 = disabled) */
+  maxConsecutiveToolErrors: z.number().int().min(0).default(5),
+  providers: z.record(z.string(), ProviderConfigSchema).default({}),
+  mcpServers: z.record(z.string(), MCPServerConfigSchema).default({}),
+  plugins: z.array(z.string()).default([]),
+  context: ContextConfigSchema.default({
+    contextWindow: 128_000,
+    maxOutputTokens: 8_192,
+    compactionThresholdRatio: 0.78,
+    keepRecentEntries: 8,
+    toolOutputMaxBytes: 8_192,
+    toolOutputMaxLines: 200,
+  }),
+  memory: MemoryConfigSchema.default({
+    enabled: true,
+    autoRecall: true,
+    maxRecallItems: 6,
+    loadWorkspaceInstructions: true,
+  }),
+  permissions: PermissionsConfigSchema.default({
+    read: "allow",
+    memory: "allow",
+    write: "ask",
+    execute: "ask",
+    network: "ask",
+    mcp: "ask",
+    custom: "ask",
+  }),
+  subAgents: SubAgentsConfigSchema.default({
+    enabled: true,
+    maxDepth: 2,
+    maxConcurrent: 4,
+    defaultMaxInnerSteps: 15,
+    defaultMaxToolCallsPerTurn: 0,
+  }),
+  skills: SkillsConfigSchema.default({
+    enabled: true,
+    dirs: [],
+  }),
+});
+
+export type AgentConfig = z.infer<typeof AgentConfigSchema>;

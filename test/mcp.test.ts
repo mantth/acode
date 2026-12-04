@@ -1,0 +1,267 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { MCPManager } from "../src/mcp/manager.js";
+import { ToolRegistry } from "../src/tools/registry.js";
+
+function createTestMcpServer(tag: string): McpServer {
+  const server = new McpServer({ name: `test-${tag}`, version: "1.0.0" });
+  server.tool("ping", "Return a tagged pong message", { name: z.string() }, async ({ name }) => ({
+    content: [{ type: "text", text: `pong:${tag}:${name}` }],
+  }));
+  return server;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : undefined;
+}
+
+async function listenServer(server: Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as AddressInfo;
+  return `http://127.0.0.1:${addr.port}`;
+}
+
+describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Stateful SSE)", () => {
+  const serversToClose: Server[] = [];
+
+  afterEach(async () => {
+    for (const srv of serversToClose.splice(0)) {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("connects to a modern STATELESS Streamable HTTP MCP server and bridges tools", async () => {
+    const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== "/mcp") {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        const mcpServer = createTestMcpServer("stateless");
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined, // Pure stateless mode!
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, body);
+        res.on("close", () => {
+          void transport.close();
+          void mcpServer.close();
+        });
+        return;
+      }
+      res.statusCode = 405;
+      res.end("Method Not Allowed");
+    });
+    serversToClose.push(httpServer);
+    const baseUrl = await listenServer(httpServer);
+
+    const registry = new ToolRegistry();
+    const manager = new MCPManager(registry);
+
+    try {
+      const status = await manager.connectServer("remote_stateless", {
+        transport: "streamable-http",
+        url: `${baseUrl}/mcp`,
+        enabled: true,
+        timeoutMs: 10_000,
+      });
+
+      expect(status.connected).toBe(true);
+      expect(status.transport).toBe("streamable-http");
+      expect(status.sessionId).toBeUndefined();
+      expect(status.toolCount).toBe(1);
+      expect(registry.has("mcp__remote_stateless__ping")).toBe(true);
+
+      const result = await registry.execute(
+        "mcp__remote_stateless__ping",
+        { name: "ateam" },
+        {
+          sessionId: "s1",
+          workspaceId: "w1",
+          workspaceRoot: process.cwd(),
+          scratchDir: process.cwd(),
+          signal: new AbortController().signal,
+        },
+      );
+      expect(result.isError).toBe(false);
+      expect(result.content).toBe("pong:stateless:ateam");
+    } finally {
+      await manager.disconnectAll();
+    }
+  });
+
+  it("connects to a modern STATEFUL Streamable HTTP MCP server with Mcp-Session-Id", async () => {
+    const sessions = new Map<
+      string,
+      { server: McpServer; transport: StreamableHTTPServerTransport }
+    >();
+
+    const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== "/mcp") {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+
+      const incomingSessionId = req.headers["mcp-session-id"];
+      const sessionId = Array.isArray(incomingSessionId) ? incomingSessionId[0] : incomingSessionId;
+
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        const existing = sessionId ? sessions.get(sessionId) : undefined;
+        if (existing) {
+          await existing.transport.handleRequest(req, res, body);
+          return;
+        }
+        const mcpServer = createTestMcpServer("stateful-http");
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => `sid_${randomUUID().slice(0, 8)}`,
+          onsessioninitialized: (sid) => {
+            sessions.set(sid, { server: mcpServer, transport });
+          },
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, body);
+        return;
+      }
+
+      const existing = sessionId ? sessions.get(sessionId) : undefined;
+      if ((req.method === "GET" || req.method === "DELETE") && existing) {
+        await existing.transport.handleRequest(req, res);
+        return;
+      }
+
+      res.statusCode = 400;
+      res.end("Bad Request");
+    });
+    serversToClose.push(httpServer);
+    const baseUrl = await listenServer(httpServer);
+
+    const registry = new ToolRegistry();
+    const manager = new MCPManager(registry);
+
+    try {
+      const status = await manager.connectServer("remote_stateful_http", {
+        transport: "auto",
+        url: `${baseUrl}/mcp`,
+        enabled: true,
+        timeoutMs: 10_000,
+      });
+
+      expect(status.connected).toBe(true);
+      expect(status.transport).toBe("streamable-http");
+      expect(status.sessionId).toMatch(/^sid_/);
+
+      const result = await registry.execute(
+        "mcp__remote_stateful_http__ping",
+        { name: "stateful" },
+        {
+          sessionId: "s1",
+          workspaceId: "w1",
+          workspaceRoot: process.cwd(),
+          scratchDir: process.cwd(),
+          signal: new AbortController().signal,
+        },
+      );
+      expect(result.content).toBe("pong:stateful-http:stateful");
+    } finally {
+      await manager.disconnectAll();
+      for (const s of sessions.values()) {
+        await s.transport.close().catch(() => {});
+        await s.server.close().catch(() => {});
+      }
+    }
+  });
+
+  it("connects to a LEGACY stateful HTTP+SSE MCP server (both explicit 'sse' and 'auto' fallback)", async () => {
+    const transports = new Map<string, SSEServerTransport>();
+    const mcpServers: McpServer[] = [];
+
+    const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+      if (req.method === "GET" && url.pathname === "/sse") {
+        const transport = new SSEServerTransport("/messages", res);
+        const mcpServer = createTestMcpServer("legacy-sse");
+        mcpServers.push(mcpServer);
+        transports.set(transport.sessionId, transport);
+        res.on("close", () => {
+          transports.delete(transport.sessionId);
+        });
+        await mcpServer.connect(transport);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/messages") {
+        const sid = url.searchParams.get("sessionId") ?? "";
+        const transport = transports.get(sid);
+        if (!transport) {
+          res.statusCode = 404;
+          res.end("Unknown SSE session");
+          return;
+        }
+        const body = await readJsonBody(req);
+        await transport.handlePostMessage(req, res, body);
+        return;
+      }
+
+      // Reject POST /sse (so Streamable HTTP probe fails and triggers 'auto' fallback to legacy SSE!)
+      res.statusCode = 405;
+      res.end("Method Not Allowed");
+    });
+    serversToClose.push(httpServer);
+    const baseUrl = await listenServer(httpServer);
+
+    const registry = new ToolRegistry();
+    const manager = new MCPManager(registry);
+
+    try {
+      // Test automatic fallback from Streamable HTTP -> Legacy stateful SSE
+      const autoStatus = await manager.connectServer("legacy_auto", {
+        transport: "auto",
+        url: `${baseUrl}/sse`,
+        enabled: true,
+        timeoutMs: 10_000,
+      });
+
+      expect(autoStatus.connected).toBe(true);
+      expect(autoStatus.transport).toBe("sse");
+      expect(autoStatus.toolCount).toBe(1);
+
+      const result = await registry.execute(
+        "mcp__legacy_auto__ping",
+        { name: "legacy" },
+        {
+          sessionId: "s1",
+          workspaceId: "w1",
+          workspaceRoot: process.cwd(),
+          scratchDir: process.cwd(),
+          signal: new AbortController().signal,
+        },
+      );
+      expect(result.isError).toBe(false);
+      expect(result.content).toBe("pong:legacy-sse:legacy");
+    } finally {
+      await manager.disconnectAll();
+      for (const t of transports.values()) {
+        await t.close().catch(() => {});
+      }
+      for (const s of mcpServers) {
+        await s.close().catch(() => {});
+      }
+    }
+  });
+});

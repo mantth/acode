@@ -1,0 +1,224 @@
+import { loadConfig, resolveHomeDir } from "../config/loader.js";
+import type { AgentConfig } from "../config/types.js";
+import { ContextBuilder } from "../context/builder.js";
+import { ContextCompactor } from "../context/compactor.js";
+import { LLMProviderRegistry } from "../llm/registry.js";
+import { MCPManager } from "../mcp/manager.js";
+import { MemoryManager } from "../memory/manager.js";
+import { createMemoryTools } from "../memory/tools.js";
+import { createDeepSeekSearchPlugin } from "../plugins/deepseek-search.js";
+import { PluginHost } from "../plugins/host.js";
+import type { AgentPlugin } from "../plugins/types.js";
+import { SkillManager } from "../skills/manager.js";
+import { createSkillTools } from "../skills/tools.js";
+import { SessionRepository } from "../storage/session-repo.js";
+import { SqliteStore } from "../storage/sqlite-store.js";
+import { createBuiltinTools } from "../tools/builtin/index.js";
+import { ToolRegistry } from "../tools/registry.js";
+import { LLMRequestPipeline } from "./request-pipeline.js";
+import { createWorkspaceContext, type WorkspaceContext } from "./workspace.js";
+
+export interface CreateRuntimeContainerOptions {
+  workspaceRoot?: string;
+  config?: AgentConfig;
+  configPath?: string;
+  homeDir?: string;
+  plugins?: AgentPlugin[];
+  connectMcp?: boolean;
+  /** Auto-sync remote models at startup for providers with preferRemoteModels (default: true) */
+  syncRemoteModels?: boolean;
+  fetchImpl?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Shared dependency container assembled once per workspace (or shared across multiple
+ * SessionRuntime instances in future Web/GUI multi-session hosts).
+ */
+export interface RuntimeContainer {
+  readonly config: AgentConfig;
+  readonly workspace: WorkspaceContext;
+  readonly sqlite: SqliteStore;
+  readonly repo: SessionRepository;
+  readonly memory: MemoryManager;
+  readonly skills: SkillManager;
+  readonly toolRegistry: ToolRegistry;
+  readonly providerRegistry: LLMProviderRegistry;
+  readonly pluginHost: PluginHost;
+  readonly mcpManager: MCPManager;
+  readonly contextBuilder: ContextBuilder;
+  readonly compactor: ContextCompactor;
+  readonly requestPipeline: LLMRequestPipeline;
+}
+
+function initStorageLayer(workspace: WorkspaceContext): {
+  sqlite: SqliteStore;
+  repo: SessionRepository;
+  memory: MemoryManager;
+} {
+  const sqlite = new SqliteStore(workspace.dbPath);
+  const repo = new SessionRepository(workspace, sqlite);
+  const memory = new MemoryManager(sqlite);
+  return { sqlite, repo, memory };
+}
+
+function initCapabilitiesLayer(params: {
+  config: AgentConfig;
+  workspace: WorkspaceContext;
+  memory: MemoryManager;
+  env: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+}): {
+  skills: SkillManager;
+  toolRegistry: ToolRegistry;
+  providerRegistry: LLMProviderRegistry;
+  pluginHost: PluginHost;
+  mcpManager: MCPManager;
+} {
+  const skills = new SkillManager({
+    workspaceRoot: params.workspace.workspaceRoot,
+    homeDir: params.workspace.homeDir,
+    extraDirs: params.config.skills.dirs,
+  });
+  const toolRegistry = new ToolRegistry();
+  const providerRegistry = new LLMProviderRegistry(params.config, params.env, params.fetchImpl);
+  const pluginHost = new PluginHost(params.config, toolRegistry, providerRegistry);
+  const mcpManager = new MCPManager(toolRegistry);
+
+  // Register optional bundled plugins (loaded only when listed in config.plugins or CLI --plugin)
+  pluginHost.registerOptionalPluginFactory("deepseek-search", () =>
+    createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
+  );
+
+  // Register core workspace tools, multi-layer memory tools & progressive skill tools
+  for (const tool of createBuiltinTools()) {
+    toolRegistry.register(tool);
+  }
+  if (params.config.memory.enabled) {
+    for (const tool of createMemoryTools(params.memory)) {
+      toolRegistry.register(tool);
+    }
+  }
+  if (params.config.skills.enabled) {
+    for (const tool of createSkillTools(skills)) {
+      toolRegistry.register(tool);
+    }
+  }
+
+  return { skills, toolRegistry, providerRegistry, pluginHost, mcpManager };
+}
+
+async function initExtensionsLayer(params: {
+  config: AgentConfig;
+  workspace: WorkspaceContext;
+  pluginHost: PluginHost;
+  mcpManager: MCPManager;
+  providerRegistry: LLMProviderRegistry;
+  inlinePlugins?: AgentPlugin[];
+  connectMcp?: boolean;
+  syncRemoteModels?: boolean;
+}): Promise<void> {
+  if (params.inlinePlugins) {
+    for (const plugin of params.inlinePlugins) {
+      await params.pluginHost.registerPlugin(plugin);
+    }
+  }
+
+  for (const specifier of params.config.plugins) {
+    await params.pluginHost.loadExternalPlugin(specifier, params.workspace.workspaceRoot);
+  }
+
+  if (params.connectMcp !== false && Object.keys(params.config.mcpServers).length > 0) {
+    await params.mcpManager.connectAll(params.config.mcpServers);
+  }
+
+  const initialProviderCfg = params.config.providers[params.config.defaultProvider];
+  if (params.syncRemoteModels !== false && initialProviderCfg?.preferRemoteModels) {
+    await params.providerRegistry.syncRemoteModels(
+      params.config.defaultProvider,
+      AbortSignal.timeout(5000),
+    );
+  }
+}
+
+/**
+ * Composes all infrastructure layers in clean stages:
+ * 1. Config & Workspace boundary
+ * 2. Storage layer (SQLite + JSONL repo + Memory)
+ * 3. Capabilities layer (Skills + Tools + LLM Providers + PluginHost + MCP)
+ * 4. Extensions & Network layer (Plugins + MCP servers + optional remote model sync)
+ * 5. Pipelines (ContextBuilder + Compactor + LLMRequestPipeline + ToolAuthorizer)
+ */
+export async function createRuntimeContainer(
+  options: CreateRuntimeContainerOptions = {},
+): Promise<RuntimeContainer> {
+  const workspaceRoot = options.workspaceRoot ?? process.cwd();
+  const env = options.env ?? process.env;
+  const config =
+    options.config ??
+    loadConfig({
+      workspaceRoot,
+      configPath: options.configPath,
+      homeDir: options.homeDir,
+      env,
+    });
+
+  const homeDir = resolveHomeDir(options.homeDir ?? config.homeDir, env);
+  const workspace = createWorkspaceContext(workspaceRoot, homeDir);
+
+  const { sqlite, repo, memory } = initStorageLayer(workspace);
+  const { skills, toolRegistry, providerRegistry, pluginHost, mcpManager } = initCapabilitiesLayer({
+    config,
+    workspace,
+    memory,
+    env,
+    fetchImpl: options.fetchImpl,
+  });
+
+  await initExtensionsLayer({
+    config,
+    workspace,
+    pluginHost,
+    mcpManager,
+    providerRegistry,
+    inlinePlugins: options.plugins,
+    connectMcp: options.connectMcp,
+    syncRemoteModels: options.syncRemoteModels,
+  });
+
+  const contextBuilder = new ContextBuilder();
+  const compactor = new ContextCompactor(repo);
+  const requestPipeline = new LLMRequestPipeline({
+    config,
+    workspace,
+    repo,
+    memory,
+    skills,
+    providerRegistry,
+    pluginHost,
+    contextBuilder,
+    compactor,
+  });
+
+  return {
+    config,
+    workspace,
+    sqlite,
+    repo,
+    memory,
+    skills,
+    toolRegistry,
+    providerRegistry,
+    pluginHost,
+    mcpManager,
+    contextBuilder,
+    compactor,
+    requestPipeline,
+  };
+}
+
+export async function disposeRuntimeContainer(container: RuntimeContainer): Promise<void> {
+  await container.mcpManager.disconnectAll();
+  await container.pluginHost.teardownAll();
+  container.sqlite.close();
+}

@@ -1,0 +1,182 @@
+import type { AgentConfig } from "../config/types.js";
+import { type AgentMessage, extractTextFromBlocks } from "../core/types.js";
+import type { LLMToolSchema } from "../llm/types.js";
+import type { MemoryManager } from "../memory/manager.js";
+import {
+  formatWorkspaceInstructions,
+  loadWorkspaceInstructions,
+} from "../memory/workspace-loader.js";
+import type { SkillManager } from "../skills/manager.js";
+import { evaluateTokenBudget, type TokenBudgetSummary } from "./token-budget.js";
+
+export const DEFAULT_SYSTEM_PROMPT = `You are ateam, a capable general-purpose AI agent running inside the user's workspace.
+- Use available tools carefully and verify changes before claiming completion.
+- Keep responses concise, accurate, and well-structured.
+- When you discover durable project conventions, user preferences, or critical architectural decisions, consider persisting them via memory_save so future turns/sessions benefit.
+- Never fabricate file contents or command outputs; inspect them with tools first.`;
+
+export interface BuiltContext {
+  systemPrompt: string;
+  systemSegments: Array<{ text: string; cacheable?: boolean }>;
+  messages: AgentMessage[];
+  budget: TokenBudgetSummary;
+}
+
+export interface BuildContextInput {
+  config: AgentConfig;
+  workspaceRoot: string;
+  homeDir: string;
+  workspaceId: string;
+  sessionId: string;
+  messages: AgentMessage[];
+  compactionSummary: string | null;
+  tools: LLMToolSchema[];
+  memoryManager?: MemoryManager;
+  skillManager?: SkillManager;
+  extraContextSegments?: Array<{ text: string; cacheable?: boolean }>;
+  lastObservedInputTokens?: number;
+  /** Resolved context window for the active model (falls back to provider/global config) */
+  contextWindow?: number;
+  /** Resolved max output tokens for the active model (falls back to provider/global config) */
+  maxOutputTokens?: number;
+}
+
+/**
+ * Micro-prunes old, oversized tool results from earlier turns while keeping recent turns intact.
+ * Preserves the exact message structure so provider APIs remain valid.
+ */
+function microPruneOldToolResults(
+  messages: AgentMessage[],
+  keepRecentCount: number,
+  maxOldToolChars = 1200,
+): AgentMessage[] {
+  const cutoff = Math.max(0, messages.length - keepRecentCount);
+  return messages.map((msg, idx) => {
+    if (idx >= cutoff || msg.role !== "tool") return msg;
+    let changed = false;
+    const content = msg.content.map((block) => {
+      if (block.type === "tool_result" && block.content.length > maxOldToolChars) {
+        changed = true;
+        const suffix = block.artifactPath
+          ? `\n[Earlier tool output pruned; full output at ${block.artifactPath}]`
+          : `\n[Earlier tool output pruned (${block.content.length} chars) to save context]`;
+        return {
+          ...block,
+          content: `${block.content.slice(0, maxOldToolChars)}${suffix}`,
+          truncated: true,
+        };
+      }
+      return block;
+    });
+    return changed ? { ...msg, content } : msg;
+  });
+}
+
+/**
+ * Prompt-cache-friendly Context Builder:
+ * 1. Stable prefix (cacheable): System Prompt + Workspace Instructions (AGENTS.md / CLAUDE.md)
+ * 2. Semi-stable segments: Plugin context + Recalled L1/L2/L3 memories + Compaction Summary
+ * 3. Dynamic tail: Active branch messages since compaction (with optional micro-pruning)
+ */
+export class ContextBuilder {
+  build(input: BuildContextInput): BuiltContext {
+    const baseSystem = input.config.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
+    const systemSegments: Array<{ text: string; cacheable?: boolean }> = [];
+
+    // 1. Cacheable workspace/global instructions (AGENTS.md / CLAUDE.md)
+    if (input.config.memory.loadWorkspaceInstructions) {
+      const instructionFiles = loadWorkspaceInstructions(input.workspaceRoot, input.homeDir);
+      const formattedInstructions = formatWorkspaceInstructions(instructionFiles);
+      if (formattedInstructions) {
+        systemSegments.push({ text: formattedInstructions, cacheable: true });
+      }
+    }
+
+    // 1b. Cacheable Tier 1 Skill metadata index (progressive disclosure — names & descriptions only)
+    if (input.config.skills.enabled && input.skillManager) {
+      const skillIndex = input.skillManager.formatTier1PromptIndex();
+      if (skillIndex) {
+        systemSegments.push({ text: skillIndex, cacheable: true });
+      }
+    }
+
+    // 2. Plugin-contributed context segments
+    if (input.extraContextSegments) {
+      for (const seg of input.extraContextSegments) {
+        if (seg.text.trim()) {
+          systemSegments.push(seg);
+        }
+      }
+    }
+
+    // 2b. Tier 2 explicitly pinned/activated session skills (via /skills use <name>)
+    if (input.config.skills.enabled && input.skillManager) {
+      const activeSkillsText = input.skillManager.formatActivatedSkillsPrompt(input.sessionId);
+      if (activeSkillsText) {
+        systemSegments.push({ text: activeSkillsText, cacheable: false });
+      }
+    }
+
+    // 3. Auto-recalled multi-layer memories (based on latest user prompt)
+    if (input.config.memory.enabled && input.config.memory.autoRecall && input.memoryManager) {
+      const lastUserMsg = [...input.messages].reverse().find((m) => m.role === "user");
+      const query = lastUserMsg ? extractTextFromBlocks(lastUserMsg.content) : "";
+      const recalled = input.memoryManager.recallForTurn(
+        query,
+        { workspaceId: input.workspaceId, sessionId: input.sessionId },
+        input.config.memory.maxRecallItems,
+      );
+      const formattedMemories = input.memoryManager.formatRecalledMemories(recalled);
+      if (formattedMemories) {
+        systemSegments.push({ text: formattedMemories, cacheable: false });
+      }
+    }
+
+    // 4. L1 Session compaction summary (if branch was compacted)
+    if (input.compactionSummary) {
+      systemSegments.push({
+        text: `# Compacted Session History Summary\n\n${input.compactionSummary}`,
+        cacheable: false,
+      });
+    }
+
+    const fullSystemText = [baseSystem, ...systemSegments.map((s) => s.text)].join("\n\n");
+
+    const providerCfg = input.config.providers[input.config.defaultProvider];
+    const contextWindow =
+      input.contextWindow ?? providerCfg?.contextWindow ?? input.config.context.contextWindow;
+    const maxOutputTokens =
+      input.maxOutputTokens ?? providerCfg?.maxOutputTokens ?? input.config.context.maxOutputTokens;
+
+    let messages = input.messages;
+    let budget = evaluateTokenBudget({
+      contextWindow,
+      maxOutputTokens,
+      compactionThresholdRatio: input.config.context.compactionThresholdRatio,
+      systemText: fullSystemText,
+      messages,
+      tools: input.tools,
+      lastObservedInputTokens: input.lastObservedInputTokens,
+    });
+
+    // If over 65% of budget, apply non-destructive micro-pruning on old large tool results first
+    if (budget.estimatedUsedTokens >= budget.availableInputBudget * 0.65) {
+      messages = microPruneOldToolResults(messages, input.config.context.keepRecentEntries);
+      budget = evaluateTokenBudget({
+        contextWindow,
+        maxOutputTokens,
+        compactionThresholdRatio: input.config.context.compactionThresholdRatio,
+        systemText: fullSystemText,
+        messages,
+        tools: input.tools,
+      });
+    }
+
+    return {
+      systemPrompt: baseSystem,
+      systemSegments,
+      messages,
+      budget,
+    };
+  }
+}

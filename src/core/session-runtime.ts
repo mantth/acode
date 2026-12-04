@@ -1,0 +1,461 @@
+import type { AgentConfig } from "../config/types.js";
+import type { ContextBuilder } from "../context/builder.js";
+import type { ContextCompactor } from "../context/compactor.js";
+import type { LLMProviderRegistry } from "../llm/registry.js";
+import type { ListedModel } from "../llm/types.js";
+import type { MCPManager } from "../mcp/manager.js";
+import type { MemoryManager } from "../memory/manager.js";
+import type { PluginHost } from "../plugins/host.js";
+import type {
+  AgentController,
+  FrontendAdapter,
+  MCPServerStatus,
+  SlashCommand,
+} from "../plugins/types.js";
+import type { SkillManager } from "../skills/manager.js";
+import type { SessionRepository } from "../storage/session-repo.js";
+import type { SessionRecord, SqliteStore } from "../storage/sqlite-store.js";
+import type { ToolRegistry } from "../tools/registry.js";
+import { AgentLoop } from "./agent-loop.js";
+import { AgentEventBus } from "./event-bus.js";
+import type { LLMRequestPipeline } from "./request-pipeline.js";
+import {
+  type CreateRuntimeContainerOptions,
+  createRuntimeContainer,
+  disposeRuntimeContainer,
+  type RuntimeContainer,
+} from "./runtime-container.js";
+import {
+  createSubAgentTools,
+  SubAgentManager,
+  type SubAgentRunOptions,
+  type SubAgentRunResult,
+} from "./subagent.js";
+import { type ToolApprovalHandler, ToolAuthorizer } from "./tool-authorizer.js";
+import {
+  type AgentMessage,
+  THINKING_LEVELS,
+  type ThinkingLevel,
+  type ToolDefinition,
+} from "./types.js";
+import { getSessionScratchDir, type WorkspaceContext } from "./workspace.js";
+
+export interface CreateSessionRuntimeOptions extends CreateRuntimeContainerOptions {
+  sessionId?: string;
+}
+
+export interface FromContainerOptions {
+  sessionId?: string;
+  /** Whether dispose() should also tear down the underlying RuntimeContainer (default: false) */
+  ownsContainer?: boolean;
+}
+
+/**
+ * Slim per-session state machine & AgentController facade backed by a modular RuntimeContainer.
+ * Supports standalone creation (`SessionRuntime.create`) as well as multi-session hosts sharing
+ * one RuntimeContainer (`SessionRuntime.fromContainer`).
+ */
+export class SessionRuntime implements AgentController {
+  readonly container: RuntimeContainer;
+  readonly config: AgentConfig;
+  readonly workspace: WorkspaceContext;
+  readonly eventBus: AgentEventBus;
+  readonly sqlite: SqliteStore;
+  readonly repo: SessionRepository;
+  readonly memory: MemoryManager;
+  readonly skills: SkillManager;
+  readonly toolRegistry: ToolRegistry;
+  readonly providerRegistry: LLMProviderRegistry;
+  readonly pluginHost: PluginHost;
+  readonly mcpManager: MCPManager;
+  readonly contextBuilder: ContextBuilder;
+  readonly compactor: ContextCompactor;
+  readonly requestPipeline: LLMRequestPipeline;
+  readonly authorizer: ToolAuthorizer;
+  readonly subAgentManager: SubAgentManager;
+
+  private readonly ownsContainer: boolean;
+  private activeSession: SessionRecord;
+  private activeProviderName: string;
+  private activeModel: string;
+  private activeThinkingLevel: ThinkingLevel;
+  private activeLoop: AgentLoop;
+  private lastObservedInputTokens?: number;
+  private disposed = false;
+
+  private constructor(container: RuntimeContainer, session: SessionRecord, ownsContainer: boolean) {
+    this.container = container;
+    this.ownsContainer = ownsContainer;
+    this.config = container.config;
+    this.workspace = container.workspace;
+    this.eventBus = new AgentEventBus();
+    this.sqlite = container.sqlite;
+    this.repo = container.repo;
+    this.memory = container.memory;
+    this.skills = container.skills;
+    this.toolRegistry = container.toolRegistry;
+    this.providerRegistry = container.providerRegistry;
+    this.pluginHost = container.pluginHost;
+    this.mcpManager = container.mcpManager;
+    this.contextBuilder = container.contextBuilder;
+    this.compactor = container.compactor;
+    this.requestPipeline = container.requestPipeline;
+    this.authorizer = new ToolAuthorizer(container.config, container.pluginHost);
+
+    this.activeSession = session;
+    this.activeProviderName = session.provider;
+    this.activeModel = session.model;
+    this.activeThinkingLevel = container.config.thinkingLevel;
+
+    this.subAgentManager = new SubAgentManager({
+      config: this.config,
+      workspace: this.workspace,
+      repo: this.repo,
+      parentEventBus: this.eventBus,
+      parentToolRegistry: this.toolRegistry,
+      providerRegistry: this.providerRegistry,
+      pluginHost: this.pluginHost,
+      requestPipeline: this.requestPipeline,
+      authorizer: this.authorizer,
+    });
+
+    if (this.config.subAgents.enabled && this.config.subAgents.maxDepth > 0) {
+      for (const tool of createSubAgentTools(this.subAgentManager, () => ({
+        parentSessionId: this.activeSession.sessionId,
+        parentDepth: this.activeSession.depth,
+        defaultProvider: this.activeProviderName,
+        defaultModel: this.activeModel,
+        defaultThinkingLevel: this.activeThinkingLevel,
+      }))) {
+        this.toolRegistry.register(tool);
+      }
+    }
+
+    this.activeLoop = this.createLoopForSession(session);
+  }
+
+  static async create(options: CreateSessionRuntimeOptions = {}): Promise<SessionRuntime> {
+    const container = await createRuntimeContainer(options);
+    return await SessionRuntime.fromContainer(container, {
+      sessionId: options.sessionId,
+      ownsContainer: true,
+    });
+  }
+
+  static async fromContainer(
+    container: RuntimeContainer,
+    options: FromContainerOptions = {},
+  ): Promise<SessionRuntime> {
+    let session: SessionRecord | null = null;
+    if (options.sessionId) {
+      session =
+        container.repo.getSession(options.sessionId) ??
+        container.repo.createSession({
+          sessionId: options.sessionId,
+          provider: container.config.defaultProvider,
+          model: container.config.defaultModel,
+        });
+    } else {
+      session = container.repo.createSession({
+        provider: container.config.defaultProvider,
+        model: container.config.defaultModel,
+      });
+    }
+
+    const runtime = new SessionRuntime(container, session, options.ownsContainer ?? false);
+    await container.pluginHost.emitSessionStart({
+      sessionId: session.sessionId,
+      workspaceId: container.workspace.workspaceId,
+    });
+    return runtime;
+  }
+
+  getSessionInfo(): SessionRecord {
+    return this.repo.getSession(this.activeSession.sessionId) ?? this.activeSession;
+  }
+
+  isRunning(): boolean {
+    return this.activeLoop.isRunning();
+  }
+
+  async prompt(text: string): Promise<void> {
+    await this.activeLoop.run(text);
+    this.activeSession = this.getSessionInfo();
+  }
+
+  steer(text: string): void {
+    this.activeLoop.steer(text);
+  }
+
+  followUp(text: string): void {
+    this.activeLoop.followUp(text);
+  }
+
+  abort(): void {
+    this.activeLoop.abort();
+    this.subAgentManager.abortAll();
+  }
+
+  async spawnSubAgent(options: SubAgentRunOptions): Promise<SubAgentRunResult> {
+    return await this.subAgentManager.spawn(options, {
+      parentSessionId: this.activeSession.sessionId,
+      parentDepth: this.activeSession.depth,
+      defaultProvider: this.activeProviderName,
+      defaultModel: this.activeModel,
+      defaultThinkingLevel: this.activeThinkingLevel,
+    });
+  }
+
+  async spawnSubAgentsParallel(tasks: SubAgentRunOptions[]): Promise<SubAgentRunResult[]> {
+    return await this.subAgentManager.spawnParallel(tasks, {
+      parentSessionId: this.activeSession.sessionId,
+      parentDepth: this.activeSession.depth,
+      defaultProvider: this.activeProviderName,
+      defaultModel: this.activeModel,
+      defaultThinkingLevel: this.activeThinkingLevel,
+    });
+  }
+
+  listSubAgents(limit = 50): SessionRecord[] {
+    return this.subAgentManager.listChildSessions(this.activeSession.sessionId, limit);
+  }
+
+  createNewSession(title?: string): SessionRecord {
+    this.assertNotRunning("create a new session");
+    const session = this.repo.createSession({
+      title,
+      provider: this.activeProviderName,
+      model: this.activeModel,
+    });
+    this.switchActiveSessionInternal(session);
+    return session;
+  }
+
+  listSessions(limit = 30): SessionRecord[] {
+    return this.repo.listSessions(limit);
+  }
+
+  switchSession(sessionId: string): SessionRecord {
+    this.assertNotRunning("switch sessions");
+    const session = this.repo.getSession(sessionId);
+    if (!session) {
+      throw new Error(
+        `Session "${sessionId}" not found in workspace "${this.workspace.workspaceRoot}"`,
+      );
+    }
+    this.switchActiveSessionInternal(session);
+    return session;
+  }
+
+  forkCurrentSession(title?: string): SessionRecord {
+    this.assertNotRunning("fork session");
+    const forked = this.repo.forkSession({
+      sourceSessionId: this.activeSession.sessionId,
+      title,
+      provider: this.activeProviderName,
+      model: this.activeModel,
+    });
+    this.switchActiveSessionInternal(forked);
+    return forked;
+  }
+
+  async compact(
+    customInstructions?: string,
+  ): Promise<{ compacted: boolean; compactedEntryCount: number; summary: string }> {
+    const sessionId = this.activeSession.sessionId;
+    this.eventBus.emit({
+      type: "compaction_start",
+      sessionId,
+      reason: "manual",
+      timestamp: new Date().toISOString(),
+    });
+
+    const provider = this.providerRegistry.get(this.activeProviderName);
+    const result = await this.compactor.compact({
+      sessionId,
+      provider,
+      model: this.activeModel,
+      keepRecentEntries: this.config.context.keepRecentEntries,
+      customInstructions,
+    });
+
+    this.lastObservedInputTokens = undefined;
+    this.activeSession = this.getSessionInfo();
+
+    this.eventBus.emit({
+      type: "compaction_end",
+      sessionId,
+      compactedEntryCount: result.compactedEntryCount,
+      summaryLength: result.summary.length,
+      timestamp: new Date().toISOString(),
+    });
+
+    return {
+      compacted: result.compacted,
+      compactedEntryCount: result.compactedEntryCount,
+      summary: result.summary,
+    };
+  }
+
+  setModel(provider: string, model: string): void {
+    this.providerRegistry.get(provider);
+    this.activeProviderName = provider;
+    this.activeModel = model;
+    this.sqlite.updateSessionState(this.activeSession.sessionId, {
+      provider,
+      model,
+    });
+    this.activeSession = this.getSessionInfo();
+  }
+
+  getThinkingLevel(): ThinkingLevel {
+    return this.activeThinkingLevel;
+  }
+
+  setThinkingLevel(level: ThinkingLevel): void {
+    if (!THINKING_LEVELS.includes(level)) {
+      throw new Error(
+        `Invalid thinking level "${level}". Expected one of: ${THINKING_LEVELS.join(", ")}`,
+      );
+    }
+    this.activeThinkingLevel = level;
+  }
+
+  listProviders(): string[] {
+    return this.providerRegistry.listConfiguredProviders();
+  }
+
+  async listModels(options?: {
+    provider?: string;
+    fetchRemote?: boolean;
+    signal?: AbortSignal;
+  }): Promise<ListedModel[]> {
+    return await this.providerRegistry.listModels(options);
+  }
+
+  listCommands(): SlashCommand[] {
+    return this.pluginHost.listCommands();
+  }
+
+  async runCommand(rawLine: string, print: (msg: string) => void): Promise<boolean> {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("/")) return false;
+
+    const withoutSlash = trimmed.slice(1);
+    const firstSpace = withoutSlash.indexOf(" ");
+    const name = (
+      firstSpace === -1 ? withoutSlash : withoutSlash.slice(0, firstSpace)
+    ).toLowerCase();
+    const args = firstSpace === -1 ? "" : withoutSlash.slice(firstSpace + 1).trim();
+
+    const cmd = this.pluginHost.getCommand(name);
+    if (!cmd) {
+      print(`Unknown command "/${name}". Type /help to see available commands.`);
+      return true;
+    }
+
+    await cmd.execute({
+      controller: this,
+      args,
+      print,
+    });
+    return true;
+  }
+
+  listTools(): ToolDefinition[] {
+    return this.toolRegistry.list();
+  }
+
+  listMcpServers(): MCPServerStatus[] {
+    return this.mcpManager.listStatus();
+  }
+
+  getFrontend(name?: string): FrontendAdapter | undefined {
+    return this.pluginHost.getFrontend(name ?? this.config.frontend);
+  }
+
+  setApprovalHandler(handler: ToolApprovalHandler | null): void {
+    this.authorizer.setApprovalHandler(handler);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.abort();
+    await this.pluginHost.emitSessionEnd({
+      sessionId: this.activeSession.sessionId,
+      workspaceId: this.workspace.workspaceId,
+    });
+    this.eventBus.clear();
+    if (this.ownsContainer) {
+      await disposeRuntimeContainer(this.container);
+    }
+  }
+
+  private assertNotRunning(action: string): void {
+    if (this.activeLoop.isRunning()) {
+      throw new Error(`Cannot ${action} while a turn is currently running. Abort first.`);
+    }
+  }
+
+  private switchActiveSessionInternal(session: SessionRecord): void {
+    this.activeSession = session;
+    this.activeProviderName = session.provider;
+    this.activeModel = session.model;
+    this.lastObservedInputTokens = undefined;
+    this.authorizer.resetSessionApprovals();
+    this.activeLoop = this.createLoopForSession(session);
+  }
+
+  private createLoopForSession(session: SessionRecord): AgentLoop {
+    const sessionId = session.sessionId;
+    const workspaceId = this.workspace.workspaceId;
+    const scratchDir = getSessionScratchDir(this.workspace, sessionId);
+
+    return new AgentLoop({
+      sessionId,
+      workspaceId,
+      workspaceRoot: this.workspace.workspaceRoot,
+      scratchDir,
+      maxInnerSteps: this.config.maxInnerSteps,
+      maxToolCallsPerTurn: this.config.maxToolCallsPerTurn,
+      maxConsecutiveToolErrors: this.config.maxConsecutiveToolErrors,
+      toolOutputMaxBytes: this.config.context.toolOutputMaxBytes,
+      toolOutputMaxLines: this.config.context.toolOutputMaxLines,
+      eventBus: this.eventBus,
+      toolRegistry: this.toolRegistry,
+      getProvider: () => ({
+        provider: this.providerRegistry.get(this.activeProviderName),
+        providerName: this.activeProviderName,
+        model: this.activeModel,
+      }),
+      buildLLMRequest: (signal: AbortSignal) =>
+        this.requestPipeline.prepare({
+          sessionId,
+          providerName: this.activeProviderName,
+          model: this.activeModel,
+          thinkingLevel: this.activeThinkingLevel,
+          tools: this.toolRegistry.toLLMSchemas(),
+          signal,
+          lastObservedInputTokens: this.lastObservedInputTokens,
+          onCompacted: () => {
+            this.lastObservedInputTokens = undefined;
+          },
+          eventBus: this.eventBus,
+        }),
+      onPersistMessage: (message: AgentMessage) => {
+        const current = this.repo.getSession(sessionId);
+        this.repo.appendMessage(sessionId, current?.activeLeafId ?? null, message);
+        if (message.role === "assistant" && message.usage?.inputTokens) {
+          this.lastObservedInputTokens =
+            message.usage.inputTokens + (message.usage.cacheReadTokens ?? 0);
+        }
+      },
+      onAfterModelCall: async (message: AgentMessage) => {
+        await this.pluginHost.runAfterModelCall(message, { sessionId, workspaceId });
+      },
+      onBeforeToolCall: (req) => this.authorizer.authorize(req),
+      onAfterToolCall: (req, result) => this.pluginHost.runAfterToolCall(req, result),
+    });
+  }
+}

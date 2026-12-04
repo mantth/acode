@@ -1,0 +1,369 @@
+import { spawn } from "node:child_process";
+import {
+  type Dirent,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, relative } from "node:path";
+import { z } from "zod";
+import type { ToolDefinition } from "../../core/types.js";
+import { resolveScopedPath } from "../../core/workspace.js";
+
+const ReadParams = z.object({
+  path: z
+    .string()
+    .describe("File path relative to workspace root (or session scratch artifact path)"),
+  offset: z.number().int().min(1).optional().describe("1-based starting line number"),
+  limit: z.number().int().min(1).max(2000).optional().describe("Maximum number of lines to read"),
+});
+
+const WriteParams = z.object({
+  path: z.string().describe("Target file path relative to workspace root"),
+  content: z.string().describe("Full file content to write"),
+});
+
+const EditParams = z.object({
+  path: z.string().describe("Target file path relative to workspace root"),
+  oldText: z.string().min(1).describe("Exact substring to replace"),
+  newText: z.string().describe("Replacement text"),
+  replaceAll: z
+    .boolean()
+    .optional()
+    .describe("Replace all occurrences instead of requiring uniqueness"),
+});
+
+const BashParams = z.object({
+  command: z.string().min(1).describe("Shell command to run inside the workspace root"),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(1000)
+    .max(300_000)
+    .optional()
+    .describe("Timeout in milliseconds (default 30000)"),
+});
+
+const GlobParams = z.object({
+  pattern: z.string().min(1).describe("Simple glob pattern like **/*.ts or src/*.json"),
+  maxResults: z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("Maximum files to return (default 100)"),
+});
+
+const GrepParams = z.object({
+  pattern: z.string().min(1).describe("Regular expression pattern to search for"),
+  path: z.string().optional().describe("Optional subdirectory or file relative to workspace"),
+  maxMatches: z
+    .number()
+    .int()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Maximum matching lines (default 50)"),
+});
+
+const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
+
+const REGEX_SPECIAL_CHARS = new Set([
+  "/",
+  ".",
+  "+",
+  "^",
+  "$",
+  "{",
+  "}",
+  "(",
+  ")",
+  "|",
+  "[",
+  "]",
+  "\\",
+]);
+
+function globToRegExp(glob: string): RegExp {
+  const normalized = glob.replace(/\\/g, "/");
+  let re = "^";
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (!ch) continue;
+    const next = normalized[i + 1];
+    if (ch === "*" && next === "*") {
+      if (normalized[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i += 1;
+      }
+    } else if (ch === "*") {
+      re += "[^/]*";
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else if (REGEX_SPECIAL_CHARS.has(ch)) {
+      re += `\\${ch}`;
+    } else {
+      re += ch;
+    }
+  }
+  re += "$";
+  return new RegExp(re);
+}
+
+function walkFiles(rootDir: string, currentDir: string, out: string[], limit: number): void {
+  if (out.length >= limit) return;
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(currentDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (out.length >= limit) return;
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      walkFiles(rootDir, `${currentDir}/${entry.name}`, out, limit);
+    } else if (entry.isFile()) {
+      out.push(`${currentDir}/${entry.name}`);
+    }
+  }
+}
+
+export function createBuiltinTools(): ToolDefinition[] {
+  const readTool: ToolDefinition<typeof ReadParams> = {
+    name: "read",
+    description:
+      "Read a text file with line numbers. Supports offset (1-based) and limit for reading slices of large files or truncated tool output artifacts.",
+    category: "read",
+    parameters: ReadParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof ReadParams>;
+      const filePath = resolveScopedPath(args.path, ctx.workspaceRoot, [ctx.scratchDir]);
+      const raw = readFileSync(filePath, "utf8");
+      const lines = raw.split("\n");
+      const start = Math.max(1, args.offset ?? 1);
+      const count = args.limit ?? 300;
+      const slice = lines.slice(start - 1, start - 1 + count);
+      const formatted = slice.map((line, idx) => `${start + idx}: ${line}`).join("\n");
+      const header = `File: ${args.path} (lines ${start}-${start + slice.length - 1} of ${lines.length})\n`;
+      return { content: `${header}${formatted}` };
+    },
+  };
+
+  const writeTool: ToolDefinition<typeof WriteParams> = {
+    name: "write",
+    description: "Create or overwrite a file inside the workspace.",
+    category: "write",
+    parameters: WriteParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof WriteParams>;
+      const filePath = resolveScopedPath(args.path, ctx.workspaceRoot);
+      mkdirSync(dirname(filePath), { recursive: true });
+      writeFileSync(filePath, args.content, "utf8");
+      const bytes = Buffer.byteLength(args.content, "utf8");
+      return { content: `Wrote ${bytes} bytes to ${args.path}` };
+    },
+  };
+
+  const editTool: ToolDefinition<typeof EditParams> = {
+    name: "edit",
+    description: "Replace exact text in an existing workspace file.",
+    category: "write",
+    parameters: EditParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof EditParams>;
+      const filePath = resolveScopedPath(args.path, ctx.workspaceRoot);
+      const content = readFileSync(filePath, "utf8");
+      const occurrences = content.split(args.oldText).length - 1;
+      if (occurrences === 0) {
+        return { content: `oldText was not found in ${args.path}`, isError: true };
+      }
+      if (occurrences > 1 && !args.replaceAll) {
+        return {
+          content: `oldText matched ${occurrences} times in ${args.path}. Provide more surrounding context or set replaceAll: true.`,
+          isError: true,
+        };
+      }
+      const updated = args.replaceAll
+        ? content.replaceAll(args.oldText, args.newText)
+        : content.replace(args.oldText, args.newText);
+      writeFileSync(filePath, updated, "utf8");
+      return {
+        content: `Updated ${args.path} (${args.replaceAll ? occurrences : 1} replacement${occurrences > 1 && args.replaceAll ? "s" : ""})`,
+      };
+    },
+  };
+
+  const bashTool: ToolDefinition<typeof BashParams> = {
+    name: "bash",
+    description: "Execute a shell command in the workspace root directory.",
+    category: "execute",
+    parameters: BashParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof BashParams>;
+      const timeoutMs = args.timeoutMs ?? 30_000;
+
+      return await new Promise((resolvePromise) => {
+        const child = spawn("bash", ["-lc", args.command], {
+          cwd: ctx.workspaceRoot,
+          env: { ...process.env, PAGER: "cat" },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+
+        let output = "";
+        let timedOut = false;
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGTERM");
+        }, timeoutMs);
+
+        const onAbort = () => {
+          child.kill("SIGTERM");
+        };
+        if (ctx.signal.aborted) {
+          child.kill("SIGTERM");
+        } else {
+          ctx.signal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        const handleData = (chunk: Buffer) => {
+          const text = chunk.toString("utf8");
+          output += text;
+          ctx.emitUpdate?.(text);
+        };
+
+        child.stdout.on("data", handleData);
+        child.stderr.on("data", handleData);
+
+        child.on("close", (code, signal) => {
+          clearTimeout(timer);
+          ctx.signal.removeEventListener("abort", onAbort);
+          const suffix = timedOut
+            ? `\n[Timed out after ${timeoutMs}ms]`
+            : signal
+              ? `\n[Terminated by signal ${signal}]`
+              : "";
+          const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
+          resolvePromise({
+            content: `${output.trimEnd()}${suffix}${exitInfo}`.trim() || "(no output)",
+            isError: timedOut || (code !== null && code !== 0),
+          });
+        });
+
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          ctx.signal.removeEventListener("abort", onAbort);
+          resolvePromise({
+            content: `Failed to start shell command: ${err.message}`,
+            isError: true,
+          });
+        });
+      });
+    },
+  };
+
+  const globTool: ToolDefinition<typeof GlobParams> = {
+    name: "glob",
+    description: "Find files in the workspace matching a glob pattern (e.g., **/*.ts).",
+    category: "read",
+    parameters: GlobParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof GlobParams>;
+      const maxResults = args.maxResults ?? 100;
+      const regex = globToRegExp(args.pattern);
+      const allFiles: string[] = [];
+      walkFiles(ctx.workspaceRoot, ctx.workspaceRoot, allFiles, 10_000);
+
+      const matched: string[] = [];
+      for (const absPath of allFiles) {
+        const rel = relative(ctx.workspaceRoot, absPath).replace(/\\/g, "/");
+        if (regex.test(rel)) {
+          matched.push(rel);
+          if (matched.length >= maxResults) break;
+        }
+      }
+
+      if (matched.length === 0) {
+        return { content: `No files matched pattern: ${args.pattern}` };
+      }
+      return { content: matched.join("\n") };
+    },
+  };
+
+  const grepTool: ToolDefinition<typeof GrepParams> = {
+    name: "grep",
+    description: "Search file contents in the workspace using a regular expression.",
+    category: "read",
+    parameters: GrepParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof GrepParams>;
+      const maxMatches = args.maxMatches ?? 50;
+      const target = args.path
+        ? resolveScopedPath(args.path, ctx.workspaceRoot)
+        : ctx.workspaceRoot;
+
+      let regex: RegExp;
+      try {
+        regex = new RegExp(args.pattern);
+      } catch (err) {
+        return {
+          content: `Invalid regex "${args.pattern}": ${err instanceof Error ? err.message : String(err)}`,
+          isError: true,
+        };
+      }
+
+      const files: string[] = [];
+      const stat = statSync(target);
+      if (stat.isFile()) {
+        files.push(target);
+      } else {
+        walkFiles(ctx.workspaceRoot, target, files, 5_000);
+      }
+
+      const matches: string[] = [];
+      for (const file of files) {
+        if (matches.length >= maxMatches) break;
+        let text: string;
+        try {
+          const st = statSync(file);
+          if (st.size > 1_000_000) continue; // Skip >1MB files
+          text = readFileSync(file, "utf8");
+        } catch {
+          continue;
+        }
+        if (text.includes("\u0000")) continue; // Skip binary files
+
+        const rel = relative(ctx.workspaceRoot, file).replace(/\\/g, "/");
+        const lines = text.split("\n");
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (line !== undefined && regex.test(line)) {
+            matches.push(`${rel}:${i + 1}: ${line.trim()}`);
+            if (matches.length >= maxMatches) break;
+          }
+        }
+      }
+
+      if (matches.length === 0) {
+        return { content: `No matches found for pattern: ${args.pattern}` };
+      }
+      return { content: matches.join("\n") };
+    },
+  };
+
+  return [
+    readTool as unknown as ToolDefinition,
+    writeTool as unknown as ToolDefinition,
+    editTool as unknown as ToolDefinition,
+    bashTool as unknown as ToolDefinition,
+    globTool as unknown as ToolDefinition,
+    grepTool as unknown as ToolDefinition,
+  ];
+}

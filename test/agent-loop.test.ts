@@ -1,0 +1,426 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { AgentLoop } from "../src/core/agent-loop.js";
+import { AgentEventBus } from "../src/core/event-bus.js";
+import type { AgentEvent, AgentMessage } from "../src/core/types.js";
+import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
+import { ToolRegistry } from "../src/tools/registry.js";
+
+function createScriptedProvider(
+  scripts: Array<(req: LLMRequest) => LLMStreamEvent[]>,
+): LLMProvider & { calls: LLMRequest[] } {
+  const calls: LLMRequest[] = [];
+  let idx = 0;
+  return {
+    name: "scripted",
+    protocol: "mock",
+    calls,
+    async *stream(req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+      calls.push(req);
+      const script = scripts[idx++];
+      if (!script) {
+        yield { type: "text_delta", delta: "done" };
+        yield { type: "done", stopReason: "stop" };
+        return;
+      }
+      for (const ev of script(req)) {
+        yield ev;
+      }
+    },
+  };
+}
+
+describe("AgentLoop (pi-style two-layer loop)", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const d of tempDirs.splice(0)) {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  function makeTempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), "ateam-loop-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it("executes inner loop tool calls and outer loop follow-up turns", async () => {
+    const dir = makeTempDir();
+    const eventBus = new AgentEventBus();
+    const events: AgentEvent[] = [];
+    eventBus.subscribe((e) => {
+      events.push(e);
+    });
+
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register({
+      name: "add",
+      description: "Add two numbers",
+      category: "read",
+      parameters: z.object({ a: z.number(), b: z.number() }),
+      async execute(args) {
+        const a = Number(args.a);
+        const b = Number(args.b);
+        return { content: String(a + b) };
+      },
+    });
+
+    const history: AgentMessage[] = [];
+    const provider = createScriptedProvider([
+      // Turn 1, Step 1: call tool
+      () => [
+        { type: "thinking_delta", delta: "Computing sum" },
+        { type: "tool_call_complete", id: "tc_1", name: "add", arguments: { a: 2, b: 3 } },
+        {
+          type: "done",
+          stopReason: "tool_use",
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        },
+      ],
+      // Turn 1, Step 2: respond using tool output
+      () => [
+        { type: "text_delta", delta: "The sum is 5." },
+        {
+          type: "done",
+          stopReason: "stop",
+          usage: { inputTokens: 20, outputTokens: 6, totalTokens: 26 },
+        },
+      ],
+      // Turn 2 (queued follow-up): final reply
+      () => [
+        { type: "text_delta", delta: "Follow-up handled!" },
+        {
+          type: "done",
+          stopReason: "stop",
+          usage: { inputTokens: 25, outputTokens: 4, totalTokens: 29 },
+        },
+      ],
+    ]);
+
+    const loop = new AgentLoop({
+      sessionId: "sess_1",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 10,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    // Queue a follow-up turn while first turn is running
+    eventBus.subscribe((ev) => {
+      if (ev.type === "tool_end" && ev.toolCallId === "tc_1") {
+        loop.followUp("Now say follow-up handled");
+      }
+    });
+
+    await loop.run("What is 2 + 3?");
+
+    expect(provider.calls).toHaveLength(3);
+    const turnEnds = events.filter((e) => e.type === "turn_end");
+    expect(turnEnds).toHaveLength(2);
+    const agentEnd = events.find((e) => e.type === "agent_end");
+    expect(agentEnd?.type === "agent_end" && agentEnd.totalTurns).toBe(2);
+    expect(history.some((m) => m.role === "tool")).toBe(true);
+  });
+
+  it("supports mid-turn steering: skips remaining tools and redirects LLM immediately", async () => {
+    const dir = makeTempDir();
+    const eventBus = new AgentEventBus();
+    const events: AgentEvent[] = [];
+    eventBus.subscribe((e) => {
+      events.push(e);
+    });
+
+    const executedTools: string[] = [];
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register({
+      name: "step_one",
+      description: "First step",
+      category: "read",
+      async execute() {
+        executedTools.push("step_one");
+        return { content: "step_one_ok" };
+      },
+    });
+    toolRegistry.register({
+      name: "step_two",
+      description: "Second step (should be skipped by steering)",
+      category: "read",
+      async execute() {
+        executedTools.push("step_two");
+        return { content: "step_two_ok" };
+      },
+    });
+
+    const history: AgentMessage[] = [];
+    const provider = createScriptedProvider([
+      () => [
+        { type: "tool_call_complete", id: "tc_a", name: "step_one", arguments: {} },
+        { type: "tool_call_complete", id: "tc_b", name: "step_two", arguments: {} },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      () => [
+        { type: "text_delta", delta: "Redirected per steering." },
+        { type: "done", stopReason: "stop" },
+      ],
+    ]);
+
+    const loop = new AgentLoop({
+      sessionId: "sess_steer",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 10,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    // Inject steering while step_one completes
+    eventBus.subscribe((ev) => {
+      if (ev.type === "tool_end" && ev.toolName === "step_one") {
+        loop.steer("Stop and do something else instead!");
+      }
+    });
+
+    await loop.run("Run both steps");
+
+    expect(executedTools).toEqual(["step_one"]);
+    const steeringEvent = events.find((e) => e.type === "steering_injected");
+    expect(steeringEvent?.type === "steering_injected" && steeringEvent.skippedToolCalls).toBe(1);
+
+    // Ensure skipped tool_result was still recorded so tool_call/tool_result pairing stays valid
+    const toolMsg = history.find((m) => m.role === "tool");
+    expect(toolMsg?.content).toHaveLength(2);
+    const secondResult = toolMsg?.content[1];
+    expect(secondResult?.type === "tool_result" && secondResult.isError).toBe(true);
+  });
+
+  it("truncates oversized tool output and spills full text to session scratch file", async () => {
+    const dir = makeTempDir();
+    const scratchDir = join(dir, "scratch");
+    const eventBus = new AgentEventBus();
+    const toolRegistry = new ToolRegistry();
+    const bigText = Array.from({ length: 300 }, (_, i) => `line-${i + 1}: ${"x".repeat(40)}`).join(
+      "\n",
+    );
+
+    toolRegistry.register({
+      name: "big_output",
+      description: "Returns large text",
+      category: "read",
+      async execute() {
+        return { content: bigText };
+      },
+    });
+
+    const history: AgentMessage[] = [];
+    const provider = createScriptedProvider([
+      () => [
+        { type: "tool_call_complete", id: "tc_big", name: "big_output", arguments: {} },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      () => [
+        { type: "text_delta", delta: "Saw truncated output." },
+        { type: "done", stopReason: "stop" },
+      ],
+    ]);
+
+    const loop = new AgentLoop({
+      sessionId: "sess_big",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir,
+      maxInnerSteps: 5,
+      toolOutputMaxBytes: 1024,
+      toolOutputMaxLines: 40,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    await loop.run("Get big output");
+
+    const toolMsg = history.find((m) => m.role === "tool");
+    const block = toolMsg?.content[0];
+    expect(block?.type).toBe("tool_result");
+    if (block?.type === "tool_result") {
+      expect(block.truncated).toBe(true);
+      expect(block.artifactPath).toBeTruthy();
+      if (block.artifactPath) {
+        expect(readFileSync(block.artifactPath, "utf8")).toBe(bigText);
+      }
+    }
+  });
+
+  it("supports unlimited maxInnerSteps (0) and enforces maxToolCallsPerTurn with valid tool_result pairing", async () => {
+    const dir = makeTempDir();
+    const eventBus = new AgentEventBus();
+    const events: AgentEvent[] = [];
+    eventBus.subscribe((e) => {
+      events.push(e);
+    });
+
+    const executed: string[] = [];
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register({
+      name: "noop",
+      description: "No-op tool",
+      category: "read",
+      async execute(args) {
+        executed.push(String(args.n));
+        return { content: `ok:${String(args.n)}` };
+      },
+    });
+
+    const history: AgentMessage[] = [];
+    const provider = createScriptedProvider([
+      () => [
+        { type: "tool_call_complete", id: "c1", name: "noop", arguments: { n: 1 } },
+        { type: "tool_call_complete", id: "c2", name: "noop", arguments: { n: 2 } },
+        { type: "tool_call_complete", id: "c3", name: "noop", arguments: { n: 3 } },
+        { type: "done", stopReason: "tool_use" },
+      ],
+    ]);
+
+    const loop = new AgentLoop({
+      sessionId: "sess_cap",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 0, // unlimited steps
+      maxToolCallsPerTurn: 2, // cap individual tool calls to 2
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    await loop.run("Run 3 tools");
+
+    expect(executed).toEqual(["1", "2"]);
+    const toolMsg = history.find((m) => m.role === "tool");
+    expect(toolMsg?.content).toHaveLength(3);
+    const third = toolMsg?.content[2];
+    expect(third?.type === "tool_result" && third.isError).toBe(true);
+    expect(third?.type === "tool_result" && third.content).toContain("maximum tool calls per turn");
+
+    const turnEnd = events.find((e) => e.type === "turn_end");
+    expect(turnEnd?.type === "turn_end" && turnEnd.stopReason).toBe("length");
+  });
+
+  it("triggers maxConsecutiveToolErrors circuit breaker and resets counter after a successful tool", async () => {
+    const dir = makeTempDir();
+    const eventBus = new AgentEventBus();
+    const events: AgentEvent[] = [];
+    eventBus.subscribe((e) => {
+      events.push(e);
+    });
+
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register({
+      name: "flaky",
+      description: "Succeeds or fails based on ok flag",
+      category: "read",
+      async execute(args) {
+        if (args.ok) return { content: "ok" };
+        return { content: "boom", isError: true };
+      },
+    });
+
+    const history: AgentMessage[] = [];
+    const provider = createScriptedProvider([
+      // Step 1: fail -> succeed (resets consecutive errors back to 0!)
+      () => [
+        { type: "tool_call_complete", id: "f1", name: "flaky", arguments: { ok: false } },
+        { type: "tool_call_complete", id: "s1", name: "flaky", arguments: { ok: true } },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      // Step 2: fail -> fail (hits breaker=2) -> third call skipped
+      () => [
+        { type: "tool_call_complete", id: "f2", name: "flaky", arguments: { ok: false } },
+        { type: "tool_call_complete", id: "f3", name: "flaky", arguments: { ok: false } },
+        { type: "tool_call_complete", id: "s2", name: "flaky", arguments: { ok: true } },
+        { type: "done", stopReason: "tool_use" },
+      ],
+    ]);
+
+    const loop = new AgentLoop({
+      sessionId: "sess_breaker",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 0,
+      maxConsecutiveToolErrors: 2,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    await loop.run("Test circuit breaker");
+
+    expect(provider.calls).toHaveLength(2);
+    const infoEv = events.find((e) => e.type === "info" && e.message.includes("Circuit breaker"));
+    expect(infoEv).toBeDefined();
+    const turnEnd = events.find((e) => e.type === "turn_end");
+    expect(turnEnd?.type === "turn_end" && turnEnd.stopReason).toBe("error");
+  });
+});
