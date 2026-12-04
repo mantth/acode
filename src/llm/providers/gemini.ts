@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type StopReason, type TokenUsage, thinkingLevelToBudgetTokens } from "../../core/types.js";
+import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../types.js";
 
@@ -216,10 +217,7 @@ export class GeminiProvider implements LLMProvider {
     });
 
     if (!response.ok) {
-      const errorText = await response.text().catch(() => "");
-      throw new Error(
-        `[${this.name}] HTTP ${response.status} ${response.statusText}: ${errorText.slice(0, 600)}`,
-      );
+      throw await createLLMHttpError(this.name, response);
     }
 
     if (!response.body) {

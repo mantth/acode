@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { computeRetryDelayMs, isRetryableLLMError, sleepWithAbort } from "../llm/retry.js";
 import type { LLMProvider, LLMRequest } from "../llm/types.js";
 import { guardToolOutput } from "../tools/output-guard.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -26,6 +27,14 @@ export interface AgentLoopDependencies {
   maxToolCallsPerTurn?: number;
   /** Stop turn after N consecutive failed tool executions (0 or undefined = disabled) */
   maxConsecutiveToolErrors?: number;
+  /** Maximum concurrent read-only tool calls within one step (default: 6; 1 = sequential) */
+  maxParallelTools?: number;
+  /** Maximum automatic retry attempts for transient LLM errors (default: 3; 0 = disabled) */
+  llmMaxRetries?: number;
+  /** Initial backoff delay in ms before first LLM retry (default: 1000) */
+  llmRetryBaseDelayMs?: number;
+  /** Maximum backoff delay cap in ms for LLM retries (default: 15000) */
+  llmRetryMaxDelayMs?: number;
   toolOutputMaxBytes: number;
   toolOutputMaxLines: number;
   eventBus: AgentEventBus;
@@ -187,6 +196,14 @@ export class AgentLoop {
         ? this.deps.maxConsecutiveToolErrors
         : 0;
 
+    const maxParallelTools = Math.max(1, this.deps.maxParallelTools ?? 6);
+    const llmMaxRetries = Math.max(0, this.deps.llmMaxRetries ?? 3);
+    const llmRetryBaseDelayMs = Math.max(0, this.deps.llmRetryBaseDelayMs ?? 1_000);
+    const llmRetryMaxDelayMs = Math.max(
+      llmRetryBaseDelayMs,
+      this.deps.llmRetryMaxDelayMs ?? 15_000,
+    );
+
     let aggregateUsage: TokenUsage | undefined;
     let lastStopReason: StopReason = "stop";
     let totalToolCalls = 0;
@@ -218,75 +235,108 @@ export class AgentLoop {
       let stepUsage: TokenUsage | undefined;
       let stepStopReason: StopReason = "stop";
 
-      try {
-        for await (const ev of provider.stream(request)) {
+      for (let attempt = 0; ; attempt++) {
+        let hasEmittedOutput = false;
+        try {
+          for await (const ev of provider.stream(request)) {
+            if (signal.aborted) {
+              stepStopReason = "aborted";
+              break;
+            }
+
+            switch (ev.type) {
+              case "thinking_delta":
+                hasEmittedOutput = true;
+                thinkingAcc += ev.delta;
+                eventBus.emit({
+                  type: "thinking_delta",
+                  sessionId,
+                  messageId,
+                  delta: ev.delta,
+                });
+                break;
+              case "thinking_signature":
+                thinkingSignature = ev.signature;
+                break;
+              case "text_delta":
+                hasEmittedOutput = true;
+                textAcc += ev.delta;
+                eventBus.emit({
+                  type: "message_delta",
+                  sessionId,
+                  messageId,
+                  delta: ev.delta,
+                });
+                break;
+              case "tool_call_delta":
+                hasEmittedOutput = true;
+                eventBus.emit({
+                  type: "tool_call_delta",
+                  sessionId,
+                  messageId,
+                  toolCallId: ev.id ?? `call_${ev.index}`,
+                  toolName: ev.name ?? "",
+                  argumentsDelta: ev.argumentsDelta,
+                });
+                break;
+              case "tool_call_complete":
+                hasEmittedOutput = true;
+                toolCalls.push({
+                  type: "tool_call",
+                  id: ev.id,
+                  name: ev.name,
+                  arguments: ev.arguments,
+                });
+                break;
+              case "usage":
+                stepUsage = {
+                  inputTokens: ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0,
+                  outputTokens: ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0,
+                  cacheReadTokens: ev.usage.cacheReadTokens ?? stepUsage?.cacheReadTokens,
+                  cacheWriteTokens: ev.usage.cacheWriteTokens ?? stepUsage?.cacheWriteTokens,
+                  totalTokens:
+                    ev.usage.totalTokens ??
+                    (ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0) +
+                      (ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0),
+                };
+                break;
+              case "done":
+                stepStopReason = ev.stopReason;
+                if (ev.usage) stepUsage = ev.usage;
+                break;
+            }
+          }
+          break;
+        } catch (err) {
           if (signal.aborted) {
             stepStopReason = "aborted";
             break;
           }
 
-          switch (ev.type) {
-            case "thinking_delta":
-              thinkingAcc += ev.delta;
-              eventBus.emit({
-                type: "thinking_delta",
-                sessionId,
-                messageId,
-                delta: ev.delta,
-              });
+          const decision = isRetryableLLMError(err);
+          if (!hasEmittedOutput && decision.retryable && attempt < llmMaxRetries) {
+            const nextAttempt = attempt + 1;
+            const delayMs = computeRetryDelayMs(nextAttempt, {
+              baseDelayMs: llmRetryBaseDelayMs,
+              maxDelayMs: llmRetryMaxDelayMs,
+              retryAfterMs: decision.retryAfterMs,
+            });
+            const statusTag = decision.statusCode ? `HTTP ${decision.statusCode}` : "network error";
+            const delayLabel = `${(delayMs / 1000).toFixed(1)}s`;
+            eventBus.emit({
+              type: "info",
+              sessionId,
+              message: `LLM request failed (${statusTag}), retrying in ${delayLabel} (attempt ${nextAttempt}/${llmMaxRetries})...`,
+              timestamp: new Date().toISOString(),
+            });
+            await sleepWithAbort(delayMs, signal);
+            if (signal.aborted) {
+              stepStopReason = "aborted";
               break;
-            case "thinking_signature":
-              thinkingSignature = ev.signature;
-              break;
-            case "text_delta":
-              textAcc += ev.delta;
-              eventBus.emit({
-                type: "message_delta",
-                sessionId,
-                messageId,
-                delta: ev.delta,
-              });
-              break;
-            case "tool_call_delta":
-              eventBus.emit({
-                type: "tool_call_delta",
-                sessionId,
-                messageId,
-                toolCallId: ev.id ?? `call_${ev.index}`,
-                toolName: ev.name ?? "",
-                argumentsDelta: ev.argumentsDelta,
-              });
-              break;
-            case "tool_call_complete":
-              toolCalls.push({
-                type: "tool_call",
-                id: ev.id,
-                name: ev.name,
-                arguments: ev.arguments,
-              });
-              break;
-            case "usage":
-              stepUsage = {
-                inputTokens: ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0,
-                outputTokens: ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0,
-                cacheReadTokens: ev.usage.cacheReadTokens ?? stepUsage?.cacheReadTokens,
-                cacheWriteTokens: ev.usage.cacheWriteTokens ?? stepUsage?.cacheWriteTokens,
-                totalTokens:
-                  ev.usage.totalTokens ??
-                  (ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0) +
-                    (ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0),
-              };
-              break;
-            case "done":
-              stepStopReason = ev.stopReason;
-              if (ev.usage) stepUsage = ev.usage;
-              break;
+            }
+            continue;
           }
-        }
-      } catch (err) {
-        if (signal.aborted) {
-          stepStopReason = "aborted";
-        } else {
+
           const errorMsg = err instanceof Error ? err.message : String(err);
           eventBus.emit({
             type: "error",
@@ -353,9 +403,12 @@ export class AgentLoop {
         let hitConsecutiveErrorLimit = false;
         let skippedCount = 0;
 
-        for (let i = 0; i < toolCalls.length; i++) {
+        for (let i = 0; i < toolCalls.length; ) {
           const tc = toolCalls[i];
-          if (!tc) continue;
+          if (!tc) {
+            i++;
+            continue;
+          }
 
           if (signal.aborted) {
             toolResults.push({
@@ -365,6 +418,7 @@ export class AgentLoop {
               content: "Skipped: execution aborted by user.",
               isError: true,
             });
+            i++;
             continue;
           }
 
@@ -377,6 +431,7 @@ export class AgentLoop {
               content: `Skipped: reached maximum tool calls per turn (${maxToolCalls}).`,
               isError: true,
             });
+            i++;
             continue;
           }
 
@@ -388,6 +443,7 @@ export class AgentLoop {
               content: `Skipped: circuit breaker triggered after ${consecutiveToolErrors} consecutive tool errors.`,
               isError: true,
             });
+            i++;
             continue;
           }
 
@@ -400,7 +456,51 @@ export class AgentLoop {
               content: "Skipped because user sent a mid-turn steering message.",
               isError: true,
             });
+            i++;
             continue;
+          }
+
+          // Batch consecutive read-only tool calls for bounded parallel execution
+          if (maxParallelTools > 1 && this.isParallelSafeToolCall(tc)) {
+            let end = i + 1;
+            const remainingBudget =
+              maxToolCalls > 0 ? Math.max(1, maxToolCalls - totalToolCalls) : toolCalls.length - i;
+            while (end < toolCalls.length && end - i < remainingBudget) {
+              const candidate = toolCalls[end];
+              if (!candidate || !this.isParallelSafeToolCall(candidate)) break;
+              end++;
+            }
+
+            if (end - i > 1) {
+              const batch = toolCalls.slice(i, end);
+              totalToolCalls += batch.length;
+              const batchResults = await this.executeToolsConcurrently(
+                batch,
+                signal,
+                maxParallelTools,
+              );
+              for (const resultBlock of batchResults) {
+                toolResults.push(resultBlock);
+                if (resultBlock.isError) {
+                  consecutiveToolErrors++;
+                  if (maxConsecutiveErrors > 0 && consecutiveToolErrors >= maxConsecutiveErrors) {
+                    hitConsecutiveErrorLimit = true;
+                  }
+                } else {
+                  consecutiveToolErrors = 0;
+                }
+              }
+
+              if (
+                !hitConsecutiveErrorLimit &&
+                this.steeringQueue.length > 0 &&
+                end < toolCalls.length
+              ) {
+                steeredMidBatch = true;
+              }
+              i = end;
+              continue;
+            }
           }
 
           totalToolCalls++;
@@ -424,6 +524,7 @@ export class AgentLoop {
           ) {
             steeredMidBatch = true;
           }
+          i++;
         }
 
         const toolMessage: AgentMessage = {
@@ -494,6 +595,35 @@ export class AgentLoop {
       skippedToolCalls,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  private isParallelSafeToolCall(tc: ToolCallContentBlock): boolean {
+    const toolDef = this.deps.toolRegistry.get(tc.name);
+    if (!toolDef) return false;
+    return toolDef.category === "read" || toolDef.name === "memory_search";
+  }
+
+  private async executeToolsConcurrently(
+    batch: ToolCallContentBlock[],
+    signal: AbortSignal,
+    maxConcurrency: number,
+  ): Promise<ToolResultContentBlock[]> {
+    const results: ToolResultContentBlock[] = new Array(batch.length);
+    const workerCount = Math.min(Math.max(1, maxConcurrency), batch.length);
+    let nextIndex = 0;
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const idx = nextIndex++;
+        if (idx >= batch.length) return;
+        const tc = batch[idx];
+        if (!tc) return;
+        results[idx] = await this.executeSingleTool(tc, signal);
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return results;
   }
 
   private async executeSingleTool(

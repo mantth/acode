@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AgentLoop } from "../src/core/agent-loop.js";
 import { AgentEventBus } from "../src/core/event-bus.js";
 import type { AgentEvent, AgentMessage } from "../src/core/types.js";
+import { computeRetryDelayMs, LLMHttpError, parseRetryAfterMs } from "../src/llm/retry.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 
@@ -153,7 +154,7 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
     toolRegistry.register({
       name: "step_one",
       description: "First step",
-      category: "read",
+      category: "execute",
       async execute() {
         executedTools.push("step_one");
         return { content: "step_one_ok" };
@@ -162,7 +163,7 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
     toolRegistry.register({
       name: "step_two",
       description: "Second step (should be skipped by steering)",
-      category: "read",
+      category: "execute",
       async execute() {
         executedTools.push("step_two");
         return { content: "step_two_ok" };
@@ -422,5 +423,278 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
     expect(infoEv).toBeDefined();
     const turnEnd = events.find((e) => e.type === "turn_end");
     expect(turnEnd?.type === "turn_end" && turnEnd.stopReason).toBe("error");
+  });
+
+  it("retries transient LLM errors (429/503) with backoff and does not retry 401 or mid-stream failures", async () => {
+    expect(parseRetryAfterMs("2")).toBe(2000);
+    expect(computeRetryDelayMs(2, { baseDelayMs: 500, maxDelayMs: 5000, random: () => 0 })).toBe(
+      1000,
+    );
+    expect(computeRetryDelayMs(1, { baseDelayMs: 500, maxDelayMs: 5000, retryAfterMs: 2500 })).toBe(
+      2500,
+    );
+
+    const dir = makeTempDir();
+    const eventBus = new AgentEventBus();
+    const events: AgentEvent[] = [];
+    eventBus.subscribe((e) => {
+      events.push(e);
+    });
+
+    const toolRegistry = new ToolRegistry();
+    const history: AgentMessage[] = [];
+    let attemptCount = 0;
+
+    const flakyProvider: LLMProvider = {
+      name: "flaky-llm",
+      protocol: "mock",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        attemptCount++;
+        if (attemptCount === 1) {
+          throw new LLMHttpError({
+            provider: "flaky-llm",
+            statusCode: 429,
+            statusText: "Too Many Requests",
+            retryAfterMs: 5,
+          });
+        }
+        if (attemptCount === 2) {
+          throw new LLMHttpError({
+            provider: "flaky-llm",
+            statusCode: 503,
+            statusText: "Service Unavailable",
+          });
+        }
+        yield { type: "text_delta", delta: "Recovered after retries!" };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+
+    const loop = new AgentLoop({
+      sessionId: "sess_retry",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      llmMaxRetries: 3,
+      llmRetryBaseDelayMs: 5,
+      llmRetryMaxDelayMs: 20,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider: flakyProvider, providerName: "flaky-llm", model: "m1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "m1",
+        messages: [...history],
+        tools: [],
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    await loop.run("Hello");
+    expect(attemptCount).toBe(3);
+    const retryInfos = events.filter((e) => e.type === "info" && e.message.includes("retrying"));
+    expect(retryInfos).toHaveLength(2);
+    expect(
+      history.some(
+        (m) =>
+          m.role === "assistant" &&
+          m.content.some((b) => b.type === "text" && b.text === "Recovered after retries!"),
+      ),
+    ).toBe(true);
+
+    // Non-retryable 401 should fail immediately on first attempt
+    let authAttempts = 0;
+    const authFailProvider: LLMProvider = {
+      name: "auth-fail",
+      protocol: "mock",
+      stream(): AsyncIterable<LLMStreamEvent> {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                authAttempts++;
+                throw new LLMHttpError({
+                  provider: "auth-fail",
+                  statusCode: 401,
+                  statusText: "Unauthorized",
+                });
+              },
+            };
+          },
+        };
+      },
+    };
+    const authLoop = new AgentLoop({
+      sessionId: "sess_auth_fail",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      llmMaxRetries: 3,
+      llmRetryBaseDelayMs: 5,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus: new AgentEventBus(),
+      toolRegistry,
+      getProvider: () => ({ provider: authFailProvider, providerName: "auth-fail", model: "m1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: [], tools: [], signal }),
+      onPersistMessage: () => {},
+    });
+    await authLoop.run("Hi");
+    expect(authAttempts).toBe(1);
+
+    // Mid-stream failure after partial output must NOT retry (prevents duplicate text)
+    let midStreamAttempts = 0;
+    const midStreamProvider: LLMProvider = {
+      name: "mid-stream",
+      protocol: "mock",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        midStreamAttempts++;
+        yield { type: "text_delta", delta: "partial " };
+        throw new Error("socket hang up");
+      },
+    };
+    const midLoop = new AgentLoop({
+      sessionId: "sess_mid_stream",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      llmMaxRetries: 3,
+      llmRetryBaseDelayMs: 5,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus: new AgentEventBus(),
+      toolRegistry,
+      getProvider: () => ({
+        provider: midStreamProvider,
+        providerName: "mid-stream",
+        model: "m1",
+      }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: [], tools: [], signal }),
+      onPersistMessage: () => {},
+    });
+    await midLoop.run("Hi");
+    expect(midStreamAttempts).toBe(1);
+  });
+
+  it("executes consecutive read-only tool calls in parallel while keeping mutating calls sequential and preserving result order", async () => {
+    const dir = makeTempDir();
+    const eventBus = new AgentEventBus();
+    const toolRegistry = new ToolRegistry();
+
+    let activeReads = 0;
+    let peakParallelReads = 0;
+    let writeSawConcurrentActivity = false;
+
+    toolRegistry.register({
+      name: "slow_read",
+      description: "Read-only mock tool",
+      category: "read",
+      async execute(args) {
+        activeReads++;
+        peakParallelReads = Math.max(peakParallelReads, activeReads);
+        await new Promise((r) => setTimeout(r, Number(args.delayMs ?? 30)));
+        activeReads--;
+        return { content: `read:${String(args.id)}` };
+      },
+    });
+
+    toolRegistry.register({
+      name: "slow_write",
+      description: "Mutating mock tool",
+      category: "write",
+      async execute(args) {
+        if (activeReads > 0) {
+          writeSawConcurrentActivity = true;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+        return { content: `write:${String(args.id)}` };
+      },
+    });
+
+    const history: AgentMessage[] = [];
+    const provider = createScriptedProvider([
+      () => [
+        {
+          type: "tool_call_complete",
+          id: "c1",
+          name: "slow_read",
+          arguments: { id: "1", delayMs: 40 },
+        },
+        {
+          type: "tool_call_complete",
+          id: "c2",
+          name: "slow_read",
+          arguments: { id: "2", delayMs: 20 },
+        },
+        {
+          type: "tool_call_complete",
+          id: "c3",
+          name: "slow_read",
+          arguments: { id: "3", delayMs: 30 },
+        },
+        { type: "tool_call_complete", id: "c4", name: "slow_write", arguments: { id: "W" } },
+        {
+          type: "tool_call_complete",
+          id: "c5",
+          name: "slow_read",
+          arguments: { id: "4", delayMs: 25 },
+        },
+        {
+          type: "tool_call_complete",
+          id: "c6",
+          name: "slow_read",
+          arguments: { id: "5", delayMs: 10 },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      () => [
+        { type: "text_delta", delta: "All done" },
+        { type: "done", stopReason: "stop" },
+      ],
+    ]);
+
+    const loop = new AgentLoop({
+      sessionId: "sess_parallel",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxParallelTools: 4,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    await loop.run("Run parallel reads and a write");
+
+    expect(peakParallelReads).toBeGreaterThanOrEqual(2);
+    expect(writeSawConcurrentActivity).toBe(false);
+
+    const toolMsg = history.find((m) => m.role === "tool");
+    const resultIds = toolMsg?.content
+      .filter((b) => b.type === "tool_result")
+      .map((b) => `${b.toolCallId}:${b.content}`);
+    expect(resultIds).toEqual([
+      "c1:read:1",
+      "c2:read:2",
+      "c3:read:3",
+      "c4:write:W",
+      "c5:read:4",
+      "c6:read:5",
+    ]);
   });
 });

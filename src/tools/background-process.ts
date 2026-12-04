@@ -1,0 +1,448 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import type { ToolDefinition } from "../core/types.js";
+
+export type BackgroundProcessStatus = "running" | "exited";
+
+export interface BackgroundProcessSnapshot {
+  id: string;
+  command: string;
+  cwd: string;
+  pid?: number;
+  status: BackgroundProcessStatus;
+  exitCode: number | null;
+  exitSignal: NodeJS.Signals | null;
+  startedAt: string;
+  endedAt?: string;
+  outputBytes: number;
+}
+
+interface ManagedBackgroundProcess {
+  id: string;
+  command: string;
+  cwd: string;
+  child: ChildProcessWithoutNullStreams;
+  status: BackgroundProcessStatus;
+  exitCode: number | null;
+  exitSignal: NodeJS.Signals | null;
+  startedAt: string;
+  endedAt?: string;
+  output: string;
+  /** Byte/char offset already consumed by incremental readOutput calls */
+  readCursor: number;
+  /** Number of leading chars dropped when buffer exceeded maxBufferChars */
+  droppedChars: number;
+  waiters: Set<() => void>;
+}
+
+const MAX_BUFFER_CHARS = 256 * 1024;
+const MAX_RUNNING_PROCESSES = 12;
+const MAX_TRACKED_PROCESSES = 32;
+
+function killProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (pid && process.platform !== "win32") {
+    try {
+      // Negative PID signals the entire process group created with detached: true
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Fall through to direct child kill
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Process already exited
+  }
+}
+
+/**
+ * Manages long-running background shell processes (dev servers, watchers, tunnels)
+ * with incremental log reading, stdin interaction, process-group cleanup, and automatic
+ * teardown on RuntimeContainer disposal.
+ */
+export class BackgroundProcessManager {
+  private readonly processes = new Map<string, ManagedBackgroundProcess>();
+
+  private notifyWaiters(entry: ManagedBackgroundProcess): void {
+    for (const wake of entry.waiters) {
+      wake();
+    }
+    entry.waiters.clear();
+  }
+
+  private pruneOldExited(): void {
+    if (this.processes.size < MAX_TRACKED_PROCESSES) return;
+    for (const [id, entry] of this.processes) {
+      if (entry.status === "exited") {
+        this.processes.delete(id);
+        if (this.processes.size < MAX_TRACKED_PROCESSES) break;
+      }
+    }
+  }
+
+  private toSnapshot(entry: ManagedBackgroundProcess): BackgroundProcessSnapshot {
+    return {
+      id: entry.id,
+      command: entry.command,
+      cwd: entry.cwd,
+      pid: entry.child.pid,
+      status: entry.status,
+      exitCode: entry.exitCode,
+      exitSignal: entry.exitSignal,
+      startedAt: entry.startedAt,
+      endedAt: entry.endedAt,
+      outputBytes: Buffer.byteLength(entry.output, "utf8"),
+    };
+  }
+
+  async start(params: {
+    command: string;
+    cwd: string;
+    waitMs?: number;
+  }): Promise<{ snapshot: BackgroundProcessSnapshot; initialOutput: string }> {
+    const runningCount = [...this.processes.values()].filter((p) => p.status === "running").length;
+    if (runningCount >= MAX_RUNNING_PROCESSES) {
+      throw new Error(
+        `Maximum concurrent background processes (${MAX_RUNNING_PROCESSES}) reached. Stop an existing task first.`,
+      );
+    }
+
+    this.pruneOldExited();
+
+    const id = `bg_${randomBytes(4).toString("hex")}`;
+    const child = spawn("bash", ["-lc", params.command], {
+      cwd: params.cwd,
+      env: { ...process.env, PAGER: "cat" },
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+
+    const entry: ManagedBackgroundProcess = {
+      id,
+      command: params.command,
+      cwd: params.cwd,
+      child,
+      status: "running",
+      exitCode: null,
+      exitSignal: null,
+      startedAt: new Date().toISOString(),
+      output: "",
+      readCursor: 0,
+      droppedChars: 0,
+      waiters: new Set(),
+    };
+
+    const appendOutput = (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      entry.output += text;
+      if (entry.output.length > MAX_BUFFER_CHARS) {
+        const overflow = entry.output.length - MAX_BUFFER_CHARS;
+        entry.output = entry.output.slice(overflow);
+        entry.droppedChars += overflow;
+      }
+      this.notifyWaiters(entry);
+    };
+
+    child.stdout.on("data", appendOutput);
+    child.stderr.on("data", appendOutput);
+
+    child.on("close", (code, signal) => {
+      entry.status = "exited";
+      entry.exitCode = code;
+      entry.exitSignal = signal;
+      entry.endedAt = new Date().toISOString();
+      this.notifyWaiters(entry);
+    });
+
+    child.on("error", (err) => {
+      entry.output += `\n[Process error: ${err.message}]\n`;
+      entry.status = "exited";
+      entry.exitCode = -1;
+      entry.endedAt = new Date().toISOString();
+      this.notifyWaiters(entry);
+    });
+
+    this.processes.set(id, entry);
+
+    const waitMs = Math.min(5_000, Math.max(0, params.waitMs ?? 300));
+    if (waitMs > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          entry.waiters.delete(onEvent);
+          resolve();
+        }, waitMs);
+        const onEvent = () => {
+          if (entry.status === "exited") {
+            clearTimeout(timer);
+            entry.waiters.delete(onEvent);
+            resolve();
+          }
+        };
+        if (entry.status === "exited") {
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
+        entry.waiters.add(onEvent);
+      });
+    }
+
+    const initialOutput = entry.output;
+    entry.readCursor = entry.droppedChars + entry.output.length;
+
+    return {
+      snapshot: this.toSnapshot(entry),
+      initialOutput,
+    };
+  }
+
+  async readOutput(
+    id: string,
+    options: { fromStart?: boolean; waitMs?: number; maxChars?: number } = {},
+  ): Promise<{ snapshot: BackgroundProcessSnapshot; output: string; truncated: boolean }> {
+    const entry = this.processes.get(id);
+    if (!entry) {
+      throw new Error(`Background process "${id}" not found.`);
+    }
+
+    const getUnread = (): string => {
+      if (options.fromStart) return entry.output;
+      const localOffset = Math.max(0, entry.readCursor - entry.droppedChars);
+      return entry.output.slice(localOffset);
+    };
+
+    let chunk = getUnread();
+    const waitMs = Math.min(10_000, Math.max(0, options.waitMs ?? 0));
+    if (!chunk && waitMs > 0 && entry.status === "running") {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          entry.waiters.delete(onEvent);
+          resolve();
+        }, waitMs);
+        const onEvent = () => {
+          clearTimeout(timer);
+          entry.waiters.delete(onEvent);
+          resolve();
+        };
+        entry.waiters.add(onEvent);
+      });
+      chunk = getUnread();
+    }
+
+    entry.readCursor = entry.droppedChars + entry.output.length;
+
+    const maxChars = Math.max(256, options.maxChars ?? 16_000);
+    const truncated = chunk.length > maxChars;
+    const output = truncated ? chunk.slice(chunk.length - maxChars) : chunk;
+
+    return {
+      snapshot: this.toSnapshot(entry),
+      output,
+      truncated,
+    };
+  }
+
+  sendInput(id: string, input: string): BackgroundProcessSnapshot {
+    const entry = this.processes.get(id);
+    if (!entry) {
+      throw new Error(`Background process "${id}" not found.`);
+    }
+    if (entry.status !== "running") {
+      throw new Error(`Background process "${id}" is not running (status=${entry.status}).`);
+    }
+    entry.child.stdin.write(input);
+    return this.toSnapshot(entry);
+  }
+
+  async stop(id: string, signal: NodeJS.Signals = "SIGTERM"): Promise<BackgroundProcessSnapshot> {
+    const entry = this.processes.get(id);
+    if (!entry) {
+      throw new Error(`Background process "${id}" not found.`);
+    }
+
+    if (entry.status === "running") {
+      killProcessTree(entry.child, signal);
+      await new Promise<void>((resolve) => {
+        if (entry.status === "exited") {
+          resolve();
+          return;
+        }
+        const forceTimer = setTimeout(() => {
+          if (entry.status === "running") {
+            killProcessTree(entry.child, "SIGKILL");
+          }
+          setTimeout(() => {
+            entry.waiters.delete(onExit);
+            resolve();
+          }, 200);
+        }, 1_500);
+        const onExit = () => {
+          if (entry.status === "exited") {
+            clearTimeout(forceTimer);
+            entry.waiters.delete(onExit);
+            resolve();
+          }
+        };
+        entry.waiters.add(onExit);
+      });
+    }
+
+    return this.toSnapshot(entry);
+  }
+
+  list(): BackgroundProcessSnapshot[] {
+    return [...this.processes.values()].map((e) => this.toSnapshot(e));
+  }
+
+  async stopAll(): Promise<number> {
+    const running = [...this.processes.values()].filter((e) => e.status === "running");
+    await Promise.all(running.map((e) => this.stop(e.id)));
+    return running.length;
+  }
+}
+
+const StartBgParams = z.object({
+  command: z.string().min(1).describe("Shell command to run in the background"),
+  waitMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(5_000)
+    .optional()
+    .describe("Optional initial wait in ms to capture startup output (default: 300)"),
+});
+
+const OutputBgParams = z.object({
+  id: z.string().min(1).describe("Background process ID returned by bash_bg_start"),
+  fromStart: z
+    .boolean()
+    .optional()
+    .describe(
+      "If true, return full buffered output instead of only unread output since last check",
+    ),
+  waitMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(10_000)
+    .optional()
+    .describe("Optional wait in ms for new output if none is currently buffered (default: 0)"),
+});
+
+const InputBgParams = z.object({
+  id: z.string().min(1).describe("Background process ID"),
+  input: z.string().describe("Text to write to stdin (include '\\n' if a newline is needed)"),
+});
+
+const StopBgParams = z.object({
+  id: z
+    .string()
+    .min(1)
+    .describe("Background process ID to terminate, or 'all' to stop all running processes"),
+});
+
+const ListBgParams = z.object({});
+
+function formatSnapshotHeader(s: BackgroundProcessSnapshot): string {
+  const exitPart =
+    s.status === "exited"
+      ? ` (exitCode=${s.exitCode ?? "null"}${s.exitSignal ? `, signal=${s.exitSignal}` : ""})`
+      : "";
+  return `[${s.id}] status=${s.status}${exitPart} pid=${s.pid ?? "n/a"} cmd=${s.command}`;
+}
+
+export function createBackgroundProcessTools(manager: BackgroundProcessManager): ToolDefinition[] {
+  const startTool: ToolDefinition<typeof StartBgParams> = {
+    name: "bash_bg_start",
+    description:
+      "Start a long-running shell command in the background (e.g. dev server, file watcher, build daemon) and return its task ID.",
+    category: "execute",
+    parameters: StartBgParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof StartBgParams>;
+      const { snapshot, initialOutput } = await manager.start({
+        command: args.command,
+        cwd: ctx.workspaceRoot,
+        waitMs: args.waitMs,
+      });
+      const body = initialOutput.trimEnd();
+      return {
+        content: body
+          ? `${formatSnapshotHeader(snapshot)}\n\n${body}`
+          : `${formatSnapshotHeader(snapshot)}\n(no initial output yet)`,
+        isError: snapshot.status === "exited" && snapshot.exitCode !== 0,
+      };
+    },
+  };
+
+  const outputTool: ToolDefinition<typeof OutputBgParams> = {
+    name: "bash_bg_output",
+    description:
+      "Inspect status and read incremental or full buffered output of a background task.",
+    category: "read",
+    parameters: OutputBgParams,
+    async execute(rawArgs) {
+      const args = rawArgs as z.infer<typeof OutputBgParams>;
+      const { snapshot, output, truncated } = await manager.readOutput(args.id, {
+        fromStart: args.fromStart,
+        waitMs: args.waitMs,
+      });
+      const truncNote = truncated ? "\n[...showing tail of buffered output...]" : "";
+      const body = output.trimEnd();
+      return {
+        content: body
+          ? `${formatSnapshotHeader(snapshot)}${truncNote}\n\n${body}`
+          : `${formatSnapshotHeader(snapshot)}\n(no new output)`,
+      };
+    },
+  };
+
+  const inputTool: ToolDefinition<typeof InputBgParams> = {
+    name: "bash_bg_input",
+    description: "Send stdin input to a running background process.",
+    category: "execute",
+    parameters: InputBgParams,
+    async execute(rawArgs) {
+      const args = rawArgs as z.infer<typeof InputBgParams>;
+      const snapshot = manager.sendInput(args.id, args.input);
+      return {
+        content: `Sent ${args.input.length} chars to ${snapshot.id} (status=${snapshot.status}).`,
+      };
+    },
+  };
+
+  const stopTool: ToolDefinition<typeof StopBgParams> = {
+    name: "bash_bg_stop",
+    description: "Terminate a running background process by ID (or 'all' to stop all).",
+    category: "execute",
+    parameters: StopBgParams,
+    async execute(rawArgs) {
+      const args = rawArgs as z.infer<typeof StopBgParams>;
+      if (args.id === "all") {
+        const stopped = await manager.stopAll();
+        return { content: `Stopped ${stopped} running background process(es).` };
+      }
+      const snapshot = await manager.stop(args.id);
+      return { content: `Stopped ${formatSnapshotHeader(snapshot)}` };
+    },
+  };
+
+  const listTool: ToolDefinition<typeof ListBgParams> = {
+    name: "bash_bg_list",
+    description: "List all managed background processes and their current status.",
+    category: "read",
+    parameters: ListBgParams,
+    async execute() {
+      const items = manager.list();
+      if (items.length === 0) {
+        return { content: "No background processes." };
+      }
+      return { content: items.map(formatSnapshotHeader).join("\n") };
+    },
+  };
+
+  return [startTool, outputTool, inputTool, stopTool, listTool];
+}

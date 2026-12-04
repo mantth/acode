@@ -162,7 +162,10 @@ export class ToolAuthorizer {
     }
 
     // 3. Classify bash commands (read_only vs mutating vs dangerous vs outside-workspace)
-    if (effectiveReq.toolName === "bash" && typeof effectiveReq.args.command === "string") {
+    if (
+      (effectiveReq.toolName === "bash" || effectiveReq.toolName === "bash_bg_start") &&
+      typeof effectiveReq.args.command === "string"
+    ) {
       return await this.authorizeBash(effectiveReq, effectiveReq.args.command);
     }
 

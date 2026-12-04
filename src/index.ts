@@ -123,6 +123,16 @@ export {
   LLMProviderRegistry,
   type ProviderFactory,
 } from "./llm/registry.js";
+export {
+  computeRetryDelayMs,
+  createLLMHttpError,
+  isRetryableLLMError,
+  LLMHttpError,
+  parseRetryAfterMs,
+  type RetryDecision,
+  type RetryDelayOptions,
+  sleepWithAbort,
+} from "./llm/retry.js";
 export { parseSSEStream, type SSEMessage, safeJsonParseObject } from "./llm/sse.js";
 export type {
   ListedModel,
@@ -202,6 +212,12 @@ export {
   type SessionRecord,
   SqliteStore,
 } from "./storage/sqlite-store.js";
+export {
+  BackgroundProcessManager,
+  type BackgroundProcessSnapshot,
+  type BackgroundProcessStatus,
+  createBackgroundProcessTools,
+} from "./tools/background-process.js";
 export { createBuiltinTools } from "./tools/builtin/index.js";
 export {
   type GuardedOutput,

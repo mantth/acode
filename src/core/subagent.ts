@@ -228,6 +228,10 @@ export class SubAgentManager {
         roleCfg?.maxToolCallsPerTurn ??
         subCfg.defaultMaxToolCallsPerTurn,
       maxConsecutiveToolErrors: this.deps.config.maxConsecutiveToolErrors,
+      maxParallelTools: this.deps.config.maxParallelTools,
+      llmMaxRetries: this.deps.config.llmRetry.maxRetries,
+      llmRetryBaseDelayMs: this.deps.config.llmRetry.baseDelayMs,
+      llmRetryMaxDelayMs: this.deps.config.llmRetry.maxDelayMs,
       toolOutputMaxBytes: this.deps.config.context.toolOutputMaxBytes,
       toolOutputMaxLines: this.deps.config.context.toolOutputMaxLines,
       eventBus: childEventBus,

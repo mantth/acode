@@ -159,6 +159,16 @@ export const SkillsConfigSchema = z.object({
 });
 export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
 
+export const LLMRetryConfigSchema = z.object({
+  /** Maximum number of automatic retry attempts on transient 429/5xx/network errors (0 = disabled) */
+  maxRetries: z.number().int().min(0).max(10).default(3),
+  /** Initial backoff delay in milliseconds before the first retry */
+  baseDelayMs: z.number().int().min(0).max(60_000).default(1_000),
+  /** Maximum backoff delay cap in milliseconds */
+  maxDelayMs: z.number().int().min(0).max(120_000).default(15_000),
+});
+export type LLMRetryConfig = z.infer<typeof LLMRetryConfigSchema>;
+
 export const AgentConfigSchema = z.object({
   homeDir: z.string().optional(),
   defaultProvider: z.string().default("openai"),
@@ -176,6 +186,14 @@ export const AgentConfigSchema = z.object({
   maxToolCallsPerTurn: z.number().int().min(0).default(0),
   /** Circuit breaker: stop turn after N consecutive failed tool executions (0 = disabled) */
   maxConsecutiveToolErrors: z.number().int().min(0).default(5),
+  /** Maximum concurrent read-only tool calls within a single assistant turn (1 = sequential) */
+  maxParallelTools: z.number().int().min(1).max(32).default(6),
+  /** Automatic retry & exponential backoff policy for transient LLM errors */
+  llmRetry: LLMRetryConfigSchema.default({
+    maxRetries: 3,
+    baseDelayMs: 1_000,
+    maxDelayMs: 15_000,
+  }),
   providers: z.record(z.string(), ProviderConfigSchema).default({}),
   mcpServers: z.record(z.string(), MCPServerConfigSchema).default({}),
   plugins: z.array(z.string()).default([]),
