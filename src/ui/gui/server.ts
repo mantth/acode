@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { extname, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type AgentEvent,
@@ -20,7 +21,12 @@ import {
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
 import type { AgentController, MCPServerStatus } from "../../plugins/types.js";
-import type { MemoryRecord, MemoryScope, SessionRecord } from "../../storage/sqlite-store.js";
+import type {
+  MemoryRecord,
+  MemoryScope,
+  SessionRecord,
+  WorkspaceRecord,
+} from "../../storage/sqlite-store.js";
 import { getSlashSuggestions } from "../tui/slash-hints.js";
 
 export interface GuiServerOptions {
@@ -34,6 +40,8 @@ export interface GuiServerOptions {
   authToken?: string;
   /** Require bearer token on /api/* endpoints (default: true) */
   requireAuth?: boolean;
+  /** Optional factory to create a new AgentController when switching workspaces in the GUI */
+  onSwitchWorkspace?: (workspaceRoot: string, current: AgentController) => Promise<AgentController>;
 }
 
 export interface PendingApprovalItem {
@@ -59,6 +67,8 @@ export interface GuiToolSummary {
 export interface GuiStateSnapshot {
   session: SessionRecord;
   workspaceRoot: string;
+  workspaces: WorkspaceRecord[];
+  canSwitchWorkspace: boolean;
   locale: Locale;
   messages: AgentMessage[];
   sessions: SessionRecord[];
@@ -188,11 +198,16 @@ export class GuiServer {
   private readonly staticDir: string;
   private readonly authToken: string;
   private readonly requireAuth: boolean;
+  private readonly onSwitchWorkspace?: (
+    workspaceRoot: string,
+    current: AgentController,
+  ) => Promise<AgentController>;
 
   private server: Server | null = null;
   private boundPort: number | null = null;
   private unsubscribeEventBus: (() => void) | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private controllerSwapped = false;
 
   private readonly sseClients = new Set<ServerResponse>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
@@ -201,7 +216,7 @@ export class GuiServer {
   private runningPrompt: Promise<void> | null = null;
 
   constructor(
-    private readonly controller: AgentController,
+    private controller: AgentController,
     options: GuiServerOptions = {},
   ) {
     this.host = options.host ?? "127.0.0.1";
@@ -209,6 +224,7 @@ export class GuiServer {
     this.staticDir = options.staticDir ? resolve(options.staticDir) : resolveDefaultStaticDir();
     this.authToken = options.authToken ?? randomBytes(24).toString("hex");
     this.requireAuth = options.requireAuth ?? true;
+    this.onSwitchWorkspace = options.onSwitchWorkspace;
   }
 
   get token(): string {
@@ -317,6 +333,11 @@ export class GuiServer {
         server.close(() => resolveClose());
         server.closeAllConnections();
       });
+    }
+
+    if (this.controllerSwapped) {
+      this.controllerSwapped = false;
+      await this.controller.dispose();
     }
   }
 
@@ -499,9 +520,13 @@ export class GuiServer {
       description: t.description,
     }));
 
+    const workspaces = this.listAvailableWorkspaces();
+
     return {
       session,
       workspaceRoot: this.controller.getWorkspaceRoot(),
+      workspaces,
+      canSwitchWorkspace: Boolean(this.onSwitchWorkspace),
       locale: this.controller.getLocale(),
       messages: this.controller.getActiveMessages(),
       sessions: this.controller.listSessions(50),
@@ -584,6 +609,86 @@ export class GuiServer {
     this.serveStaticAsset(pathname, method === "HEAD", res);
   }
 
+  private listAvailableWorkspaces(): WorkspaceRecord[] {
+    return this.controller.listWorkspaces(50).filter((w) => {
+      try {
+        return existsSync(w.workspaceRoot) && statSync(w.workspaceRoot).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  private expandUserPath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (trimmed === "~") return homedir();
+    if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+      return join(homedir(), trimmed.slice(2));
+    }
+    return resolve(this.controller.getWorkspaceRoot(), trimmed);
+  }
+
+  private async switchWorkspace(rawPath: string): Promise<{
+    workspaceRoot: string;
+    session: SessionRecord;
+    switched: boolean;
+  }> {
+    if (!this.onSwitchWorkspace) {
+      throw new HttpError(501, "Workspace switching is not enabled in this server instance");
+    }
+    if (this.controller.isRunning() || this.runningPrompt) {
+      throw new HttpError(409, "Cannot switch workspace while a turn is running");
+    }
+
+    const targetDir = this.expandUserPath(rawPath);
+    if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
+      throw new HttpError(400, `Directory does not exist: ${targetDir}`);
+    }
+
+    if (targetDir === this.controller.getWorkspaceRoot()) {
+      return {
+        workspaceRoot: targetDir,
+        session: this.controller.getSessionInfo(),
+        switched: false,
+      };
+    }
+
+    const oldController = this.controller;
+    const nextController = await this.onSwitchWorkspace(targetDir, oldController);
+
+    if (this.unsubscribeEventBus) {
+      this.unsubscribeEventBus();
+      this.unsubscribeEventBus = null;
+    }
+    oldController.setApprovalHandler(null);
+    for (const [id, entry] of this.pendingApprovals) {
+      entry.resolve("deny");
+      this.pendingApprovals.delete(id);
+    }
+    this.guiModelCache.clear();
+    this.initialRemoteAttempted.clear();
+
+    this.controller = nextController;
+    this.controllerSwapped = true;
+    this.controller.setApprovalHandler((req) => this.handleApprovalRequest(req));
+    this.unsubscribeEventBus = this.controller.eventBus.subscribe((event) => {
+      this.broadcastSse("agent_event", event);
+    });
+
+    await oldController.dispose();
+
+    this.broadcastSse("state_changed", {
+      reason: "workspace_switched",
+      workspaceRoot: targetDir,
+    });
+
+    return {
+      workspaceRoot: targetDir,
+      session: this.controller.getSessionInfo(),
+      switched: true,
+    };
+  }
+
   private async handleApiRequest(
     method: string,
     pathname: string,
@@ -609,6 +714,46 @@ export class GuiServer {
     if (pathname === "/api/state" && method === "GET") {
       const snapshot = await this.buildStateSnapshot();
       sendJson(res, 200, snapshot);
+      return;
+    }
+
+    if (pathname === "/api/workspaces" && method === "GET") {
+      sendJson(res, 200, {
+        workspaceRoot: this.controller.getWorkspaceRoot(),
+        workspaces: this.listAvailableWorkspaces(),
+      });
+      return;
+    }
+
+    if (pathname === "/api/workspace" && method === "POST") {
+      const body = await readJsonBody(req);
+      const workspaceRoot = typeof body.workspaceRoot === "string" ? body.workspaceRoot.trim() : "";
+      if (!workspaceRoot) {
+        throw new HttpError(400, "Missing 'workspaceRoot'");
+      }
+      const result = await this.switchWorkspace(workspaceRoot);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === "/api/fs/dirs" && method === "GET") {
+      const rawPath = url.searchParams.get("path")?.trim() || this.controller.getWorkspaceRoot();
+      const showHidden = url.searchParams.get("hidden") === "true";
+      const targetDir = this.expandUserPath(rawPath);
+      if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
+        throw new HttpError(400, `Directory does not exist: ${targetDir}`);
+      }
+      const entries = readdirSync(targetDir, { withFileTypes: true });
+      const dirs = entries
+        .filter((e) => e.isDirectory() && (showHidden || !e.name.startsWith(".")))
+        .map((e) => ({ name: e.name, path: join(targetDir, e.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const parent = dirname(targetDir);
+      sendJson(res, 200, {
+        currentPath: targetDir,
+        parentPath: parent !== targetDir ? parent : null,
+        dirs,
+      });
       return;
     }
 

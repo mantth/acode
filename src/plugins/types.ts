@@ -16,7 +16,7 @@ import type { Locale } from "../i18n/index.js";
 import type { ListedModel, LLMProvider, LLMRequest } from "../llm/types.js";
 import type { MemoryManager } from "../memory/manager.js";
 import type { SkillManager } from "../skills/manager.js";
-import type { SessionRecord } from "../storage/sqlite-store.js";
+import type { SessionRecord, WorkspaceRecord } from "../storage/sqlite-store.js";
 
 export interface ContextSegment {
   text: string;
@@ -91,6 +91,7 @@ export interface AgentController {
 
   getSessionInfo(): SessionRecord;
   getWorkspaceRoot(): string;
+  listWorkspaces(limit?: number): WorkspaceRecord[];
   getActiveMessages(): AgentMessage[];
   isRunning(): boolean;
 

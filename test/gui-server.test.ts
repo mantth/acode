@@ -506,4 +506,78 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       await runtime3.dispose();
     }
   });
+
+  it("supports listing workspaces, browsing directories, and switching projects via POST /api/workspace", async () => {
+    const homeDir = makeTempDir("acode-ws-switch-home-");
+    const wsA = makeTempDir("acode-ws-a-");
+    const wsB = makeTempDir("acode-ws-b-");
+    mkdirSync(join(wsA, "sub-alpha"), { recursive: true });
+
+    const makeRuntime = async (root: string) =>
+      await SessionRuntime.create({
+        workspaceRoot: root,
+        config: loadConfig({
+          workspaceRoot: root,
+          homeDir,
+          overrides: { defaultModel: "test-model" },
+        }),
+        connectMcp: false,
+        syncRemoteModels: false,
+        reuseLatestSession: true,
+      });
+
+    const initialRuntime = await makeRuntime(wsA);
+    const server = createGuiServer(initialRuntime, {
+      host: "127.0.0.1",
+      port: 0,
+      onSwitchWorkspace: async (nextRoot) => await makeRuntime(nextRoot),
+    });
+
+    const { url } = await server.start();
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      // Directory browser lists subdirectories
+      const dirsRes = await fetch(`${url}/api/fs/dirs?path=${encodeURIComponent(wsA)}`, {
+        headers: authHeaders,
+      });
+      expect(dirsRes.status).toBe(200);
+      const dirsJson = (await dirsRes.json()) as {
+        currentPath: string;
+        dirs: Array<{ name: string; path: string }>;
+      };
+      expect(dirsJson.currentPath).toBe(wsA);
+      expect(dirsJson.dirs.some((d) => d.name === "sub-alpha")).toBe(true);
+
+      // Switch to workspace B
+      const switchRes = await fetch(`${url}/api/workspace`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ workspaceRoot: wsB }),
+      });
+      expect(switchRes.status).toBe(200);
+      const switchJson = (await switchRes.json()) as {
+        workspaceRoot: string;
+        switched: boolean;
+      };
+      expect(switchJson.workspaceRoot).toBe(wsB);
+      expect(switchJson.switched).toBe(true);
+
+      // Snapshot now reflects workspace B and lists both workspaces
+      const stateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
+      expect(stateRes.status).toBe(200);
+      const state = (await stateRes.json()) as GuiStateSnapshot;
+      expect(state.workspaceRoot).toBe(wsB);
+      expect(state.canSwitchWorkspace).toBe(true);
+      expect(state.workspaces.map((w) => w.workspaceRoot)).toEqual(
+        expect.arrayContaining([wsA, wsB]),
+      );
+    } finally {
+      await server.stop();
+      await initialRuntime.dispose();
+    }
+  });
 });

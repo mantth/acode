@@ -176,9 +176,24 @@ export interface SlashSuggestionResult {
   totalMatched: number;
 }
 
+export interface WorkspaceRecord {
+  workspaceId: string;
+  workspaceRoot: string;
+  createdAt: string;
+  lastAccessedAt: string;
+}
+
+export interface DirectoryListing {
+  currentPath: string;
+  parentPath: string | null;
+  dirs: Array<{ name: string; path: string }>;
+}
+
 export interface GuiStateSnapshot {
   session: SessionRecord;
   workspaceRoot: string;
+  workspaces: WorkspaceRecord[];
+  canSwitchWorkspace: boolean;
   locale: Locale;
   messages: AgentMessage[];
   sessions: SessionRecord[];

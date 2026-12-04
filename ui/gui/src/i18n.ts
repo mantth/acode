@@ -22,6 +22,19 @@ export interface GuiMessages {
     languageAriaLabel: string;
     switchToEn: string;
     switchToZh: string;
+    switchWorkspaceTitle: string;
+    workspaceModalTitle: string;
+    recentWorkspaces: string;
+    noRecentWorkspaces: string;
+    openFolderLabel: string;
+    openFolderPlaceholder: string;
+    openFolderBtn: string;
+    browseFolderBtn: string;
+    parentFolderBtn: string;
+    selectCurrentFolderBtn: string;
+    noSubfolders: string;
+    switchingWorkspace: string;
+    cannotSwitchWhileRunning: string;
   };
   common: {
     dismiss: string;
@@ -162,6 +175,19 @@ const EN_MESSAGES: GuiMessages = {
     languageAriaLabel: "Interface language",
     switchToEn: "Switch to English",
     switchToZh: "Switch to Chinese (中文)",
+    switchWorkspaceTitle: "Switch project workspace",
+    workspaceModalTitle: "Switch Project",
+    recentWorkspaces: "Recent Projects",
+    noRecentWorkspaces: "No recent projects.",
+    openFolderLabel: "Open Directory",
+    openFolderPlaceholder: "/path/to/project or ~/project",
+    openFolderBtn: "Open",
+    browseFolderBtn: "Browse",
+    parentFolderBtn: "Up (..)",
+    selectCurrentFolderBtn: "Use This Folder",
+    noSubfolders: "No subdirectories.",
+    switchingWorkspace: "Switching...",
+    cannotSwitchWhileRunning: "Stop the running task before switching projects.",
   },
   common: {
     dismiss: "Dismiss",
@@ -352,6 +378,19 @@ const ZH_MESSAGES: GuiMessages = {
     languageAriaLabel: "界面语言",
     switchToEn: "切换为英文 (English)",
     switchToZh: "切换为中文",
+    switchWorkspaceTitle: "切换项目工作区",
+    workspaceModalTitle: "切换项目",
+    recentWorkspaces: "最近打开的项目",
+    noRecentWorkspaces: "暂无历史项目。",
+    openFolderLabel: "打开目录",
+    openFolderPlaceholder: "/path/to/project 或 ~/project",
+    openFolderBtn: "打开",
+    browseFolderBtn: "浏览",
+    parentFolderBtn: "上一级 (..)",
+    selectCurrentFolderBtn: "选择当前目录",
+    noSubfolders: "当前目录下没有子文件夹。",
+    switchingWorkspace: "切换中...",
+    cannotSwitchWhileRunning: "请先等待或停止当前任务，再切换项目。",
   },
   common: {
     dismiss: "关闭",

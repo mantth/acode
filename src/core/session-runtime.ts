@@ -16,7 +16,7 @@ import type {
 } from "../plugins/types.js";
 import type { SkillManager } from "../skills/manager.js";
 import type { SessionRepository } from "../storage/session-repo.js";
-import type { SessionRecord, SqliteStore } from "../storage/sqlite-store.js";
+import type { SessionRecord, SqliteStore, WorkspaceRecord } from "../storage/sqlite-store.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { AgentLoop } from "./agent-loop.js";
 import { CheckpointManager, type CheckpointSummary, type UndoResult } from "./checkpoint.js";
@@ -216,6 +216,10 @@ export class SessionRuntime implements AgentController {
 
   getWorkspaceRoot(): string {
     return this.workspace.workspaceRoot;
+  }
+
+  listWorkspaces(limit = 30): WorkspaceRecord[] {
+    return this.sqlite.listWorkspaces(limit);
   }
 
   getActiveMessages(): AgentMessage[] {

@@ -1,17 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { guiApi } from "./api/client";
 import { Composer } from "./components/Composer";
-import {
-  FolderIcon,
-  MonitorIcon,
-  MoonIcon,
-  PanelLeftIcon,
-  PanelRightIcon,
-  SunIcon,
-} from "./components/Icons";
+import { MonitorIcon, MoonIcon, PanelLeftIcon, PanelRightIcon, SunIcon } from "./components/Icons";
 import { Inspector } from "./components/Inspector";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
+import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { getGuiMessages, readStoredLocale, saveStoredLocale } from "./i18n";
 import type {
   AgentEvent,
@@ -46,11 +40,6 @@ function readInitialTheme(): ThemePreference {
 function resolveTheme(pref: ThemePreference): "light" | "dark" {
   if (pref === "light" || pref === "dark") return pref;
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-function basenameOfPath(fullPath: string): string {
-  const parts = fullPath.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] ?? fullPath;
 }
 
 const HIDDEN_SESSIONS_KEY = "acode-gui-hidden-sessions";
@@ -561,10 +550,22 @@ export function App() {
           </div>
 
           {snapshot && (
-            <span className="workspace-pill" title={snapshot.workspaceRoot}>
-              <FolderIcon size={12} />
-              <span>{basenameOfPath(snapshot.workspaceRoot)}</span>
-            </span>
+            <WorkspaceSwitcher
+              messages={uiMessages}
+              workspaceRoot={snapshot.workspaceRoot}
+              workspaces={snapshot.workspaces}
+              canSwitch={snapshot.canSwitchWorkspace}
+              isRunning={snapshot.isRunning}
+              onSwitchWorkspace={async (targetPath) => {
+                await guiApi.switchWorkspace(targetPath);
+                setDraft(null);
+                setLiveTools([]);
+                setLiveSubAgents([]);
+                setPendingApprovals([]);
+                setNotices([]);
+                await refreshState();
+              }}
+            />
           )}
         </div>
 

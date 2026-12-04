@@ -189,32 +189,57 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     overrides.permissionMode = "full-auto";
   }
 
-  const workspaceRoot = parsed.cwd ?? process.cwd();
-  const config = loadConfig({
-    workspaceRoot,
-    configPath: parsed.configPath,
-    overrides,
-  });
+  const buildConfigForWorkspace = (
+    targetWorkspaceRoot: string,
+    extraOverrides?: Partial<AgentConfig>,
+  ): AgentConfig => {
+    const cfg = loadConfig({
+      workspaceRoot: targetWorkspaceRoot,
+      configPath: parsed.configPath,
+      overrides: {
+        ...overrides,
+        ...extraOverrides,
+      },
+    });
 
-  if (parsed.plugins.length > 0) {
-    for (const p of parsed.plugins) {
-      if (!config.plugins.includes(p)) {
-        config.plugins.push(p);
+    if (parsed.plugins.length > 0) {
+      for (const p of parsed.plugins) {
+        if (!cfg.plugins.includes(p)) {
+          cfg.plugins.push(p);
+        }
       }
     }
-  }
 
-  if (parsed.baseUrl) {
-    const activeProvider = config.providers[config.defaultProvider];
-    if (activeProvider) {
-      activeProvider.baseUrl = parsed.baseUrl;
-      activeProvider.preferRemoteModels = true;
+    if (parsed.baseUrl) {
+      const activeProvider = cfg.providers[cfg.defaultProvider];
+      if (activeProvider) {
+        activeProvider.baseUrl = parsed.baseUrl;
+        activeProvider.preferRemoteModels = true;
+      }
     }
-  }
+
+    return cfg;
+  };
+
+  const workspaceRoot = parsed.cwd ?? process.cwd();
+  const config = buildConfigForWorkspace(workspaceRoot);
 
   const guiPlugin = createGuiPlugin({
     host: parsed.host,
     port: parsed.port,
+    onSwitchWorkspace: async (nextWorkspaceRoot, current) => {
+      const nextConfig = buildConfigForWorkspace(nextWorkspaceRoot, {
+        locale: current.getLocale(),
+        permissionMode: current.getPermissionMode(),
+        thinkingLevel: current.getThinkingLevel(),
+      });
+      return await SessionRuntime.create({
+        workspaceRoot: nextWorkspaceRoot,
+        config: nextConfig,
+        reuseLatestSession: true,
+        plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
+      });
+    },
   });
 
   const reuseLatestSession = !parsed.sessionId && !parsed.printPrompt && config.frontend === "gui";

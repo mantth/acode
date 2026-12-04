@@ -1,5 +1,6 @@
 import type {
   AgentEvent,
+  DirectoryListing,
   GuiStateSnapshot,
   ImageContentBlock,
   ListedModel,
@@ -12,6 +13,7 @@ import type {
   SlashSuggestionResult,
   ThinkingLevel,
   ToolApprovalDecision,
+  WorkspaceRecord,
 } from "../types";
 
 function readAuthToken(): string {
@@ -60,6 +62,26 @@ export interface StreamHandlers {
 export const guiApi = {
   getState(): Promise<GuiStateSnapshot> {
     return apiFetch<GuiStateSnapshot>("/api/state");
+  },
+
+  listWorkspaces(): Promise<{ workspaceRoot: string; workspaces: WorkspaceRecord[] }> {
+    return apiFetch("/api/workspaces");
+  },
+
+  switchWorkspace(
+    workspaceRoot: string,
+  ): Promise<{ workspaceRoot: string; session: SessionRecord; switched: boolean }> {
+    return apiFetch("/api/workspace", {
+      method: "POST",
+      body: JSON.stringify({ workspaceRoot }),
+    });
+  },
+
+  listDirectories(path?: string): Promise<DirectoryListing> {
+    const params = new URLSearchParams();
+    if (path) params.set("path", path);
+    const qs = params.toString();
+    return apiFetch(`/api/fs/dirs${qs ? `?${qs}` : ""}`);
   },
 
   sendPrompt(text: string, images?: ImageContentBlock[]): Promise<{ ok: boolean; queued: string }> {

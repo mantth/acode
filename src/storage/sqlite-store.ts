@@ -6,6 +6,13 @@ import type { TokenUsage } from "../core/types.js";
 
 export type MemoryScope = "global" | "workspace" | "session";
 
+export interface WorkspaceRecord {
+  workspaceId: string;
+  workspaceRoot: string;
+  createdAt: string;
+  lastAccessedAt: string;
+}
+
 export interface SessionRecord {
   sessionId: string;
   workspaceId: string;
@@ -226,6 +233,23 @@ export class SqliteStore {
            last_accessed_at = excluded.last_accessed_at`,
       )
       .run(workspaceId, workspaceRoot, now, now);
+  }
+
+  listWorkspaces(limit = 30): WorkspaceRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT workspace_id, workspace_root, created_at, last_accessed_at
+         FROM workspaces
+         ORDER BY last_accessed_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      workspaceId: String(row.workspace_id),
+      workspaceRoot: String(row.workspace_root),
+      createdAt: String(row.created_at),
+      lastAccessedAt: String(row.last_accessed_at),
+    }));
   }
 
   createSession(
