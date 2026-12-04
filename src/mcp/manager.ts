@@ -114,7 +114,6 @@ export class MCPManager {
                 name: remoteTool.name,
                 arguments: args,
               },
-              undefined,
               { timeout: config.timeoutMs },
             );
             return formatMcpCallResult(

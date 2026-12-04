@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { McpServer } from "@modelcontextprotocol/server";
+import { SSEServerTransport } from "@modelcontextprotocol/server-legacy/sse";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { MCPManager } from "../src/mcp/manager.js";
@@ -11,9 +11,16 @@ import { ToolRegistry } from "../src/tools/registry.js";
 
 function createTestMcpServer(tag: string): McpServer {
   const server = new McpServer({ name: `test-${tag}`, version: "1.0.0" });
-  server.tool("ping", "Return a tagged pong message", { name: z.string() }, async ({ name }) => ({
-    content: [{ type: "text", text: `pong:${tag}:${name}` }],
-  }));
+  server.registerTool(
+    "ping",
+    {
+      description: "Return a tagged pong message",
+      inputSchema: z.object({ name: z.string() }),
+    },
+    async ({ name }) => ({
+      content: [{ type: "text", text: `pong:${tag}:${name}` }],
+    }),
+  );
   return server;
 }
 
@@ -51,7 +58,7 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
       if (req.method === "POST") {
         const body = await readJsonBody(req);
         const mcpServer = createTestMcpServer("stateless");
-        const transport = new StreamableHTTPServerTransport({
+        const transport = new NodeStreamableHTTPServerTransport({
           sessionIdGenerator: undefined, // Pure stateless mode!
         });
         await mcpServer.connect(transport);
@@ -106,7 +113,7 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
   it("connects to a modern STATEFUL Streamable HTTP MCP server with Mcp-Session-Id", async () => {
     const sessions = new Map<
       string,
-      { server: McpServer; transport: StreamableHTTPServerTransport }
+      { server: McpServer; transport: NodeStreamableHTTPServerTransport }
     >();
 
     const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -127,7 +134,7 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
           return;
         }
         const mcpServer = createTestMcpServer("stateful-http");
-        const transport = new StreamableHTTPServerTransport({
+        const transport = new NodeStreamableHTTPServerTransport({
           sessionIdGenerator: () => `sid_${randomUUID().slice(0, 8)}`,
           onsessioninitialized: (sid) => {
             sessions.set(sid, { server: mcpServer, transport });
