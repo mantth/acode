@@ -1,7 +1,7 @@
-import { resolveProviderApiKey } from "../config/loader.js";
-import type { AgentConfig } from "../config/types.js";
-import type { ToolDefinition } from "../core/types.js";
-import type { AgentPlugin } from "./types.js";
+import { resolveProviderApiKey } from "../../config/loader.js";
+import type { AgentConfig } from "../../config/types.js";
+import type { ToolDefinition } from "../../core/types.js";
+import type { AgentPlugin } from "../types.js";
 import {
   createWebFetchTool,
   createWebSearchTool,

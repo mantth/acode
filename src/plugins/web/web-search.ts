@@ -1,6 +1,6 @@
-import type { AgentConfig } from "../config/types.js";
-import { createDeepSeekSearchProvider, hasDeepSeekCredentials } from "./deepseek-search.js";
-import type { AgentPlugin } from "./types.js";
+import type { AgentConfig } from "../../config/types.js";
+import type { AgentPlugin } from "../types.js";
+import { createDeepSeekSearchProvider, hasDeepSeekCredentials } from "./deepseek.js";
 import {
   createWebSearchTool,
   type WebSearchProvider,

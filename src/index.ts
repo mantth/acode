@@ -175,17 +175,6 @@ export {
   loadWorkspaceInstructions,
 } from "./memory/workspace-loader.js";
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
-export {
-  buildDeepSeekToolEndpoint,
-  createDeepSeekFetchProvider,
-  createDeepSeekSearchPlugin,
-  createDeepSeekSearchProvider,
-  createDeepSeekWebTools,
-  type DeepSeekSearchPluginOptions,
-  type DeepSeekWebToolsOptions,
-  deepseekSearchPlugin,
-  hasDeepSeekCredentials,
-} from "./plugins/deepseek-search.js";
 export { PluginHost } from "./plugins/host.js";
 export type {
   AgentController,
@@ -200,34 +189,41 @@ export type {
   SlashCommandContext,
 } from "./plugins/types.js";
 export {
+  buildDeepSeekToolEndpoint,
   createAutoWebSearchProvider,
   createBraveSearchProvider,
+  createDeepSeekFetchProvider,
+  createDeepSeekSearchPlugin,
+  createDeepSeekSearchProvider,
+  createDeepSeekWebTools,
+  createDirectHttpFetchProvider,
   createSearXNGSearchProvider,
   createTavilySearchProvider,
-  createWebSearchPlugin,
-  type WebSearchBackendOptions,
-  type WebSearchPluginOptions,
-  webSearchPlugin,
-} from "./plugins/web-search.js";
-export {
-  createDirectHttpFetchProvider,
   createWebFetchPlugin,
   createWebFetchTool,
+  createWebSearchPlugin,
   createWebSearchTool,
+  type DeepSeekSearchPluginOptions,
+  type DeepSeekWebToolsOptions,
   type DirectHttpFetchProviderOptions,
+  deepseekSearchPlugin,
   formatFetchResult,
   formatSearchResults,
+  hasDeepSeekCredentials,
   htmlToReadableText,
   validateFetchUrl,
   type WebFetchPluginOptions,
   type WebFetchProvider,
   type WebFetchRequest,
   type WebFetchResult,
+  type WebSearchBackendOptions,
+  type WebSearchPluginOptions,
   type WebSearchProvider,
   type WebSearchRequest,
   type WebSearchResultItem,
   webFetchPlugin,
-} from "./plugins/web-tools.js";
+  webSearchPlugin,
+} from "./plugins/web/index.js";
 export {
   type DiscoverSkillsOptions,
   discoverSkills,

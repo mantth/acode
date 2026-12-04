@@ -8,14 +8,12 @@ import type { ToolExecutionContext } from "../src/core/types.js";
 import {
   buildDeepSeekToolEndpoint,
   createDeepSeekWebTools,
-} from "../src/plugins/deepseek-search.js";
-import { createWebSearchPlugin } from "../src/plugins/web-search.js";
-import {
   createDirectHttpFetchProvider,
   createWebFetchTool,
+  createWebSearchPlugin,
   createWebSearchTool,
   htmlToReadableText,
-} from "../src/plugins/web-tools.js";
+} from "../src/plugins/web/index.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 
 function makeExecCtx(): ToolExecutionContext {

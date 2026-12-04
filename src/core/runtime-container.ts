@@ -6,11 +6,13 @@ import { LLMProviderRegistry } from "../llm/registry.js";
 import { MCPManager } from "../mcp/manager.js";
 import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
-import { createDeepSeekSearchPlugin } from "../plugins/deepseek-search.js";
 import { PluginHost } from "../plugins/host.js";
 import type { AgentPlugin } from "../plugins/types.js";
-import { createWebSearchPlugin } from "../plugins/web-search.js";
-import { createWebFetchPlugin } from "../plugins/web-tools.js";
+import {
+  createDeepSeekSearchPlugin,
+  createWebFetchPlugin,
+  createWebSearchPlugin,
+} from "../plugins/web/index.js";
 import { SkillManager } from "../skills/manager.js";
 import { createSkillTools } from "../skills/tools.js";
 import { SessionRepository } from "../storage/session-repo.js";

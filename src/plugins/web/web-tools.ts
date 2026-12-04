@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { ToolDefinition } from "../core/types.js";
-import type { AgentPlugin } from "./types.js";
+import type { ToolDefinition } from "../../core/types.js";
+import type { AgentPlugin } from "../types.js";
 
 export interface WebSearchRequest {
   query: string;
