@@ -359,7 +359,33 @@ export function MessageList({
               {item.request.reason && (
                 <div className="sidebar-card-desc">{item.request.reason}</div>
               )}
-              <pre className="tool-pre mono">{JSON.stringify(item.request.args, null, 2)}</pre>
+              {item.request.previewDiff ? (
+                <div className="diff-preview mono">
+                  {item.request.previewDiff
+                    .split("\n")
+                    .map((line, lineNo) => ({
+                      key: `${item.id}:L${lineNo}:${line.slice(0, 24)}`,
+                      line,
+                      cls:
+                        line.startsWith("+++") || line.startsWith("---")
+                          ? "diff-line diff-line-meta"
+                          : line.startsWith("@@")
+                            ? "diff-line diff-line-hunk"
+                            : line.startsWith("+")
+                              ? "diff-line diff-line-add"
+                              : line.startsWith("-")
+                                ? "diff-line diff-line-del"
+                                : "diff-line",
+                    }))
+                    .map((entry) => (
+                      <div key={entry.key} className={entry.cls}>
+                        {entry.line || " "}
+                      </div>
+                    ))}
+                </div>
+              ) : (
+                <pre className="tool-pre mono">{JSON.stringify(item.request.args, null, 2)}</pre>
+              )}
               <div className="approval-actions">
                 <button
                   type="button"

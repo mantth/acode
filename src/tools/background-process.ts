@@ -1,6 +1,8 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import type { SandboxConfig } from "../config/types.js";
+import { wrapCommandWithSandbox } from "../core/sandbox.js";
 import type { ToolDefinition } from "../core/types.js";
 
 export type BackgroundProcessStatus = "running" | "exited";
@@ -66,6 +68,8 @@ function killProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.S
 export class BackgroundProcessManager {
   private readonly processes = new Map<string, ManagedBackgroundProcess>();
 
+  constructor(private readonly sandbox?: SandboxConfig) {}
+
   private notifyWaiters(entry: ManagedBackgroundProcess): void {
     for (const wake of entry.waiters) {
       wake();
@@ -113,7 +117,8 @@ export class BackgroundProcessManager {
     this.pruneOldExited();
 
     const id = `bg_${randomBytes(4).toString("hex")}`;
-    const child = spawn("bash", ["-lc", params.command], {
+    const spec = wrapCommandWithSandbox(params.command, params.cwd, this.sandbox);
+    const child = spawn(spec.file, spec.args, {
       cwd: params.cwd,
       env: { ...process.env, PAGER: "cat" },
       stdio: ["pipe", "pipe", "pipe"],

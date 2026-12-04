@@ -159,6 +159,25 @@ export const SkillsConfigSchema = z.object({
 });
 export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
 
+export const SandboxModeSchema = z.enum(["off", "auto", "bwrap", "seatbelt", "docker"]);
+export type SandboxMode = z.infer<typeof SandboxModeSchema>;
+
+export const SandboxConfigSchema = z.object({
+  /** OS-level sandbox backend for shell execution (default: off) */
+  mode: SandboxModeSchema.default("off"),
+  /** Allow outbound network access inside the sandbox (default: false) */
+  allowNetwork: z.boolean().default(false),
+  /** Container image used when mode is "docker" */
+  dockerImage: z.string().default("node:22-slim"),
+  /** Additional host paths mounted read-only inside the sandbox */
+  extraReadOnlyPaths: z.array(z.string()).default([]),
+  /** Additional host paths mounted writable inside the sandbox */
+  extraWritablePaths: z.array(z.string()).default([]),
+  /** When true, fail closed if requested sandbox binary is unavailable */
+  failClosed: z.boolean().default(true),
+});
+export type SandboxConfig = z.infer<typeof SandboxConfigSchema>;
+
 export const LLMRetryConfigSchema = z.object({
   /** Maximum number of automatic retry attempts on transient 429/5xx/network errors (0 = disabled) */
   maxRetries: z.number().int().min(0).max(10).default(3),
@@ -237,6 +256,14 @@ export const AgentConfigSchema = z.object({
   skills: SkillsConfigSchema.default({
     enabled: true,
     dirs: [],
+  }),
+  sandbox: SandboxConfigSchema.default({
+    mode: "off",
+    allowNetwork: false,
+    dockerImage: "node:22-slim",
+    extraReadOnlyPaths: [],
+    extraWritablePaths: [],
+    failClosed: true,
   }),
 });
 

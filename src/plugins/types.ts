@@ -1,4 +1,5 @@
 import type { AgentConfig, PermissionsConfig } from "../config/types.js";
+import type { CheckpointSummary, UndoResult } from "../core/checkpoint.js";
 import type { AgentEventBus } from "../core/event-bus.js";
 import type {
   AgentMessage,
@@ -129,6 +130,10 @@ export interface AgentController {
     fetchRemote?: boolean;
     signal?: AbortSignal;
   }): Promise<ListedModel[]>;
+
+  /** File checkpoints & rollback */
+  listCheckpoints(): CheckpointSummary[];
+  undoCheckpoint(checkpointId?: string): UndoResult;
 
   /** Commands, tools & MCP introspection */
   listCommands(): SlashCommand[];

@@ -136,6 +136,7 @@ export interface ToolApprovalRequest {
   category: string;
   args: Record<string, unknown>;
   reason?: string;
+  previewDiff?: string;
 }
 
 export interface PendingApprovalItem {

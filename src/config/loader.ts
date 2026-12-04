@@ -131,9 +131,10 @@ export interface LoadConfigOptions {
   configPath?: string;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
-  overrides?: Omit<Partial<AgentConfig>, "permissions" | "subAgents"> & {
+  overrides?: Omit<Partial<AgentConfig>, "permissions" | "subAgents" | "sandbox"> & {
     permissions?: Partial<AgentConfig["permissions"]>;
     subAgents?: Partial<AgentConfig["subAgents"]>;
+    sandbox?: Partial<AgentConfig["sandbox"]>;
   };
 }
 
@@ -257,6 +258,11 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   }
   if (Object.keys(envSubAgents).length > 0) {
     merged = deepMerge(merged, { subAgents: envSubAgents });
+  }
+  if (env.ACODE_SANDBOX_MODE) {
+    merged = deepMerge(merged, {
+      sandbox: { mode: env.ACODE_SANDBOX_MODE.trim().toLowerCase() },
+    });
   }
   if (env.ACODE_BASE_URL) {
     const activeProvider = String(merged.defaultProvider ?? "openai");

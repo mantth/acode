@@ -56,6 +56,13 @@ export {
   type BashCommandAnalysis,
   type BashCommandRisk,
 } from "./core/bash-policy.js";
+export {
+  CheckpointManager,
+  type CheckpointSummary,
+  type FileCheckpointSnapshot,
+  type UndoResult,
+} from "./core/checkpoint.js";
+export { buildToolApprovalDiff, generateUnifiedDiff } from "./core/diff.js";
 export { AgentEventBus, type EventListener } from "./core/event-bus.js";
 export {
   LLMRequestPipeline,
@@ -68,6 +75,14 @@ export {
   disposeRuntimeContainer,
   type RuntimeContainer,
 } from "./core/runtime-container.js";
+export {
+  buildSeatbeltProfile,
+  type ResolvedSandboxBackend,
+  resolveSandboxBackend,
+  type SandboxedSpawnSpec,
+  type SandboxProbeEnv,
+  wrapCommandWithSandbox,
+} from "./core/sandbox.js";
 export {
   type CreateSessionRuntimeOptions,
   type FromContainerOptions,

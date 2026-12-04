@@ -96,6 +96,27 @@ function getSubArgSuggestions(
 ): SlashSuggestion[] | null {
   const lower = argPrefix.toLowerCase();
 
+  if (cmdName === "undo" || cmdName === "rewind" || cmdName === "checkpoints") {
+    const candidates: SlashSuggestion[] = [
+      {
+        label: `/${cmdName} list`,
+        description: pickText(
+          locale,
+          "List all file modification checkpoints in this session",
+          "列出当前会话的所有文件修改检查点",
+        ),
+        completion: `/${cmdName} list`,
+        requiresArg: false,
+      },
+    ];
+    return candidates.filter((c) =>
+      c.label
+        .slice(cmdName.length + 2)
+        .toLowerCase()
+        .startsWith(lower),
+    );
+  }
+
   if (cmdName === "mode" || cmdName === "permissions" || cmdName === "perm") {
     const candidates: SlashSuggestion[] = [
       ...PERMISSION_MODES.map((mode) => ({

@@ -784,11 +784,28 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     if (req.reason) {
       this.writeLine(ansi.yellow(`  ${pickText(locale, "Reason:", "原因：")} ${req.reason}`));
     }
-    this.writeLine(
-      ansi.dim(
-        `  ${pickText(locale, "Args:", "参数：")} ${truncateInline(JSON.stringify(req.args), 160)}`,
-      ),
-    );
+    if (req.previewDiff) {
+      this.writeLine(ansi.dim(`  ${pickText(locale, "Diff Preview:", "变更预览：")}`));
+      for (const diffLine of req.previewDiff.split("\n")) {
+        if (diffLine.startsWith("+++") || diffLine.startsWith("---")) {
+          this.writeLine(`  ${ansi.dim(diffLine)}`);
+        } else if (diffLine.startsWith("@@")) {
+          this.writeLine(`  ${ansi.cyan(diffLine)}`);
+        } else if (diffLine.startsWith("+")) {
+          this.writeLine(`  ${ansi.green(diffLine)}`);
+        } else if (diffLine.startsWith("-")) {
+          this.writeLine(`  ${ansi.red(diffLine)}`);
+        } else {
+          this.writeLine(`  ${ansi.gray(diffLine)}`);
+        }
+      }
+    } else {
+      this.writeLine(
+        ansi.dim(
+          `  ${pickText(locale, "Args:", "参数：")} ${truncateInline(JSON.stringify(req.args), 160)}`,
+        ),
+      );
+    }
     this.write(
       ansi.yellow(
         pickText(

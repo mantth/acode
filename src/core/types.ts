@@ -122,6 +122,8 @@ export interface ToolApprovalRequest {
   category: ToolCategory;
   args: Record<string, unknown>;
   reason?: string;
+  /** Optional unified diff preview for mutating file tools (write/edit) */
+  previewDiff?: string;
 }
 
 export type ToolApprovalDecision = "allow" | "allow_session" | "deny";

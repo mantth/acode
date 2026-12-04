@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { PluginHost } from "../plugins/host.js";
 import { analyzeBashCommand } from "./bash-policy.js";
+import { buildToolApprovalDiff } from "./diff.js";
 import {
   PERMISSION_MODES,
   type PermissionMode,
@@ -350,7 +351,16 @@ export class ToolAuthorizer {
       };
     }
 
-    const decision = await this.approvalHandler(req);
+    const wsRoot = this.workspace?.workspaceRoot;
+    const enrichedReq: ToolApprovalRequest =
+      wsRoot && !req.previewDiff && WRITE_FILE_TOOLS.has(req.toolName)
+        ? {
+            ...req,
+            previewDiff: buildToolApprovalDiff(req.toolName, req.args, wsRoot),
+          }
+        : req;
+
+    const decision = await this.approvalHandler(enrichedReq);
     if (decision === "allow_session") {
       if (cacheKey) {
         this.sessionApprovedScopes.add(cacheKey);

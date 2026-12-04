@@ -306,6 +306,83 @@ export const builtinCommandsPlugin: AgentPlugin = {
     });
 
     api.registerCommand({
+      name: "undo",
+      aliases: ["rewind", "checkpoints"],
+      description: "List or undo file modification checkpoints in the current session",
+      descriptionI18n: {
+        zh: "查看或回滚当前会话中的文件修改检查点",
+      },
+      usage: "[list | <checkpointId>]",
+      execute({ controller, args, print }) {
+        const locale = controller.getLocale();
+        const trimmed = args.trim();
+        if (trimmed === "list" || trimmed === "ls") {
+          const cps = controller.listCheckpoints();
+          if (cps.length === 0) {
+            print(
+              pickText(
+                locale,
+                "No file modification checkpoints recorded in this session yet.",
+                "当前会话尚未记录任何文件修改检查点。",
+              ),
+            );
+            return;
+          }
+          const lines = cps.map(
+            (cp, i) =>
+              `${i + 1}. ${cp.id}  [${cp.files.length} ${pickText(locale, "file(s)", "个文件")}]  ${cp.label}  (${cp.files.join(", ")})`,
+          );
+          print(
+            [
+              pickText(
+                locale,
+                "File checkpoints (oldest -> newest):",
+                "文件修改检查点（旧 -> 新）：",
+              ),
+              ...lines,
+              "",
+              pickText(
+                locale,
+                "Tip: run `/undo` to revert the latest checkpoint or `/undo <id>` to rewind to a specific point.",
+                "提示：运行 `/undo` 撤销最近一次修改，或 `/undo <id>` 回滚到指定检查点。",
+              ),
+            ].join("\n"),
+          );
+          return;
+        }
+
+        const result = controller.undoCheckpoint(trimmed || undefined);
+        const ids = result.undoneCheckpoints.map((c) => c.id).join(", ");
+        const parts: string[] = [
+          pickText(
+            locale,
+            `Reverted ${result.undoneCheckpoints.length} checkpoint(s): ${ids}`,
+            `已回滚 ${result.undoneCheckpoints.length} 个检查点：${ids}`,
+          ),
+        ];
+        if (result.restoredFiles.length > 0) {
+          parts.push(
+            pickText(
+              locale,
+              `  Restored: ${result.restoredFiles.join(", ")}`,
+              `  已恢复文件：${result.restoredFiles.join(", ")}`,
+            ),
+          );
+        }
+        if (result.deletedFiles.length > 0) {
+          parts.push(
+            pickText(
+              locale,
+              `  Removed newly created: ${result.deletedFiles.join(", ")}`,
+              `  已删除新建文件：${result.deletedFiles.join(", ")}`,
+            ),
+          );
+        }
+        print(parts.join("\n"));
+      },
+    });
+
+    api.registerCommand({
       name: "compact",
       description: "Compact older messages in the current session non-destructively",
       descriptionI18n: {

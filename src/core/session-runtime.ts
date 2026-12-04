@@ -19,6 +19,7 @@ import type { SessionRepository } from "../storage/session-repo.js";
 import type { SessionRecord, SqliteStore } from "../storage/sqlite-store.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { AgentLoop } from "./agent-loop.js";
+import { CheckpointManager, type CheckpointSummary, type UndoResult } from "./checkpoint.js";
 import { AgentEventBus } from "./event-bus.js";
 import type { LLMRequestPipeline } from "./request-pipeline.js";
 import {
@@ -75,6 +76,7 @@ export class SessionRuntime implements AgentController {
   readonly compactor: ContextCompactor;
   readonly requestPipeline: LLMRequestPipeline;
   readonly authorizer: ToolAuthorizer;
+  readonly checkpoints = new CheckpointManager();
   readonly subAgentManager: SubAgentManager;
 
   private readonly ownsContainer: boolean;
@@ -196,8 +198,14 @@ export class SessionRuntime implements AgentController {
   }
 
   async prompt(text: string): Promise<void> {
-    await this.activeLoop.run(text);
-    this.activeSession = this.getSessionInfo();
+    const sid = this.activeSession.sessionId;
+    this.checkpoints.beginTurn(sid, text);
+    try {
+      await this.activeLoop.run(text);
+    } finally {
+      this.checkpoints.endTurn(sid);
+      this.activeSession = this.getSessionInfo();
+    }
   }
 
   steer(text: string): void {
@@ -395,6 +403,15 @@ export class SessionRuntime implements AgentController {
     return await this.providerRegistry.listModels(options);
   }
 
+  listCheckpoints(): CheckpointSummary[] {
+    return this.checkpoints.list(this.activeSession.sessionId);
+  }
+
+  undoCheckpoint(checkpointId?: string): UndoResult {
+    this.assertNotRunning("undo file checkpoints");
+    return this.checkpoints.undo(this.activeSession.sessionId, checkpointId);
+  }
+
   listCommands(): SlashCommand[] {
     return this.pluginHost.listCommands();
   }
@@ -526,7 +543,21 @@ export class SessionRuntime implements AgentController {
       onAfterModelCall: async (message: AgentMessage) => {
         await this.pluginHost.runAfterModelCall(message, { sessionId, workspaceId });
       },
-      onBeforeToolCall: (req) => this.authorizer.authorize(req),
+      onBeforeToolCall: async (req) => {
+        const auth = await this.authorizer.authorize(req);
+        if (auth.allowed && (req.toolName === "write" || req.toolName === "edit")) {
+          const effectiveArgs = auth.modifiedArgs ?? req.args;
+          if (typeof effectiveArgs.path === "string" && effectiveArgs.path.trim()) {
+            this.checkpoints.captureBeforeWrite({
+              sessionId,
+              workspaceRoot: this.workspace.workspaceRoot,
+              targetPath: effectiveArgs.path,
+              toolName: req.toolName,
+            });
+          }
+        }
+        return auth;
+      },
       onAfterToolCall: (req, result) => this.pluginHost.runAfterToolCall(req, result),
     });
   }

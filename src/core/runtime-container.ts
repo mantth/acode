@@ -87,7 +87,7 @@ function initCapabilitiesLayer(params: {
     extraDirs: params.config.skills.dirs,
   });
   const toolRegistry = new ToolRegistry();
-  const backgroundProcesses = new BackgroundProcessManager();
+  const backgroundProcesses = new BackgroundProcessManager(params.config.sandbox);
   const providerRegistry = new LLMProviderRegistry(params.config, params.env, params.fetchImpl);
   const pluginHost = new PluginHost(params.config, toolRegistry, providerRegistry);
   const mcpManager = new MCPManager(toolRegistry);
@@ -98,7 +98,7 @@ function initCapabilitiesLayer(params: {
   );
 
   // Register core workspace tools, background process tools, multi-layer memory tools & progressive skill tools
-  for (const tool of createBuiltinTools()) {
+  for (const tool of createBuiltinTools({ sandbox: params.config.sandbox })) {
     toolRegistry.register(tool);
   }
   for (const tool of createBackgroundProcessTools(backgroundProcesses)) {

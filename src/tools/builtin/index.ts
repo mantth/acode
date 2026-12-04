@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { dirname, relative } from "node:path";
 import { z } from "zod";
+import type { SandboxConfig } from "../../config/types.js";
+import { wrapCommandWithSandbox } from "../../core/sandbox.js";
 import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
 import { inspectScopedPath, resolveScopedPath } from "../../core/workspace.js";
 
@@ -163,7 +165,11 @@ function resolveToolPath(
   return resolveScopedPath(targetPath, ctx.workspaceRoot, extraAllowedRoots);
 }
 
-export function createBuiltinTools(): ToolDefinition[] {
+export interface BuiltinToolsOptions {
+  sandbox?: SandboxConfig;
+}
+
+export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefinition[] {
   const readTool: ToolDefinition<typeof ReadParams> = {
     name: "read",
     description:
@@ -240,7 +246,17 @@ export function createBuiltinTools(): ToolDefinition[] {
       const timeoutMs = args.timeoutMs ?? 30_000;
 
       return await new Promise((resolvePromise) => {
-        const child = spawn("bash", ["-lc", args.command], {
+        let spec: ReturnType<typeof wrapCommandWithSandbox>;
+        try {
+          spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, options.sandbox);
+        } catch (err) {
+          resolvePromise({
+            content: err instanceof Error ? err.message : String(err),
+            isError: true,
+          });
+          return;
+        }
+        const child = spawn(spec.file, spec.args, {
           cwd: ctx.workspaceRoot,
           env: { ...process.env, PAGER: "cat" },
           stdio: ["ignore", "pipe", "pipe"],
