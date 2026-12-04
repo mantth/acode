@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentMessage, extractTextFromBlocks, type TokenUsage } from "../core/types.js";
-import type { WorkspaceContext } from "../core/workspace.js";
+import { getSessionScratchDir, type WorkspaceContext } from "../core/workspace.js";
 import {
   type ActiveBranchWindow,
   type CompactionEntry,
@@ -101,6 +102,19 @@ export class SessionRepository {
 
   listChildSessions(parentSessionId: string, limit = 50): SessionRecord[] {
     return this.sqlite.listChildSessions(this.workspace.workspaceId, parentSessionId, limit);
+  }
+
+  deleteSession(sessionId: string): boolean {
+    const existing = this.getSession(sessionId);
+    if (!existing) return false;
+
+    this.stores.delete(sessionId);
+    const deleted = this.sqlite.deleteSession(sessionId, this.workspace.workspaceId);
+    if (!deleted) return false;
+
+    rmSync(existing.jsonlPath, { force: true });
+    rmSync(getSessionScratchDir(this.workspace, sessionId), { recursive: true, force: true });
+    return true;
   }
 
   appendMessage(sessionId: string, parentId: string | null, message: AgentMessage): MessageEntry {

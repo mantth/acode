@@ -91,7 +91,7 @@ function ToolExecutionCard({
   truncated?: boolean;
   artifactPath?: string;
 }) {
-  const [open, setOpen] = useState(status === "error");
+  const [open, setOpen] = useState(false);
   const t = uiMessages.messageList;
 
   return (
@@ -130,6 +130,161 @@ function ToolExecutionCard({
   );
 }
 
+function hasToolCalls(msg: AgentMessage): boolean {
+  return msg.role === "assistant" && msg.content.some((b) => b.type === "tool_call");
+}
+
+function ToolProcessGroup({
+  uiMessages,
+  steps,
+  toolResultById,
+  isRunning,
+  collapsedByDefault,
+}: {
+  uiMessages: GuiMessages;
+  steps: AgentMessage[];
+  toolResultById: Map<string, ToolResultContentBlock>;
+  isRunning: boolean;
+  collapsedByDefault: boolean;
+}) {
+  const [open, setOpen] = useState(!collapsedByDefault);
+  const prevCollapsedRef = useRef(collapsedByDefault);
+  const t = uiMessages.messageList;
+
+  useEffect(() => {
+    if (!prevCollapsedRef.current && collapsedByDefault) {
+      setOpen(false);
+    }
+    prevCollapsedRef.current = collapsedByDefault;
+  }, [collapsedByDefault]);
+
+  let totalCalls = 0;
+  let errorCount = 0;
+  const uniqueNames: string[] = [];
+  for (const step of steps) {
+    for (const block of step.content) {
+      if (block.type !== "tool_call") continue;
+      totalCalls++;
+      if (!uniqueNames.includes(block.name) && uniqueNames.length < 4) {
+        uniqueNames.push(block.name);
+      }
+      if (toolResultById.get(block.id)?.isError) {
+        errorCount++;
+      }
+    }
+  }
+
+  return (
+    <div className="tool-group">
+      <button type="button" className="tool-group-trigger" onClick={() => setOpen((v) => !v)}>
+        {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+        <WrenchIcon size={13} />
+        <span className="tool-group-label">
+          {t.toolProcessSummary(totalCalls, uniqueNames, errorCount)}
+        </span>
+      </button>
+
+      {open && (
+        <div className="tool-group-body">
+          {steps.map((msg) => {
+            const thinkingBlocks = msg.content.filter((b) => b.type === "thinking");
+            const textBlocks = msg.content.filter((b) => b.type === "text");
+            const toolCalls = msg.content.filter(
+              (b): b is ToolCallContentBlock => b.type === "tool_call",
+            );
+            const fullThinking = thinkingBlocks
+              .map((b) => b.thinking)
+              .filter((txt) => txt.trim().length > 0)
+              .join("\n\n");
+            const fullText = textBlocks.map((b) => b.text).join("");
+
+            return (
+              <div key={msg.id} className="tool-group-step">
+                {fullThinking.length > 0 && (
+                  <ThinkingBlock
+                    text={fullThinking}
+                    streamingLabel={t.thinkingStreaming}
+                    doneLabel={t.thoughtProcess}
+                  />
+                )}
+                {fullText.trim().length > 0 && (
+                  <Markdown
+                    content={fullText}
+                    copyLabel={uiMessages.common.copy}
+                    copiedLabel={uiMessages.common.copied}
+                  />
+                )}
+                {toolCalls.map((call) => {
+                  const res = toolResultById.get(call.id);
+                  return (
+                    <ToolExecutionCard
+                      key={call.id}
+                      uiMessages={uiMessages}
+                      toolName={call.name}
+                      args={call.arguments}
+                      output={res?.content}
+                      status={
+                        res ? (res.isError ? "error" : "done") : isRunning ? "running" : "done"
+                      }
+                      truncated={res?.truncated}
+                      artifactPath={res?.artifactPath}
+                    />
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type RenderSegment =
+  | { kind: "message"; msg: AgentMessage }
+  | { kind: "tool_group"; id: string; steps: AgentMessage[]; collapsedByDefault: boolean };
+
+function buildRenderSegments(
+  visibleMessages: AgentMessage[],
+  isRunning: boolean,
+  hasDraftText: boolean,
+): RenderSegment[] {
+  const segments: RenderSegment[] = [];
+  let i = 0;
+
+  while (i < visibleMessages.length) {
+    const msg = visibleMessages[i];
+    if (!msg) {
+      i++;
+      continue;
+    }
+
+    if (hasToolCalls(msg)) {
+      const steps: AgentMessage[] = [];
+      while (i < visibleMessages.length) {
+        const cur = visibleMessages[i];
+        if (!cur || !hasToolCalls(cur)) break;
+        steps.push(cur);
+        i++;
+      }
+      const hasFollowingOutput = i < visibleMessages.length || hasDraftText;
+      const collapsedByDefault = hasFollowingOutput || !isRunning;
+      segments.push({
+        kind: "tool_group",
+        id: `tool-group-${steps[0]?.id ?? i}`,
+        steps,
+        collapsedByDefault,
+      });
+      continue;
+    }
+
+    segments.push({ kind: "message", msg });
+    i++;
+  }
+
+  return segments;
+}
+
 export function MessageList({
   uiMessages,
   messages,
@@ -158,6 +313,11 @@ export function MessageList({
   }
 
   const visibleMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const segments = buildRenderSegments(
+    visibleMessages,
+    isRunning,
+    Boolean(draft && draft.text.trim().length > 0),
+  );
   const isEmpty =
     visibleMessages.length === 0 &&
     !draft &&
@@ -204,7 +364,21 @@ export function MessageList({
         </div>
       ) : (
         <div className="messages-column">
-          {visibleMessages.map((msg) => {
+          {segments.map((seg) => {
+            if (seg.kind === "tool_group") {
+              return (
+                <ToolProcessGroup
+                  key={seg.id}
+                  uiMessages={uiMessages}
+                  steps={seg.steps}
+                  toolResultById={toolResultById}
+                  isRunning={isRunning}
+                  collapsedByDefault={seg.collapsedByDefault}
+                />
+              );
+            }
+
+            const msg = seg.msg;
             if (msg.role === "user") {
               const text = msg.content
                 .filter((b) => b.type === "text")

@@ -108,6 +108,7 @@ export interface AgentController {
   listSessions(limit?: number): SessionRecord[];
   listSubAgents(limit?: number): SessionRecord[];
   switchSession(sessionId: string): SessionRecord;
+  deleteSession(sessionId: string): boolean;
   forkCurrentSession(title?: string): SessionRecord;
   compact(customInstructions?: string): Promise<{
     compacted: boolean;

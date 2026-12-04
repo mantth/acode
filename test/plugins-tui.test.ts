@@ -108,6 +108,12 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       overrides: {
         defaultProvider: "mock",
         defaultModel: "mock-model",
+        providers: {
+          deepseek: {
+            protocol: "openai-compat",
+            models: ["deepseek-chat", "deepseek-reasoner"],
+          },
+        },
       },
     });
 
@@ -729,6 +735,7 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       config: loadConfig({
         workspaceRoot: tmpBase,
         homeDir: join(tmpBase, "home"),
+        overrides: { defaultModel: "test-model" },
       }),
       plugins: [builtinCommandsPlugin],
       connectMcp: false,

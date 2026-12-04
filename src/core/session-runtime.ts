@@ -48,10 +48,14 @@ import { getSessionScratchDir, type WorkspaceContext } from "./workspace.js";
 
 export interface CreateSessionRuntimeOptions extends CreateRuntimeContainerOptions {
   sessionId?: string;
+  /** Reuse the most recently updated main session in this workspace instead of creating a new one */
+  reuseLatestSession?: boolean;
 }
 
 export interface FromContainerOptions {
   sessionId?: string;
+  /** Reuse the most recently updated main session in this workspace instead of creating a new one */
+  reuseLatestSession?: boolean;
   /** Whether dispose() should also tear down the underlying RuntimeContainer (default: false) */
   ownsContainer?: boolean;
 }
@@ -163,6 +167,7 @@ export class SessionRuntime implements AgentController {
     const container = await createRuntimeContainer(options);
     return await SessionRuntime.fromContainer(container, {
       sessionId: options.sessionId,
+      reuseLatestSession: options.reuseLatestSession,
       ownsContainer: true,
     });
   }
@@ -177,6 +182,16 @@ export class SessionRuntime implements AgentController {
         container.repo.getSession(options.sessionId) ??
         container.repo.createSession({
           sessionId: options.sessionId,
+          provider: container.config.defaultProvider,
+          model: container.config.defaultModel,
+        });
+    } else if (options.reuseLatestSession) {
+      const latest = container.repo
+        .listSessions(50)
+        .find((s) => s.depth === 0 && s.role === "main");
+      session =
+        latest ??
+        container.repo.createSession({
           provider: container.config.defaultProvider,
           model: container.config.defaultModel,
         });
@@ -284,6 +299,27 @@ export class SessionRuntime implements AgentController {
     }
     this.switchActiveSessionInternal(session);
     return session;
+  }
+
+  deleteSession(sessionId: string): boolean {
+    if (sessionId === this.activeSession.sessionId) {
+      this.assertNotRunning("delete the active session");
+    }
+    const deleted = this.repo.deleteSession(sessionId);
+    if (!deleted) return false;
+
+    if (sessionId === this.activeSession.sessionId) {
+      const remaining = this.repo.listSessions(50);
+      const next =
+        remaining.find((s) => s.depth === 0 && s.role === "main") ??
+        remaining[0] ??
+        this.repo.createSession({
+          provider: this.activeProviderName,
+          model: this.activeModel,
+        });
+      this.switchActiveSessionInternal(next);
+    }
+    return true;
   }
 
   forkCurrentSession(title?: string): SessionRecord {

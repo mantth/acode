@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -348,9 +348,162 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       const lastMsg = finalState.messages[finalState.messages.length - 1];
       expect(lastMsg?.role).toBe("assistant");
       expect(JSON.stringify(lastMsg?.content)).toContain("Approved and completed!");
+
+      // Verify /api/models only returns user-configured models and omits unconfigured built-in defaults
+      const modelsRes = await fetch(`${url}/api/models`, { headers: authHeaders });
+      expect(modelsRes.status).toBe(200);
+      const modelsPayload = (await modelsRes.json()) as {
+        models: Array<{ provider: string; id: string; source: string }>;
+      };
+      expect(modelsPayload.models.map((m) => `${m.provider}/${m.id}`)).toEqual([
+        "mock-gui/mock-model-1",
+        "mock-gui/mock-model-2",
+      ]);
     } finally {
       await server.stop();
       await runtime.dispose();
+    }
+  });
+
+  it("shows only remote /models in GUI when active built-in provider has no explicit config models", async () => {
+    const homeDir = makeTempDir("acode-gui-remote-home-");
+    const wsRoot = makeTempDir("acode-gui-remote-ws-");
+
+    const remoteMockProvider: LLMProvider = {
+      name: "openai",
+      protocol: "openai-compat",
+      async *stream(_req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+        yield { type: "done", stopReason: "stop" };
+      },
+      async listModels() {
+        return [{ id: "remote-only-a" }, { id: "remote-only-b" }];
+      },
+    };
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      homeDir,
+      env: {},
+    });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      plugins: [
+        createGuiPlugin(),
+        {
+          name: "override-openai-for-test",
+          setup(api) {
+            api.registerProvider("openai", remoteMockProvider);
+          },
+        },
+      ],
+    });
+
+    const server = createGuiServer(runtime, { host: "127.0.0.1", port: 0 });
+    const { url } = await server.start();
+    const authHeaders = { Authorization: `Bearer ${server.token}` };
+
+    try {
+      const stateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
+      expect(stateRes.status).toBe(200);
+      const state = (await stateRes.json()) as GuiStateSnapshot;
+      expect(state.session.model).toBe("remote-only-a");
+      expect(state.models.map((m) => m.id)).toEqual(["remote-only-a", "remote-only-b"]);
+      expect(state.models.every((m) => m.source === "remote")).toBe(true);
+    } finally {
+      await server.stop();
+      await runtime.dispose();
+    }
+  });
+
+  it("rejects startup when no model is configured and remote /models cannot be fetched", async () => {
+    const homeDir = makeTempDir("acode-nomodel-home-");
+    const wsRoot = makeTempDir("acode-nomodel-ws-");
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      homeDir,
+      env: {},
+    });
+
+    await expect(
+      SessionRuntime.create({
+        workspaceRoot: wsRoot,
+        config,
+        connectMcp: false,
+        fetchImpl: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      }),
+    ).rejects.toThrow(/No model is configured/);
+  });
+
+  it("reuses the latest session when reuseLatestSession is true and supports physical DELETE /api/sessions/:id", async () => {
+    const homeDir = makeTempDir("acode-reuse-home-");
+    const wsRoot = makeTempDir("acode-reuse-ws-");
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      homeDir,
+      overrides: { defaultModel: "test-model" },
+    });
+
+    // First startup creates a session
+    const runtime1 = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      reuseLatestSession: true,
+    });
+    const firstSession = runtime1.getSessionInfo();
+    const secondSession = runtime1.createNewSession("Second Session");
+    await runtime1.dispose();
+
+    // Restart with reuseLatestSession: true (GUI mode) reuses the latest session
+    const runtime2 = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      reuseLatestSession: true,
+    });
+    expect(runtime2.getSessionInfo().sessionId).toBe(secondSession.sessionId);
+
+    // Physical deletion via DELETE /api/sessions/:id removes DB row & JSONL file
+    const server = createGuiServer(runtime2, { host: "127.0.0.1", port: 0 });
+    const { url } = await server.start();
+    const authHeaders = { Authorization: `Bearer ${server.token}` };
+    try {
+      expect(existsSync(firstSession.jsonlPath)).toBe(true);
+      const delRes = await fetch(
+        `${url}/api/sessions/${encodeURIComponent(firstSession.sessionId)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+        },
+      );
+      expect(delRes.status).toBe(200);
+      expect(existsSync(firstSession.jsonlPath)).toBe(false);
+      expect(runtime2.listSessions(20).some((s) => s.sessionId === firstSession.sessionId)).toBe(
+        false,
+      );
+    } finally {
+      await server.stop();
+      await runtime2.dispose();
+    }
+
+    // Startup without reuseLatestSession (TUI mode) creates a brand new session
+    const runtime3 = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    try {
+      expect(runtime3.getSessionInfo().sessionId).not.toBe(secondSession.sessionId);
+    } finally {
+      await runtime3.dispose();
     }
   });
 });

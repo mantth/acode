@@ -408,18 +408,22 @@ pre,
   gap: 6px;
 }
 
+.sidebar-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .sidebar-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 4px;
+  padding: 2px 4px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
   width: 100%;
   transition: background 120ms ease;
 }
@@ -434,7 +438,90 @@ pre,
 }
 
 .sidebar-row.nested {
-  padding-left: 22px;
+  padding-left: 16px;
+}
+
+.sidebar-row-select {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-row-select.static {
+  cursor: default;
+}
+
+.sidebar-row-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-row-restore,
+.sidebar-row-delete {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.sidebar-row-restore:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sidebar-row-delete:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.sidebar-row-hide {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.sidebar-row-hide:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.sidebar-row:hover .sidebar-row-hide,
+.sidebar-row:focus-within .sidebar-row-hide {
+  opacity: 1;
 }
 
 .sidebar-row-main {
@@ -796,6 +883,53 @@ pre,
 }
 
 /* Tool Execution Cards */
+.tool-group {
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.tool-group-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tool-group-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.tool-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px 11px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.tool-group-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .tool-card {
   border-radius: 9px;
   border: 1px solid var(--border-hairline);
@@ -1113,6 +1247,50 @@ pre,
   overflow-x: auto;
   font-size: 12.5px;
   line-height: 1.55;
+}
+
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: 9px;
+  background: var(--bg-surface);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.md-table th,
+.md-table td {
+  padding: 7px 11px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-hairline);
+  border-right: 1px solid var(--border-hairline);
+}
+
+.md-table thead th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.md-table th:last-child,
+.md-table td:last-child {
+  border-right: none;
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.md-table tbody tr:hover td {
+  background: var(--bg-hover);
 }
 
 /* Composer Dock */

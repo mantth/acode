@@ -122,6 +122,14 @@ export const guiApi = {
     });
   },
 
+  deleteSession(
+    sessionId: string,
+  ): Promise<{ deleted: boolean; sessionId: string; activeSession: SessionRecord }> {
+    return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
+  },
+
   compact(instructions?: string): Promise<{
     compacted: boolean;
     compactedEntryCount: number;

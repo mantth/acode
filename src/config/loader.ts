@@ -33,12 +33,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "openai-compat",
     apiKeyEnv: "OPENAI_API_KEY",
     baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o",
-    models: [
-      { id: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 },
-      { id: "gpt-4o-mini", contextWindow: 128_000, maxOutputTokens: 16_384 },
-      { id: "o3-mini", contextWindow: 200_000, maxOutputTokens: 100_000 },
-    ],
     contextWindow: 128_000,
     maxOutputTokens: 16_384,
   },
@@ -46,8 +40,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "openai-compat",
     apiKeyEnv: "OPENAI_API_KEY",
     baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini",
-    models: ["gpt-4o-mini", "gpt-4o"],
     contextWindow: 128_000,
     maxOutputTokens: 8_192,
   },
@@ -55,12 +47,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "openai-responses",
     apiKeyEnv: "OPENAI_API_KEY",
     baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o",
-    models: [
-      { id: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 },
-      { id: "gpt-4o-mini", contextWindow: 128_000, maxOutputTokens: 16_384 },
-      { id: "o3-mini", contextWindow: 200_000, maxOutputTokens: 100_000 },
-    ],
     contextWindow: 128_000,
     maxOutputTokens: 16_384,
     store: false,
@@ -69,11 +55,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "openai-compat",
     apiKeyEnv: "DEEPSEEK_API_KEY",
     baseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-chat",
-    models: [
-      { id: "deepseek-chat", contextWindow: 64_000, maxOutputTokens: 8_192 },
-      { id: "deepseek-reasoner", contextWindow: 64_000, maxOutputTokens: 8_192 },
-    ],
     contextWindow: 64_000,
     maxOutputTokens: 8_192,
   },
@@ -81,21 +62,12 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "openai-compat",
     apiKeyEnv: "OPENROUTER_API_KEY",
     baseUrl: "https://openrouter.ai/api/v1",
-    defaultModel: "anthropic/claude-sonnet-4",
-    models: [
-      "anthropic/claude-sonnet-4",
-      "openai/gpt-4o",
-      "google/gemini-2.5-flash",
-      "deepseek/deepseek-chat",
-    ],
     contextWindow: 200_000,
     maxOutputTokens: 8_192,
   },
   ollama: {
     protocol: "openai-compat",
     baseUrl: "http://127.0.0.1:11434/v1",
-    defaultModel: "qwen2.5-coder:14b",
-    models: ["qwen2.5-coder:14b", "llama3.3:70b", "deepseek-r1:14b"],
     contextWindow: 32_768,
     maxOutputTokens: 4_096,
   },
@@ -103,12 +75,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "anthropic",
     apiKeyEnv: "ANTHROPIC_API_KEY",
     baseUrl: "https://api.anthropic.com",
-    defaultModel: "claude-sonnet-4-20250514",
-    models: [
-      { id: "claude-sonnet-4-20250514", contextWindow: 200_000, maxOutputTokens: 16_384 },
-      { id: "claude-3-7-sonnet-20250219", contextWindow: 200_000, maxOutputTokens: 16_384 },
-      { id: "claude-3-5-haiku-20241022", contextWindow: 200_000, maxOutputTokens: 8_192 },
-    ],
     contextWindow: 200_000,
     maxOutputTokens: 8_192,
   },
@@ -116,11 +82,6 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
     protocol: "gemini",
     apiKeyEnv: "GEMINI_API_KEY",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    defaultModel: "gemini-2.5-flash",
-    models: [
-      { id: "gemini-2.5-flash", contextWindow: 1_000_000, maxOutputTokens: 8_192 },
-      { id: "gemini-2.5-pro", contextWindow: 1_000_000, maxOutputTokens: 8_192 },
-    ],
     contextWindow: 1_000_000,
     maxOutputTokens: 8_192,
   },
@@ -196,16 +157,37 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
   const globalConfigPath = join(homeDir, "config.json");
   const projectConfigPath = join(workspaceRoot, ".acode", "config.json");
 
+  const globalCfg = readJsonFileIfExists(globalConfigPath);
+  const projectCfg = readJsonFileIfExists(projectConfigPath);
+  const explicitCfg = options.configPath ? readJsonFileIfExists(resolve(options.configPath)) : {};
+
+  const explicitModelProviders = new Set<string>();
+  const collectExplicitModels = (src: Record<string, unknown> | undefined) => {
+    const provs = src?.providers;
+    if (!provs || typeof provs !== "object" || Array.isArray(provs)) return;
+    for (const [name, raw] of Object.entries(provs as Record<string, unknown>)) {
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        if (Array.isArray((raw as Record<string, unknown>).models)) {
+          explicitModelProviders.add(name);
+        }
+      }
+    }
+  };
+  collectExplicitModels(globalCfg);
+  collectExplicitModels(projectCfg);
+  collectExplicitModels(explicitCfg);
+  collectExplicitModels(options.overrides as Record<string, unknown> | undefined);
+
   let merged: Record<string, unknown> = {
     homeDir,
     providers: BUILTIN_PROVIDERS,
   };
 
-  merged = deepMerge(merged, readJsonFileIfExists(globalConfigPath));
-  merged = deepMerge(merged, readJsonFileIfExists(projectConfigPath));
+  merged = deepMerge(merged, globalCfg);
+  merged = deepMerge(merged, projectCfg);
 
   if (options.configPath) {
-    merged = deepMerge(merged, readJsonFileIfExists(resolve(options.configPath)));
+    merged = deepMerge(merged, explicitCfg);
   }
 
   // Apply standard environment overrides
@@ -300,15 +282,29 @@ export function loadConfig(options: LoadConfigOptions = {}): AgentConfig {
 
   const parsed = AgentConfigSchema.parse(merged);
 
-  // If user switched defaultProvider but did not explicitly set defaultModel, pick provider default
+  for (const [name, cfg] of Object.entries(parsed.providers)) {
+    if (explicitModelProviders.has(name)) {
+      cfg.modelsConfigured = true;
+    } else {
+      cfg.modelsConfigured = false;
+      const builtinBaseUrl = BUILTIN_PROVIDERS[name]?.baseUrl;
+      if (cfg.baseUrl && cfg.baseUrl !== builtinBaseUrl && cfg.preferRemoteModels === undefined) {
+        cfg.preferRemoteModels = true;
+      }
+    }
+  }
+
+  // If defaultModel was not explicitly set, fall back to the active provider's configured defaultModel or first configured model
   const providerCfg = parsed.providers[parsed.defaultProvider];
-  if (
-    providerCfg?.defaultModel &&
-    !env.ACODE_MODEL &&
-    !options.overrides?.defaultModel &&
-    merged.defaultModel === undefined
-  ) {
-    parsed.defaultModel = providerCfg.defaultModel;
+  if (!parsed.defaultModel.trim() && providerCfg) {
+    if (providerCfg.defaultModel?.trim()) {
+      parsed.defaultModel = providerCfg.defaultModel.trim();
+    } else if (providerCfg.models && providerCfg.models.length > 0) {
+      const first = providerCfg.models[0];
+      if (first) {
+        parsed.defaultModel = typeof first === "string" ? first : first.id;
+      }
+    }
   }
 
   return parsed;

@@ -48,6 +48,17 @@ export interface GuiMessages {
     noSessions: string;
     untitledSession: string;
     msgsCount: (n: number) => string;
+    hideSessionTitle: string;
+    restoreHiddenSessions: (n: number) => string;
+    trashLabel: (n: number) => string;
+    trashCount: (n: number) => string;
+    trashEmpty: string;
+    backToSessions: string;
+    restoreSessionTitle: string;
+    restoreSession: string;
+    restoreAllSessions: string;
+    deleteSessionTitle: string;
+    confirmDeleteSession: (title: string) => string;
     skillsDiscovered: (n: number) => string;
     reload: string;
     noSkills: string;
@@ -81,6 +92,7 @@ export interface GuiMessages {
     toolOutput: string;
     toolFullArtifact: (path: string) => string;
     toolEmptyOutput: string;
+    toolProcessSummary: (count: number, toolNames: string[], errorCount: number) => string;
     subAgentPrefix: string;
     subAgentRunning: string;
     subAgentDone: string;
@@ -180,6 +192,18 @@ const EN_MESSAGES: GuiMessages = {
     noSessions: "No sessions yet.",
     untitledSession: "Untitled session",
     msgsCount: (n) => `${n} msgs`,
+    hideSessionTitle: "Move to Trash (does not delete session)",
+    restoreHiddenSessions: (n) => `Show ${n} hidden`,
+    trashLabel: (n) => `Trash (${n})`,
+    trashCount: (n) => `${n} in trash`,
+    trashEmpty: "Trash is empty.",
+    backToSessions: "Back",
+    restoreSessionTitle: "Restore session to sidebar",
+    restoreSession: "Restore",
+    restoreAllSessions: "Restore all",
+    deleteSessionTitle: "Permanently delete session",
+    confirmDeleteSession: (title) =>
+      `Permanently delete session "${title}"? This removes its logs and cannot be undone.`,
     skillsDiscovered: (n) => `${n} discovered`,
     reload: "Reload",
     noSkills: "No skills found in workspace or global skill directories.",
@@ -237,6 +261,12 @@ const EN_MESSAGES: GuiMessages = {
     toolOutput: "Output",
     toolFullArtifact: (path) => ` (full artifact: ${path})`,
     toolEmptyOutput: "(empty output)",
+    toolProcessSummary: (count, toolNames, errorCount) => {
+      const base = `${count} tool ${count === 1 ? "call" : "calls"}`;
+      const names = toolNames.length > 0 ? ` · ${toolNames.join(", ")}` : "";
+      const errs = errorCount > 0 ? ` · ${errorCount} failed` : "";
+      return `${base}${names}${errs}`;
+    },
     subAgentPrefix: "Sub-Agent:",
     subAgentRunning: "running",
     subAgentDone: "done",
@@ -352,6 +382,18 @@ const ZH_MESSAGES: GuiMessages = {
     noSessions: "暂无会话。",
     untitledSession: "未命名会话",
     msgsCount: (n) => `${n} 条消息`,
+    hideSessionTitle: "移入回收站（不会删除会话数据）",
+    restoreHiddenSessions: (n) => `恢复已隐藏 (${n})`,
+    trashLabel: (n) => `回收站 (${n})`,
+    trashCount: (n) => `回收站共 ${n} 个会话`,
+    trashEmpty: "回收站为空。",
+    backToSessions: "返回",
+    restoreSessionTitle: "恢复会话到侧栏",
+    restoreSession: "恢复",
+    restoreAllSessions: "全部恢复",
+    deleteSessionTitle: "物理删除会话（不可恢复）",
+    confirmDeleteSession: (title) =>
+      `确定要物理删除会话「${title}」吗？该操作将清除日志与记录且无法恢复。`,
     skillsDiscovered: (n) => `已发现 ${n} 个`,
     reload: "重载",
     noSkills: "工作区或全局技能目录中未发现技能。",
@@ -408,6 +450,11 @@ const ZH_MESSAGES: GuiMessages = {
     toolOutput: "输出",
     toolFullArtifact: (path) => `（完整输出文件：${path}）`,
     toolEmptyOutput: "（无输出）",
+    toolProcessSummary: (count, toolNames, errorCount) => {
+      const names = toolNames.length > 0 ? ` · ${toolNames.join("、")}` : "";
+      const errs = errorCount > 0 ? ` · ${errorCount} 项失败` : "";
+      return `工具调用过程（${count} 次${names}${errs}）`;
+    },
     subAgentPrefix: "子智能体：",
     subAgentRunning: "运行中",
     subAgentDone: "已完成",

@@ -28,7 +28,7 @@ export interface GuiServerOptions {
   host?: string;
   /** Listen port (default: 3789; pass 0 for an ephemeral OS-assigned port) */
   port?: number;
-  /** Directory containing built static frontend assets (default: dist/ui/gui) */
+  /** Directory containing built static frontend assets (default: dist/ui/gui/public) */
   staticDir?: string;
   /** Optional explicit bearer token; generated randomly per launch if omitted */
   authToken?: string;
@@ -107,16 +107,16 @@ function resolveDefaultStaticDir(): string {
   const here = fileURLToPath(new URL(".", import.meta.url));
   // Works from both dist/ui/gui/server.js and src/ui/gui/server.ts
   const candidates = [
-    resolve(here),
-    resolve(here, "../../../dist/ui/gui"),
-    resolve(process.cwd(), "dist/ui/gui"),
+    resolve(here, "public"),
+    resolve(here, "../../../dist/ui/gui/public"),
+    resolve(process.cwd(), "dist/ui/gui/public"),
   ];
   for (const dir of candidates) {
     if (existsSync(resolve(dir, "index.html"))) {
       return dir;
     }
   }
-  return resolve(here, "../../../dist/ui/gui");
+  return resolve(here, "../../../dist/ui/gui/public");
 }
 
 function safeTokenCompare(expected: string, actual: string): boolean {
@@ -196,6 +196,8 @@ export class GuiServer {
 
   private readonly sseClients = new Set<ServerResponse>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
+  private readonly guiModelCache = new Map<string, ListedModel[]>();
+  private readonly initialRemoteAttempted = new Set<string>();
   private runningPrompt: Promise<void> | null = null;
 
   constructor(
@@ -366,6 +368,111 @@ export class GuiServer {
     return false;
   }
 
+  private async listGuiModelsForProvider(
+    providerName: string,
+    fetchRemote: boolean,
+    isActiveProvider: boolean,
+  ): Promise<ListedModel[]> {
+    const providerCfg = this.controller.config.providers[providerName];
+    const hasUserConfiguredModels = Boolean(providerCfg?.modelsConfigured);
+
+    if (fetchRemote) {
+      const fetched = await this.controller.listModels({
+        provider: providerName,
+        fetchRemote: true,
+      });
+      const filtered = hasUserConfiguredModels
+        ? fetched
+        : fetched.filter((m) => m.source === "remote");
+      this.guiModelCache.set(providerName, filtered);
+      this.initialRemoteAttempted.add(providerName);
+      return filtered;
+    }
+
+    const cached = this.guiModelCache.get(providerName);
+    if (cached) {
+      return cached;
+    }
+
+    if (isActiveProvider && !this.initialRemoteAttempted.has(providerName)) {
+      this.initialRemoteAttempted.add(providerName);
+      try {
+        const existing = await this.controller.listModels({
+          provider: providerName,
+          fetchRemote: false,
+        });
+        if (existing.some((m) => m.source === "remote")) {
+          const filtered = hasUserConfiguredModels
+            ? existing
+            : existing.filter((m) => m.source === "remote");
+          this.guiModelCache.set(providerName, filtered);
+          return filtered;
+        }
+      } catch {
+        // Ignore and try explicit remote fetch below
+      }
+
+      try {
+        const fetched = await this.controller.listModels({
+          provider: providerName,
+          fetchRemote: true,
+        });
+        if (fetched.some((m) => m.source === "remote")) {
+          const filtered = hasUserConfiguredModels
+            ? fetched
+            : fetched.filter((m) => m.source === "remote");
+          this.guiModelCache.set(providerName, filtered);
+          return filtered;
+        }
+      } catch {
+        // Fall through to user-configured models (if any) when implicit /models fetch fails
+      }
+    }
+
+    if (hasUserConfiguredModels) {
+      return await this.controller.listModels({
+        provider: providerName,
+        fetchRemote: false,
+      });
+    }
+
+    return [];
+  }
+
+  private async listGuiModels(options: {
+    provider?: string;
+    fetchRemote?: boolean;
+  }): Promise<ListedModel[]> {
+    const activeProvider = this.controller.getSessionInfo().provider;
+
+    if (options.provider) {
+      return await this.listGuiModelsForProvider(
+        options.provider,
+        Boolean(options.fetchRemote),
+        options.provider === activeProvider,
+      );
+    }
+
+    const targetProviders: string[] = [activeProvider];
+    for (const [name, cfg] of Object.entries(this.controller.config.providers)) {
+      if (name !== activeProvider && cfg.modelsConfigured) {
+        targetProviders.push(name);
+      }
+    }
+
+    const results: ListedModel[] = [];
+    for (const name of targetProviders) {
+      const isActive = name === activeProvider;
+      const items = await this.listGuiModelsForProvider(
+        name,
+        isActive && Boolean(options.fetchRemote),
+        isActive,
+      );
+      results.push(...items);
+    }
+    return results;
+  }
+
   private async buildStateSnapshot(): Promise<GuiStateSnapshot> {
     const session = this.controller.getSessionInfo();
     const activeSkills = new Set(this.controller.skills.listActiveForSession(session.sessionId));
@@ -377,8 +484,7 @@ export class GuiServer {
       active: activeSkills.has(s.name),
     }));
 
-    const models = await this.controller.listModels({
-      provider: session.provider,
+    const models = await this.listGuiModels({
       fetchRemote: false,
     });
 
@@ -644,6 +750,25 @@ export class GuiServer {
       return;
     }
 
+    const sessionDeleteMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    if (sessionDeleteMatch?.[1] && method === "DELETE") {
+      const sessionId = decodeURIComponent(sessionDeleteMatch[1]);
+      const deleted = this.controller.deleteSession(sessionId);
+      if (!deleted) {
+        throw new HttpError(404, `Session "${sessionId}" not found`);
+      }
+      this.broadcastSse("state_changed", {
+        reason: "session_deleted",
+        sessionId,
+      });
+      sendJson(res, 200, {
+        deleted: true,
+        sessionId,
+        activeSession: this.controller.getSessionInfo(),
+      });
+      return;
+    }
+
     if (pathname === "/api/compact" && method === "POST") {
       const body = await readJsonBody(req);
       const instructions =
@@ -659,7 +784,7 @@ export class GuiServer {
     if (pathname === "/api/models" && method === "GET") {
       const provider = url.searchParams.get("provider") || undefined;
       const fetchRemote = url.searchParams.get("remote") === "true";
-      const models = await this.controller.listModels({
+      const models = await this.listGuiModels({
         provider,
         fetchRemote,
       });
@@ -837,7 +962,7 @@ export class GuiServer {
 <head><meta charset="utf-8"><title>acode GUI — Assets Not Built</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:0 20px;line-height:1.6;">
   <h1>acode GUI assets not found</h1>
-  <p>Run <code>pnpm build:gui</code> (or <code>pnpm build</code>) to compile the Web UI into <code>dist/ui/gui/</code>, then refresh this page.</p>
+  <p>Run <code>pnpm build:gui</code> (or <code>pnpm build</code>) to compile the Web UI into <code>dist/ui/gui/public/</code>, then refresh this page.</p>
 </body>
 </html>`;
       res.writeHead(503, { "Content-Type": "text/html; charset=utf-8" });

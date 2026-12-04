@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
 import { SessionRuntime } from "./core/session-runtime.js";
@@ -215,10 +217,13 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     port: parsed.port,
   });
 
+  const reuseLatestSession = !parsed.sessionId && !parsed.printPrompt && config.frontend === "gui";
+
   const runtime = await SessionRuntime.create({
     workspaceRoot,
     config,
     sessionId: parsed.sessionId,
+    reuseLatestSession,
     plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
   });
 
@@ -252,7 +257,17 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return import.meta.url === pathToFileURL(entry).href;
+  }
+}
+
+if (isDirectExecution()) {
   runCli().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;

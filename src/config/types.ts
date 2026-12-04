@@ -31,6 +31,8 @@ export const ProviderConfigSchema = z.object({
   defaultModel: z.string().optional(),
   /** Optional list of available models for this provider (string IDs or detailed objects) */
   models: z.array(ModelEntrySchema).optional(),
+  /** Internal marker set by loadConfig when `models` was explicitly specified in user config */
+  modelsConfigured: z.boolean().optional(),
   /** When true, fetch remote /models by default and override configured models (auto-enabled by OPENAI_BASE_URL) */
   preferRemoteModels: z.boolean().optional(),
   headers: z.record(z.string(), z.string()).optional(),
@@ -191,7 +193,7 @@ export type LLMRetryConfig = z.infer<typeof LLMRetryConfigSchema>;
 export const AgentConfigSchema = z.object({
   homeDir: z.string().optional(),
   defaultProvider: z.string().default("openai"),
-  defaultModel: z.string().default("gpt-4o-mini"),
+  defaultModel: z.string().default(""),
   temperature: z.number().min(0).max(2).optional(),
   thinkingLevel: ThinkingLevelSchema.default("off"),
   thinkingBudgetTokens: z.number().int().positive().optional(),

@@ -226,6 +226,11 @@ describe("DeepSeek web_search & web_fetch tools", () => {
     const defaultRuntime = await SessionRuntime.create({
       workspaceRoot: wsRoot,
       homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultModel: "test-model" },
+      }),
       connectMcp: false,
       syncRemoteModels: false,
     });
@@ -241,6 +246,7 @@ describe("DeepSeek web_search & web_fetch tools", () => {
       workspaceRoot: wsRoot,
       homeDir,
       overrides: {
+        defaultModel: "test-model",
         plugins: ["deepseek-search"],
       },
     });
@@ -375,7 +381,7 @@ describe("Generic web-fetch & web-search opt-in plugins", () => {
       config: loadConfig({
         workspaceRoot: wsRoot,
         homeDir,
-        overrides: { plugins: ["web-fetch"] },
+        overrides: { defaultModel: "test-model", plugins: ["web-fetch"] },
       }),
       connectMcp: false,
       syncRemoteModels: false,
@@ -411,7 +417,7 @@ describe("Generic web-fetch & web-search opt-in plugins", () => {
       config: loadConfig({
         workspaceRoot: wsRoot,
         homeDir,
-        overrides: { plugins: ["web-search"] },
+        overrides: { defaultModel: "test-model", plugins: ["web-search"] },
       }),
       connectMcp: false,
       syncRemoteModels: false,
@@ -435,6 +441,11 @@ describe("Generic web-fetch & web-search opt-in plugins", () => {
     const customPluginRuntime = await SessionRuntime.create({
       workspaceRoot: wsRoot,
       homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultModel: "test-model" },
+      }),
       plugins: [
         createWebSearchPlugin({
           provider: {

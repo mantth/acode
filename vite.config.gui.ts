@@ -6,7 +6,7 @@ export default defineConfig({
   root: resolve(import.meta.dirname, "ui/gui"),
   plugins: [react()],
   build: {
-    outDir: resolve(import.meta.dirname, "dist/ui/gui"),
+    outDir: resolve(import.meta.dirname, "dist/ui/gui/public"),
     emptyOutDir: true,
     sourcemap: false,
   },

@@ -18,7 +18,6 @@ import type {
   CommandNotice,
   GuiStateSnapshot,
   ImageContentBlock,
-  ListedModel,
   LiveSubAgentActivity,
   LiveToolActivity,
   Locale,
@@ -54,8 +53,31 @@ function basenameOfPath(fullPath: string): string {
   return parts[parts.length - 1] ?? fullPath;
 }
 
+const HIDDEN_SESSIONS_KEY = "acode-gui-hidden-sessions";
+
+function readHiddenSessions(): string[] {
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_SESSIONS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveHiddenSessions(ids: string[]): void {
+  try {
+    window.localStorage.setItem(HIDDEN_SESSIONS_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(readInitialTheme);
+  const [hiddenSessionIds, setHiddenSessionIds] = useState<string[]>(readHiddenSessions);
   const initialStoredLocaleRef = useRef<Locale | null>(readStoredLocale());
   const initialLocaleSyncedRef = useRef(false);
   const [locale, setLocale] = useState<Locale>(() => initialStoredLocaleRef.current ?? "en");
@@ -64,7 +86,6 @@ export function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
 
   const [snapshot, setSnapshot] = useState<GuiStateSnapshot | null>(null);
-  const [allModels, setAllModels] = useState<ListedModel[]>([]);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [connected, setConnected] = useState(false);
 
@@ -136,11 +157,11 @@ export function App() {
     }
   }, []);
 
-  const loadAllModels = useCallback(async (remote = false) => {
+  const refreshRemoteModels = useCallback(async () => {
     setRefreshingModels(true);
     try {
-      const res = await guiApi.listModels({ remote });
-      setAllModels(res.models);
+      const res = await guiApi.listModels({ remote: true });
+      setSnapshot((prev) => (prev ? { ...prev, models: res.models } : prev));
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -150,8 +171,7 @@ export function App() {
 
   useEffect(() => {
     void refreshState();
-    void loadAllModels(false);
-  }, [refreshState, loadAllModels]);
+  }, [refreshState]);
 
   // Live SSE event stream
   useEffect(() => {
@@ -622,11 +642,48 @@ export function App() {
             messages={uiMessages}
             activeSessionId={snapshot.session.sessionId}
             sessions={snapshot.sessions}
+            hiddenSessionIds={hiddenSessionIds}
             skills={snapshot.skills}
             memories={memories}
             mcpServers={snapshot.mcpServers}
             onCreateSession={() => void handleCreateSession()}
             onSwitchSession={(id) => void handleSwitchSession(id)}
+            onHideSession={(id) => {
+              const nextHidden = hiddenSessionIds.includes(id)
+                ? hiddenSessionIds
+                : [...hiddenSessionIds, id];
+              setHiddenSessionIds(nextHidden);
+              saveHiddenSessions(nextHidden);
+              if (id === snapshot.session.sessionId) {
+                const hiddenSet = new Set(nextHidden);
+                const fallback = snapshot.sessions.find((s) => !hiddenSet.has(s.sessionId));
+                if (fallback) {
+                  void handleSwitchSession(fallback.sessionId);
+                }
+              }
+            }}
+            onRestoreSession={(id) => {
+              const nextHidden = hiddenSessionIds.filter((item) => item !== id);
+              setHiddenSessionIds(nextHidden);
+              saveHiddenSessions(nextHidden);
+            }}
+            onRestoreHiddenSessions={() => {
+              const currentIds = new Set(snapshot.sessions.map((s) => s.sessionId));
+              const nextHidden = hiddenSessionIds.filter((id) => !currentIds.has(id));
+              setHiddenSessionIds(nextHidden);
+              saveHiddenSessions(nextHidden);
+            }}
+            onDeleteSession={async (id) => {
+              try {
+                await guiApi.deleteSession(id);
+                const nextHidden = hiddenSessionIds.filter((item) => item !== id);
+                setHiddenSessionIds(nextHidden);
+                saveHiddenSessions(nextHidden);
+                await refreshState();
+              } catch (err) {
+                setErrorBanner(err instanceof Error ? err.message : String(err));
+              }
+            }}
             onForkSession={() => void handleForkSession()}
             onToggleSkill={(name, active) => void handleToggleSkill(name, active)}
             onReloadSkills={() => void handleReloadSkills()}
@@ -669,7 +726,7 @@ export function App() {
               isRunning={snapshot.isRunning}
               provider={snapshot.session.provider}
               model={snapshot.session.model}
-              models={allModels.length > 0 ? allModels : snapshot.models}
+              models={snapshot.models}
               thinkingLevel={snapshot.thinkingLevel}
               permissionMode={snapshot.permissionMode}
               refreshingModels={refreshingModels}
@@ -678,7 +735,7 @@ export function App() {
               onFollowUp={(text) => void handleFollowUp(text)}
               onAbort={() => void handleAbort()}
               onSelectModel={(prov, mod) => void handleSelectModel(prov, mod)}
-              onRefreshRemoteModels={() => void loadAllModels(true)}
+              onRefreshRemoteModels={() => void refreshRemoteModels()}
               onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
               onSelectPermissionMode={(mode) => void handleSelectPermissionMode(mode)}
             />

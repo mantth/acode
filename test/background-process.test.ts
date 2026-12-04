@@ -74,7 +74,7 @@ describe("Background Process Management", () => {
       config: loadConfig({
         workspaceRoot: wsRoot,
         homeDir,
-        overrides: { permissionMode: "read-only" },
+        overrides: { defaultModel: "test-model", permissionMode: "read-only" },
       }),
       connectMcp: false,
     });

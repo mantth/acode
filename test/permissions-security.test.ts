@@ -449,6 +449,7 @@ describe("Workspace Permissions, Symlink Escape Guard, External R/W & Bash Polic
       config: loadConfig({
         workspaceRoot: wsRoot,
         homeDir,
+        overrides: { defaultModel: "test-model" },
       }),
       connectMcp: false,
     });

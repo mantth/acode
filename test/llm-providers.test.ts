@@ -395,13 +395,24 @@ describe("LLM Providers (native fetch + SSE)", () => {
       maxOutputTokens: 8_192,
     });
 
-    // Graceful fallback to configured models when remote endpoint fails during implicit fetch
+    // Graceful fallback returns empty list when remote fails and no models are configured (no hardcoded defaults)
     const offlineConfig = loadConfig({ env });
     const offlineRegistry = new LLMProviderRegistry(offlineConfig, env, async () => {
       throw new Error("ECONNREFUSED");
     });
     const fallbackModels = await offlineRegistry.listModels({ provider: "openai" });
-    expect(fallbackModels.map((m) => m.id)).toContain("gpt-4o");
+    expect(fallbackModels).toEqual([]);
+
+    // Falls back to user-configured models when remote fails
+    const configuredOffline = loadConfig({
+      env,
+      overrides: { providers: { openai: { protocol: "openai-compat", models: ["my-fallback"] } } },
+    });
+    const configuredOfflineRegistry = new LLMProviderRegistry(configuredOffline, env, async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const configuredFallback = await configuredOfflineRegistry.listModels({ provider: "openai" });
+    expect(configuredFallback.map((m) => m.id)).toEqual(["my-fallback"]);
   });
 
   it("maps thinkingLevel across OpenAI-compat, OpenAI-responses, Anthropic, and Gemini providers", async () => {

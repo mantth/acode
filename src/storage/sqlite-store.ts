@@ -292,6 +292,34 @@ export class SqliteStore {
     return rows.map((r) => this.mapSessionRow(r));
   }
 
+  deleteSession(sessionId: string, workspaceId: string): boolean {
+    const existing = this.getSession(sessionId, workspaceId);
+    if (!existing) return false;
+
+    this.db.exec("BEGIN");
+    try {
+      this.db
+        .prepare(`DELETE FROM messages_index WHERE session_id = ? AND workspace_id = ?`)
+        .run(sessionId, workspaceId);
+      this.db
+        .prepare(
+          `DELETE FROM memories WHERE scope = 'session' AND session_id = ? AND workspace_id = ?`,
+        )
+        .run(sessionId, workspaceId);
+      this.db
+        .prepare(`DELETE FROM usage_ledger WHERE session_id = ? AND workspace_id = ?`)
+        .run(sessionId, workspaceId);
+      this.db
+        .prepare(`DELETE FROM sessions WHERE session_id = ? AND workspace_id = ?`)
+        .run(sessionId, workspaceId);
+      this.db.exec("COMMIT");
+      return true;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   updateSessionState(
     sessionId: string,
     updates: {

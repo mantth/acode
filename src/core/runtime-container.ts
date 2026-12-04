@@ -168,11 +168,30 @@ async function initExtensionsLayer(params: {
   }
 
   const initialProviderCfg = params.config.providers[params.config.defaultProvider];
-  if (params.syncRemoteModels !== false && initialProviderCfg?.preferRemoteModels) {
+  if (
+    params.syncRemoteModels !== false &&
+    (initialProviderCfg?.preferRemoteModels || !params.config.defaultModel.trim())
+  ) {
     await params.providerRegistry.syncRemoteModels(
       params.config.defaultProvider,
       AbortSignal.timeout(5000),
     );
+  }
+
+  if (!params.config.defaultModel.trim()) {
+    const available = params.providerRegistry.listConfiguredModels(params.config.defaultProvider);
+    if (available.length > 0 && available[0]?.id) {
+      params.config.defaultModel = available[0].id;
+    }
+  }
+
+  if (!params.config.defaultModel.trim()) {
+    const provider = params.config.defaultProvider;
+    const msg =
+      params.config.locale === "zh"
+        ? `未配置可用模型，且无法从提供商 "${provider}" 的 /models 接口拉取到模型。请在 ~/.acode/config.json（或 .acode/config.json）中配置 defaultModel / providers.${provider}.models，或通过 --model / ACODE_MODEL 指定模型，或检查 API Key 与 /models 接口是否可用。`
+        : `No model is configured for provider "${provider}", and fetching remote /models failed or returned no models. Configure defaultModel or providers.${provider}.models in ~/.acode/config.json (or .acode/config.json), pass --model / ACODE_MODEL, or verify your API key and /models endpoint.`;
+    throw new Error(msg);
   }
 }
 
@@ -218,16 +237,21 @@ export async function createRuntimeContainer(
     fetchImpl: options.fetchImpl,
   });
 
-  await initExtensionsLayer({
-    config,
-    workspace,
-    pluginHost,
-    mcpManager,
-    providerRegistry,
-    inlinePlugins: options.plugins,
-    connectMcp: options.connectMcp,
-    syncRemoteModels: options.syncRemoteModels,
-  });
+  try {
+    await initExtensionsLayer({
+      config,
+      workspace,
+      pluginHost,
+      mcpManager,
+      providerRegistry,
+      inlinePlugins: options.plugins,
+      connectMcp: options.connectMcp,
+      syncRemoteModels: options.syncRemoteModels,
+    });
+  } catch (err) {
+    sqlite.close();
+    throw err;
+  }
 
   const contextBuilder = new ContextBuilder();
   const compactor = new ContextCompactor(repo);

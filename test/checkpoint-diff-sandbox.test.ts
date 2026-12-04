@@ -155,6 +155,7 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
       config: loadConfig({
         workspaceRoot: wsRoot,
         homeDir: join(tmpBase, "home"),
+        overrides: { defaultModel: "test-model" },
       }),
       connectMcp: false,
     });

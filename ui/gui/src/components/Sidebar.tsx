@@ -7,7 +7,15 @@ import type {
   MemoryScope,
   SessionRecord,
 } from "../types";
-import { ForkIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "./Icons";
+import {
+  CloseIcon,
+  ForkIcon,
+  PlusIcon,
+  RefreshIcon,
+  RestoreIcon,
+  SearchIcon,
+  TrashIcon,
+} from "./Icons";
 
 type SidebarTab = "sessions" | "skills" | "memories" | "mcp";
 
@@ -15,11 +23,16 @@ interface SidebarProps {
   messages: GuiMessages;
   activeSessionId: string;
   sessions: SessionRecord[];
+  hiddenSessionIds: string[];
   skills: GuiSkillItem[];
   memories: MemoryRecord[];
   mcpServers: MCPServerStatus[];
   onCreateSession: () => void;
   onSwitchSession: (sessionId: string) => void;
+  onHideSession: (sessionId: string) => void;
+  onRestoreSession: (sessionId: string) => void;
+  onRestoreHiddenSessions: () => void;
+  onDeleteSession: (sessionId: string) => Promise<void>;
   onForkSession: () => void;
   onToggleSkill: (name: string, active: boolean) => void;
   onReloadSkills: () => void;
@@ -32,11 +45,16 @@ export function Sidebar({
   messages,
   activeSessionId,
   sessions,
+  hiddenSessionIds,
   skills,
   memories,
   mcpServers,
   onCreateSession,
   onSwitchSession,
+  onHideSession,
+  onRestoreSession,
+  onRestoreHiddenSessions,
+  onDeleteSession,
   onForkSession,
   onToggleSkill,
   onReloadSkills,
@@ -45,6 +63,8 @@ export function Sidebar({
   onDeleteMemory,
 }: SidebarProps) {
   const [tab, setTab] = useState<SidebarTab>("sessions");
+  const [showTrash, setShowTrash] = useState(false);
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState("");
   const [newMemContent, setNewMemContent] = useState("");
   const [newMemScope, setNewMemScope] = useState<MemoryScope>("workspace");
@@ -52,6 +72,21 @@ export function Sidebar({
   const searchComposingRef = useRef(false);
 
   const t = messages.sidebar;
+  const hiddenSet = new Set(hiddenSessionIds);
+  const visibleSessions = sessions.filter((s) => !hiddenSet.has(s.sessionId));
+  const trashedSessions = sessions.filter((s) => hiddenSet.has(s.sessionId));
+
+  const handlePermanentDelete = async (session: SessionRecord) => {
+    if (deletingSessionId) return;
+    const title = session.title || t.untitledSession;
+    if (!window.confirm(t.confirmDeleteSession(title))) return;
+    setDeletingSessionId(session.sessionId);
+    try {
+      await onDeleteSession(session.sessionId);
+    } finally {
+      setDeletingSessionId(null);
+    }
+  };
 
   const handleSaveMemory = async () => {
     const trimmed = newMemContent.trim();
@@ -114,47 +149,140 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-body">
-        {tab === "sessions" && (
-          <>
-            <div className="sidebar-toolbar">
-              <span className="sidebar-count">{t.sessionCount(sessions.length)}</span>
-              <button
-                type="button"
-                className="icon-text-btn"
-                onClick={onForkSession}
-                title={t.forkTitle}
-              >
-                <ForkIcon size={13} />
-                <span>{t.fork}</span>
-              </button>
-            </div>
-            {sessions.length === 0 ? (
-              <div className="empty-hint">{t.noSessions}</div>
-            ) : (
-              sessions.map((s) => {
-                const isActive = s.sessionId === activeSessionId;
-                const isSub = s.depth > 0 || s.role !== "main";
-                return (
+        {tab === "sessions" &&
+          (showTrash ? (
+            <>
+              <div className="sidebar-toolbar">
+                <span className="sidebar-count">{t.trashCount(trashedSessions.length)}</span>
+                <div className="sidebar-toolbar-actions">
+                  {trashedSessions.length > 0 && (
+                    <button
+                      type="button"
+                      className="icon-text-btn"
+                      onClick={() => {
+                        onRestoreHiddenSessions();
+                        setShowTrash(false);
+                      }}
+                    >
+                      <span>{t.restoreAllSessions}</span>
+                    </button>
+                  )}
                   <button
-                    key={s.sessionId}
                     type="button"
-                    className={`sidebar-row${isActive ? " active" : ""}${isSub ? " nested" : ""}`}
-                    onClick={() => onSwitchSession(s.sessionId)}
+                    className="icon-text-btn"
+                    onClick={() => setShowTrash(false)}
                   >
-                    <div className="sidebar-row-main">
-                      <span className="sidebar-row-title">{s.title || t.untitledSession}</span>
-                      <span className="sidebar-row-meta">
-                        {isSub && <span className="pill accent">{s.role}</span>}
-                        <span>{t.msgsCount(s.messageCount)}</span>
-                        <span className="mono">{s.model}</span>
-                      </span>
-                    </div>
+                    <span>{t.backToSessions}</span>
                   </button>
-                );
-              })
-            )}
-          </>
-        )}
+                </div>
+              </div>
+              {trashedSessions.length === 0 ? (
+                <div className="empty-hint">{t.trashEmpty}</div>
+              ) : (
+                trashedSessions.map((s) => {
+                  const isSub = s.depth > 0 || s.role !== "main";
+                  return (
+                    <div key={s.sessionId} className={`sidebar-row${isSub ? " nested" : ""}`}>
+                      <div className="sidebar-row-select static">
+                        <div className="sidebar-row-main">
+                          <span className="sidebar-row-title">{s.title || t.untitledSession}</span>
+                          <span className="sidebar-row-meta">
+                            {isSub && <span className="pill accent">{s.role}</span>}
+                            <span>{t.msgsCount(s.messageCount)}</span>
+                            <span className="mono">{s.model}</span>
+                          </span>
+                        </div>
+                      </div>
+                      <div className="sidebar-row-actions">
+                        <button
+                          type="button"
+                          className="sidebar-row-restore"
+                          title={t.restoreSessionTitle}
+                          aria-label={t.restoreSessionTitle}
+                          onClick={() => onRestoreSession(s.sessionId)}
+                        >
+                          <RestoreIcon size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="sidebar-row-delete"
+                          title={t.deleteSessionTitle}
+                          aria-label={t.deleteSessionTitle}
+                          disabled={deletingSessionId === s.sessionId}
+                          onClick={() => void handlePermanentDelete(s)}
+                        >
+                          <TrashIcon size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </>
+          ) : (
+            <>
+              <div className="sidebar-toolbar">
+                <span className="sidebar-count">{t.sessionCount(visibleSessions.length)}</span>
+                <div className="sidebar-toolbar-actions">
+                  <button
+                    type="button"
+                    className="icon-text-btn"
+                    onClick={() => setShowTrash(true)}
+                  >
+                    <TrashIcon size={13} />
+                    <span>{t.trashLabel(trashedSessions.length)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-text-btn"
+                    onClick={onForkSession}
+                    title={t.forkTitle}
+                  >
+                    <ForkIcon size={13} />
+                    <span>{t.fork}</span>
+                  </button>
+                </div>
+              </div>
+              {visibleSessions.length === 0 ? (
+                <div className="empty-hint">{t.noSessions}</div>
+              ) : (
+                visibleSessions.map((s) => {
+                  const isActive = s.sessionId === activeSessionId;
+                  const isSub = s.depth > 0 || s.role !== "main";
+                  return (
+                    <div
+                      key={s.sessionId}
+                      className={`sidebar-row${isActive ? " active" : ""}${isSub ? " nested" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="sidebar-row-select"
+                        onClick={() => onSwitchSession(s.sessionId)}
+                      >
+                        <div className="sidebar-row-main">
+                          <span className="sidebar-row-title">{s.title || t.untitledSession}</span>
+                          <span className="sidebar-row-meta">
+                            {isSub && <span className="pill accent">{s.role}</span>}
+                            <span>{t.msgsCount(s.messageCount)}</span>
+                            <span className="mono">{s.model}</span>
+                          </span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        className="sidebar-row-hide"
+                        title={t.hideSessionTitle}
+                        aria-label={t.hideSessionTitle}
+                        onClick={() => onHideSession(s.sessionId)}
+                      >
+                        <CloseIcon size={13} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </>
+          ))}
 
         {tab === "skills" && (
           <>
