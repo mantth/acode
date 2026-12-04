@@ -5,6 +5,7 @@ import { LayersIcon } from "./Icons";
 interface InspectorProps {
   messages: GuiMessages;
   session: SessionRecord;
+  providerDisplayName: string;
   subagents: SessionRecord[];
   tools: GuiToolSummary[];
   compacting: boolean;
@@ -15,6 +16,7 @@ interface InspectorProps {
 export function Inspector({
   messages,
   session,
+  providerDisplayName,
   subagents,
   tools,
   compacting,
@@ -41,12 +43,18 @@ export function Inspector({
 
         <div className="stat-grid">
           <div className="stat-box">
-            <span className="stat-label">{t.messages}</span>
-            <span className="stat-value">{session.messageCount}</span>
+            <span className="stat-label">{t.provider}</span>
+            <span className="stat-value" title={providerDisplayName}>
+              {providerDisplayName}
+            </span>
           </div>
           <div className="stat-box">
             <span className="stat-label">{t.role}</span>
             <span className="stat-value">{session.role}</span>
+          </div>
+          <div className="stat-box">
+            <span className="stat-label">{t.messages}</span>
+            <span className="stat-value">{session.messageCount}</span>
           </div>
           <div className="stat-box">
             <span className="stat-label">{t.inputTokens}</span>

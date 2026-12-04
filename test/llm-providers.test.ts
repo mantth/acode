@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
 import { createUserMessage } from "../src/core/types.js";
+import {
+  detectProviderFromBaseUrl,
+  resolveProviderDisplayName,
+} from "../src/llm/provider-detect.js";
 import { AnthropicProvider } from "../src/llm/providers/anthropic.js";
 import { GeminiProvider } from "../src/llm/providers/gemini.js";
 import { OpenAICompatProvider } from "../src/llm/providers/openai-compat.js";
@@ -484,5 +488,41 @@ describe("LLM Providers (native fetch + SSE)", () => {
       thinkingConfig?: { thinkingBudget: number; includeThoughts: boolean };
     };
     expect(genCfg?.thinkingConfig).toEqual({ thinkingBudget: 2_048, includeThoughts: true });
+  });
+
+  it("auto-detects mainstream LLM provider display names from baseUrl instead of defaulting to openai", () => {
+    expect(detectProviderFromBaseUrl("https://api.deepseek.com/v1")?.label).toBe("DeepSeek");
+    expect(
+      detectProviderFromBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1")?.label,
+    ).toBe("Alibaba DashScope");
+    expect(detectProviderFromBaseUrl("https://open.bigmodel.cn/api/paas/v4")?.label).toBe(
+      "Zhipu GLM",
+    );
+    expect(detectProviderFromBaseUrl("https://api.moonshot.cn/v1")?.label).toBe("Moonshot");
+    expect(detectProviderFromBaseUrl("https://ark.cn-beijing.volces.com/api/v3")?.label).toBe(
+      "Volcengine Ark",
+    );
+    expect(detectProviderFromBaseUrl("https://api.siliconflow.cn/v1")?.label).toBe("SiliconFlow");
+    expect(detectProviderFromBaseUrl("https://openrouter.ai/api/v1")?.label).toBe("OpenRouter");
+    expect(detectProviderFromBaseUrl("https://api.anthropic.com")?.label).toBe("Anthropic");
+    expect(
+      detectProviderFromBaseUrl("https://generativelanguage.googleapis.com/v1beta")?.label,
+    ).toBe("Google Gemini");
+    expect(detectProviderFromBaseUrl("http://127.0.0.1:11434/v1")?.label).toBe("Ollama");
+    expect(detectProviderFromBaseUrl("http://localhost:1234/v1")?.label).toBe("LM Studio");
+    expect(detectProviderFromBaseUrl("https://my-res.openai.azure.com/openai")?.label).toBe(
+      "Azure OpenAI",
+    );
+
+    // Generic openai provider with third-party baseUrl resolves to vendor name or custom hostname
+    expect(resolveProviderDisplayName("openai", "https://api.deepseek.com/v1")).toBe("DeepSeek");
+    expect(resolveProviderDisplayName("openai", "https://dashscope.aliyuncs.com/v1")).toBe(
+      "Alibaba DashScope",
+    );
+    expect(resolveProviderDisplayName("openai", "https://llm.my-company.internal:8080/v1")).toBe(
+      "llm.my-company.internal:8080",
+    );
+    expect(resolveProviderDisplayName("openai", "https://api.openai.com/v1")).toBe("OpenAI");
+    expect(resolveProviderDisplayName("custom-local", undefined)).toBe("custom-local");
   });
 });

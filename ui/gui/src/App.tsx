@@ -684,6 +684,7 @@ export function App() {
           <Inspector
             messages={uiMessages}
             session={snapshot.session}
+            providerDisplayName={snapshot.providerDisplayName}
             subagents={snapshot.subagents}
             tools={snapshot.tools}
             compacting={compacting}

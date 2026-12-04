@@ -2,6 +2,7 @@ import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { ContextBuilder } from "../context/builder.js";
 import type { ContextCompactor } from "../context/compactor.js";
 import { LOCALES, type Locale, pickText } from "../i18n/index.js";
+import { resolveProviderDisplayName } from "../llm/provider-detect.js";
 import type { LLMProviderRegistry } from "../llm/registry.js";
 import type { ListedModel } from "../llm/types.js";
 import type { MCPManager } from "../mcp/manager.js";
@@ -374,6 +375,12 @@ export class SessionRuntime implements AgentController {
       throw new Error(`Invalid locale "${locale}". Expected one of: ${LOCALES.join(", ")}`);
     }
     this.activeLocale = locale;
+  }
+
+  getProviderDisplayName(provider?: string): string {
+    const target = provider ?? this.activeProviderName;
+    const baseUrl = this.config.providers[target]?.baseUrl;
+    return resolveProviderDisplayName(target, baseUrl);
   }
 
   listProviders(): string[] {

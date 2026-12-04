@@ -144,14 +144,16 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       );
       await runtime.runCommand("/memory search Biome", (m) => cmdOutputs.push(m));
 
-      expect(cmdOutputs.join("\n")).toContain("mock / mock-model");
+      expect(cmdOutputs.join("\n")).toContain("Provider:    mock");
+      expect(cmdOutputs.join("\n")).toContain("Model:       mock-model");
       expect(cmdOutputs.join("\n")).toContain("Remember Biome formatting");
 
       // Verify /models lists configured models and /model <number> switches cleanly
       const modelOut: string[] = [];
       await runtime.runCommand("/models deepseek", (m) => modelOut.push(m));
-      expect(modelOut.join("\n")).toContain("deepseek/deepseek-chat");
-      expect(modelOut.join("\n")).toContain("deepseek/deepseek-reasoner");
+      expect(modelOut.join("\n")).toContain('Models for "DeepSeek"');
+      expect(modelOut.join("\n")).toContain("deepseek-chat");
+      expect(modelOut.join("\n")).toContain("deepseek-reasoner");
 
       await runtime.runCommand("/model 2", (m) => modelOut.push(m));
       expect(runtime.getSessionInfo().provider).toBe("deepseek");
@@ -562,7 +564,8 @@ describe("Plugin System, Slash Commands & Frontend Adapter Decoupling", () => {
       input.write("\r");
       await new Promise((r) => setTimeout(r, 40));
       expect(stripAnsi(rendered)).toContain("→ /status");
-      expect(stripAnsi(rendered)).toContain("mock-se / m1");
+      expect(stripAnsi(rendered)).toContain("Provider:    mock-se");
+      expect(stripAnsi(rendered)).toContain("Model:       m1");
 
       // 2. Incomplete "/mod" + Down arrow (\x1b[B) + Enter -> executes 2nd match "/models"
       const beforeModels = rendered.length;

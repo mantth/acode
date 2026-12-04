@@ -104,6 +104,11 @@ export {
   pickText,
   toggleLocale,
 } from "./i18n/index.js";
+export {
+  type DetectedProvider,
+  detectProviderFromBaseUrl,
+  resolveProviderDisplayName,
+} from "./llm/provider-detect.js";
 export { AnthropicProvider } from "./llm/providers/anthropic.js";
 export { GeminiProvider } from "./llm/providers/gemini.js";
 export { OpenAICompatProvider } from "./llm/providers/openai-compat.js";

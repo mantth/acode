@@ -122,6 +122,7 @@ export interface AgentController {
   getEffectivePermissions(): PermissionsConfig;
   getLocale(): Locale;
   setLocale(locale: Locale): void;
+  getProviderDisplayName(provider?: string): string;
   listProviders(): string[];
   listModels(options?: {
     provider?: string;

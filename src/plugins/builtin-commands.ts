@@ -182,12 +182,14 @@ export const builtinCommandsPlugin: AgentPlugin = {
         const skillCount = controller.skills.list().length;
         const activeSkillCount = controller.skills.listActiveForSession(s.sessionId).length;
         const permissionMode = controller.getPermissionMode();
+        const providerLabel = controller.getProviderDisplayName(s.provider);
         print(
           locale === "zh"
             ? [
                 `会话:     ${s.sessionId} (${s.title})`,
                 `工作区:   ${s.workspaceId}`,
-                `提供商:   ${s.provider} / ${s.model}`,
+                `提供商:   ${providerLabel}`,
+                `当前模型: ${s.model}`,
                 `思考强度: ${thinkingStr}`,
                 `权限模式: ${permissionMode}`,
                 `界面语言: ${localeDisplayName(locale, locale)}`,
@@ -199,7 +201,8 @@ export const builtinCommandsPlugin: AgentPlugin = {
             : [
                 `Session:     ${s.sessionId} (${s.title})`,
                 `Workspace:   ${s.workspaceId}`,
-                `Provider:    ${s.provider} / ${s.model}`,
+                `Provider:    ${providerLabel}`,
+                `Model:       ${s.model}`,
                 `Thinking:    ${thinkingStr}`,
                 `Permissions: ${permissionMode}`,
                 `Language:    ${localeDisplayName(locale, locale)}`,
@@ -251,7 +254,8 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const mark = s.sessionId === current ? "*" : " ";
           const countLabel =
             locale === "zh" ? `${s.messageCount} 条消息` : `${s.messageCount} msgs`;
-          return `${mark} ${s.sessionId}  [${countLabel}]  ${s.title}  (${s.provider}/${s.model})`;
+          const providerLabel = controller.getProviderDisplayName(s.provider);
+          return `${mark} ${s.sessionId}  [${countLabel}]  ${s.title}  (${providerLabel} · ${s.model})`;
         });
         print(lines.join("\n"));
       },
@@ -423,17 +427,23 @@ export const builtinCommandsPlugin: AgentPlugin = {
           const ctxStr = m.contextWindow ? ` ctx=${Math.round(m.contextWindow / 1000)}k` : "";
           const srcStr = m.source === "remote" ? pickText(locale, " [remote]", " [远程]") : "";
           const labelStr = m.label && m.label !== m.id ? ` (${m.label})` : "";
-          return `${active} ${String(i + 1).padStart(2, " ")}. ${m.provider}/${m.id}${labelStr}${ctxStr}${srcStr}`;
+          const providerTag = targetProvider
+            ? ""
+            : ` [${controller.getProviderDisplayName(m.provider)}]`;
+          return `${active} ${String(i + 1).padStart(2, " ")}. ${m.id}${providerTag}${labelStr}${ctxStr}${srcStr}`;
         });
 
         const allRemote = models.every((m) => m.source === "remote");
+        const targetLabel = targetProvider
+          ? controller.getProviderDisplayName(targetProvider)
+          : undefined;
         const scopeTitle =
           locale === "zh"
-            ? targetProvider
-              ? `提供商 "${targetProvider}" 的模型列表${allRemote ? "（远程）" : fetchRemote ? "（本地配置 + 远程）" : "（本地配置）"}：`
+            ? targetLabel
+              ? `提供商 "${targetLabel}" 的模型列表${allRemote ? "（远程）" : fetchRemote ? "（本地配置 + 远程）" : "（本地配置）"}：`
               : `全部模型${fetchRemote ? "（本地配置 + 远程）" : ""}：`
-            : targetProvider
-              ? `Models for "${targetProvider}"${allRemote ? " (remote)" : fetchRemote ? " (config + remote)" : " (config)"}:`
+            : targetLabel
+              ? `Models for "${targetLabel}"${allRemote ? " (remote)" : fetchRemote ? " (config + remote)" : " (config)"}:`
               : `All models${fetchRemote ? " (config + remote)" : ""}:`;
 
         print(
@@ -781,7 +791,7 @@ export const builtinCommandsPlugin: AgentPlugin = {
           subs
             .map(
               (s) =>
-                `- ${s.sessionId}  [role=${s.role}, depth=${s.depth}, msgs=${s.messageCount}]  ${s.title}  (${s.provider}/${s.model})`,
+                `- ${s.sessionId}  [role=${s.role}, depth=${s.depth}, msgs=${s.messageCount}]  ${s.title}  (${controller.getProviderDisplayName(s.provider)} · ${s.model})`,
             )
             .join("\n"),
         );

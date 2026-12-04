@@ -63,6 +63,7 @@ export interface GuiStateSnapshot {
   subagents: SessionRecord[];
   thinkingLevel: ThinkingLevel;
   permissionMode: PermissionMode;
+  providerDisplayName: string;
   providers: string[];
   models: ListedModel[];
   skills: GuiSkillItem[];
@@ -397,6 +398,7 @@ export class GuiServer {
       subagents: this.controller.listSubAgents(30),
       thinkingLevel: this.controller.getThinkingLevel(),
       permissionMode: this.controller.getPermissionMode(),
+      providerDisplayName: this.controller.getProviderDisplayName(session.provider),
       providers: this.controller.listProviders(),
       models,
       skills,

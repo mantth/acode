@@ -166,6 +166,7 @@ export interface GuiStateSnapshot {
   subagents: SessionRecord[];
   thinkingLevel: ThinkingLevel;
   permissionMode: PermissionMode;
+  providerDisplayName: string;
   providers: string[];
   models: ListedModel[];
   skills: GuiSkillItem[];

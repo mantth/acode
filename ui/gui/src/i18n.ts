@@ -117,6 +117,7 @@ export interface GuiMessages {
     contextAndUsage: string;
     compacting: string;
     compact: string;
+    provider: string;
     messages: string;
     role: string;
     inputTokens: string;
@@ -283,6 +284,7 @@ const EN_MESSAGES: GuiMessages = {
     contextAndUsage: "Context & Usage",
     compacting: "Compacting...",
     compact: "Compact",
+    provider: "Provider",
     messages: "Messages",
     role: "Role",
     inputTokens: "Input Tokens",
@@ -448,6 +450,7 @@ const ZH_MESSAGES: GuiMessages = {
     contextAndUsage: "上下文与用量",
     compacting: "压缩中...",
     compact: "压缩",
+    provider: "提供商",
     messages: "消息数",
     role: "角色",
     inputTokens: "输入 Token",
