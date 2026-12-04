@@ -7,11 +7,13 @@ import { fileURLToPath } from "node:url";
 import {
   type AgentEvent,
   type AgentMessage,
+  type ImageContentBlock,
   normalizePermissionMode,
   PERMISSION_MODES,
   type PermissionMode,
   THINKING_LEVELS,
   type ThinkingLevel,
+  type TodoItem,
   type ToolApprovalDecision,
   type ToolApprovalRequest,
 } from "../../core/types.js";
@@ -70,6 +72,7 @@ export interface GuiStateSnapshot {
   memories: MemoryRecord[];
   mcpServers: MCPServerStatus[];
   tools: GuiToolSummary[];
+  todos: TodoItem[];
   pendingApprovals: PendingApprovalItem[];
   isRunning: boolean;
 }
@@ -97,7 +100,8 @@ const MIME_TYPES: Record<string, string> = {
 
 const VALID_MEMORY_SCOPES: ReadonlySet<string> = new Set(["session", "workspace", "global"]);
 const VALID_DECISIONS: ReadonlySet<string> = new Set(["allow", "allow_session", "deny"]);
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_PROMPT_IMAGES = 6;
 
 function resolveDefaultStaticDir(): string {
   const here = fileURLToPath(new URL(".", import.meta.url));
@@ -405,9 +409,46 @@ export class GuiServer {
       memories,
       mcpServers: this.controller.listMcpServers(),
       tools,
+      todos: this.controller.getTodos(),
       pendingApprovals: [...this.pendingApprovals.values()].map((e) => e.item),
       isRunning: this.controller.isRunning() || this.runningPrompt !== null,
     };
+  }
+
+  private parsePromptImages(raw: unknown): ImageContentBlock[] | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (!Array.isArray(raw)) {
+      throw new HttpError(400, "'images' must be an array");
+    }
+    if (raw.length === 0) return undefined;
+    if (raw.length > MAX_PROMPT_IMAGES) {
+      throw new HttpError(400, `At most ${MAX_PROMPT_IMAGES} images are allowed per prompt`);
+    }
+    const parsed: ImageContentBlock[] = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") {
+        throw new HttpError(400, "Each image must be an object");
+      }
+      const item = entry as Record<string, unknown>;
+      const mediaType = typeof item.mediaType === "string" ? item.mediaType.trim() : "";
+      const data = typeof item.data === "string" ? item.data.trim() : "";
+      const filename =
+        typeof item.filename === "string"
+          ? item.filename.trim()
+          : typeof item.name === "string"
+            ? item.name.trim()
+            : undefined;
+      if (!mediaType.startsWith("image/") || !data) {
+        throw new HttpError(400, "Each image must include valid 'mediaType' (image/*) and 'data'");
+      }
+      parsed.push({
+        type: "image",
+        mediaType,
+        data,
+        ...(filename ? { filename } : {}),
+      });
+    }
+    return parsed;
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -492,18 +533,19 @@ export class GuiServer {
     if (pathname === "/api/prompt" && method === "POST") {
       const body = await readJsonBody(req);
       const text = typeof body.text === "string" ? body.text.trim() : "";
-      if (!text) {
-        throw new HttpError(400, "Missing non-empty 'text'");
+      const images = this.parsePromptImages(body.images);
+      if (!text && (!images || images.length === 0)) {
+        throw new HttpError(400, "Missing non-empty 'text' or 'images'");
       }
 
       if (this.controller.isRunning() || this.runningPrompt) {
-        this.controller.followUp(text);
+        this.controller.followUp(text || "[image attached]");
         sendJson(res, 202, { ok: true, queued: "follow_up" });
         return;
       }
 
       const run = this.controller
-        .prompt(text)
+        .prompt(text, images)
         .catch((err) => {
           const errorEvent: AgentEvent = {
             type: "error",

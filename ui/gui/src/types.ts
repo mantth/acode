@@ -24,6 +24,13 @@ export interface TextContentBlock {
   text: string;
 }
 
+export interface ImageContentBlock {
+  type: "image";
+  mediaType: string;
+  data: string;
+  filename?: string;
+}
+
 export interface ThinkingContentBlock {
   type: "thinking";
   thinking: string;
@@ -49,9 +56,20 @@ export interface ToolResultContentBlock {
 
 export type ContentBlock =
   | TextContentBlock
+  | ImageContentBlock
   | ThinkingContentBlock
   | ToolCallContentBlock
   | ToolResultContentBlock;
+
+export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+export type TodoPriority = "low" | "medium" | "high";
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: TodoStatus;
+  priority?: TodoPriority;
+}
 
 export interface AgentMessage {
   id: string;
@@ -174,6 +192,7 @@ export interface GuiStateSnapshot {
   memories: MemoryRecord[];
   mcpServers: MCPServerStatus[];
   tools: GuiToolSummary[];
+  todos: TodoItem[];
   pendingApprovals: PendingApprovalItem[];
   isRunning: boolean;
 }
@@ -316,5 +335,6 @@ export type AgentEvent =
       stopReason: string;
       timestamp: string;
     }
+  | { type: "todo_updated"; sessionId: string; items: TodoItem[]; timestamp: string }
   | { type: "info"; sessionId: string; message: string; timestamp: string }
   | { type: "error"; sessionId: string; error: string; recoverable: boolean; timestamp: string };

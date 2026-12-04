@@ -37,9 +37,11 @@ import {
 import { type ToolApprovalHandler, ToolAuthorizer } from "./tool-authorizer.js";
 import {
   type AgentMessage,
+  type ImageContentBlock,
   type PermissionMode,
   THINKING_LEVELS,
   type ThinkingLevel,
+  type TodoItem,
   type ToolDefinition,
 } from "./types.js";
 import { getSessionScratchDir, type WorkspaceContext } from "./workspace.js";
@@ -87,6 +89,7 @@ export class SessionRuntime implements AgentController {
   private activeLocale: Locale;
   private activeLoop: AgentLoop;
   private lastObservedInputTokens?: number;
+  private readonly unsubscribeTodos: () => void;
   private disposed = false;
 
   private constructor(container: RuntimeContainer, session: SessionRecord, ownsContainer: boolean) {
@@ -117,6 +120,17 @@ export class SessionRuntime implements AgentController {
     this.activeModel = session.model;
     this.activeThinkingLevel = container.config.thinkingLevel;
     this.activeLocale = container.config.locale;
+
+    this.unsubscribeTodos = container.todos.subscribe((sessionId, items) => {
+      if (sessionId === this.activeSession.sessionId) {
+        this.eventBus.emit({
+          type: "todo_updated",
+          sessionId,
+          items,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    });
 
     this.subAgentManager = new SubAgentManager({
       config: this.config,
@@ -197,11 +211,11 @@ export class SessionRuntime implements AgentController {
     return this.activeLoop.isRunning();
   }
 
-  async prompt(text: string): Promise<void> {
+  async prompt(text: string, images?: ImageContentBlock[]): Promise<void> {
     const sid = this.activeSession.sessionId;
     this.checkpoints.beginTurn(sid, text);
     try {
-      await this.activeLoop.run(text);
+      await this.activeLoop.run(text, images);
     } finally {
       this.checkpoints.endTurn(sid);
       this.activeSession = this.getSessionInfo();
@@ -412,6 +426,10 @@ export class SessionRuntime implements AgentController {
     return this.checkpoints.undo(this.activeSession.sessionId, checkpointId);
   }
 
+  getTodos(): TodoItem[] {
+    return this.container.todos.get(this.activeSession.sessionId);
+  }
+
   listCommands(): SlashCommand[] {
     return this.pluginHost.listCommands();
   }
@@ -471,6 +489,7 @@ export class SessionRuntime implements AgentController {
       sessionId: this.activeSession.sessionId,
       workspaceId: this.workspace.workspaceId,
     });
+    this.unsubscribeTodos();
     this.eventBus.clear();
     if (this.ownsContainer) {
       await disposeRuntimeContainer(this.container);

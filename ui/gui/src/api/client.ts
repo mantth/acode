@@ -1,6 +1,7 @@
 import type {
   AgentEvent,
   GuiStateSnapshot,
+  ImageContentBlock,
   ListedModel,
   Locale,
   MemoryRecord,
@@ -61,10 +62,11 @@ export const guiApi = {
     return apiFetch<GuiStateSnapshot>("/api/state");
   },
 
-  sendPrompt(text: string): Promise<{ ok: boolean; queued: string }> {
+  sendPrompt(text: string, images?: ImageContentBlock[]): Promise<{ ok: boolean; queued: string }> {
+    const payload = images && images.length > 0 ? { text, images } : { text };
     return apiFetch("/api/prompt", {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(payload),
     });
   },
 

@@ -383,6 +383,43 @@ export const builtinCommandsPlugin: AgentPlugin = {
     });
 
     api.registerCommand({
+      name: "todos",
+      aliases: ["todo", "plan"],
+      description: "Show structured task checklist for the current session",
+      descriptionI18n: {
+        zh: "查看当前会话的结构化任务进度清单",
+      },
+      execute({ controller, print }) {
+        const locale = controller.getLocale();
+        const items = controller.getTodos();
+        if (items.length === 0) {
+          print(pickText(locale, "No tasks in the current session yet.", "当前会话暂无任务清单。"));
+          return;
+        }
+        const completed = items.filter((i) => i.status === "completed").length;
+        const inProgress = items.filter((i) => i.status === "in_progress").length;
+        const header = pickText(
+          locale,
+          `Tasks (${completed}/${items.length} completed, ${inProgress} in progress):`,
+          `任务清单（已完成 ${completed}/${items.length}，进行中 ${inProgress}）：`,
+        );
+        const lines = items.map((item) => {
+          const mark =
+            item.status === "completed"
+              ? "[x]"
+              : item.status === "in_progress"
+                ? "[~]"
+                : item.status === "cancelled"
+                  ? "[-]"
+                  : "[ ]";
+          const prio = item.priority ? ` (${item.priority})` : "";
+          return `${mark} ${item.id}: ${item.content}${prio}`;
+        });
+        print([header, ...lines].join("\n"));
+      },
+    });
+
+    api.registerCommand({
       name: "compact",
       description: "Compact older messages in the current session non-destructively",
       descriptionI18n: {

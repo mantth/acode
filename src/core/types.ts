@@ -35,6 +35,14 @@ export interface TextContentBlock {
   text: string;
 }
 
+export interface ImageContentBlock {
+  type: "image";
+  mediaType: string;
+  /** Base64-encoded image bytes (without data: URI prefix) */
+  data: string;
+  filename?: string;
+}
+
 export interface ThinkingContentBlock {
   type: "thinking";
   thinking: string;
@@ -60,9 +68,20 @@ export interface ToolResultContentBlock {
 
 export type ContentBlock =
   | TextContentBlock
+  | ImageContentBlock
   | ThinkingContentBlock
   | ToolCallContentBlock
   | ToolResultContentBlock;
+
+export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+export type TodoPriority = "low" | "medium" | "high";
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: TodoStatus;
+  priority?: TodoPriority;
+}
 
 export interface AgentMessage {
   id: string;
@@ -299,6 +318,12 @@ export type AgentEvent =
       timestamp: string;
     }
   | {
+      type: "todo_updated";
+      sessionId: string;
+      items: TodoItem[];
+      timestamp: string;
+    }
+  | {
       type: "info";
       sessionId: string;
       message: string;
@@ -327,11 +352,21 @@ export function createUserMessage(
   id: string,
   text: string,
   metadata?: Record<string, unknown>,
+  images?: ImageContentBlock[],
 ): AgentMessage {
+  const content: ContentBlock[] = [];
+  if (text.length > 0 || !images || images.length === 0) {
+    content.push({ type: "text", text });
+  }
+  if (images && images.length > 0) {
+    for (const img of images) {
+      content.push(img);
+    }
+  }
   return {
     id,
     role: "user",
-    content: [{ type: "text", text }],
+    content,
     createdAt: new Date().toISOString(),
     metadata,
   };

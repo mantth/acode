@@ -14,7 +14,7 @@ export interface OpenAICompatProviderOptions {
 
 interface OpenAIChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | Array<Record<string, unknown>> | null;
   tool_call_id?: string;
   name?: string;
   tool_calls?: Array<{
@@ -80,11 +80,27 @@ function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
     }
 
     if (msg.role === "user") {
-      const text = msg.content
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n");
-      out.push({ role: "user", content: text });
+      const hasImages = msg.content.some((b) => b.type === "image");
+      if (!hasImages) {
+        const text = msg.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("\n");
+        out.push({ role: "user", content: text });
+        continue;
+      }
+      const parts: Array<Record<string, unknown>> = [];
+      for (const b of msg.content) {
+        if (b.type === "text" && b.text) {
+          parts.push({ type: "text", text: b.text });
+        } else if (b.type === "image") {
+          parts.push({
+            type: "image_url",
+            image_url: { url: `data:${b.mediaType};base64,${b.data}` },
+          });
+        }
+      }
+      out.push({ role: "user", content: parts });
       continue;
     }
 

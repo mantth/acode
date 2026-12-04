@@ -21,6 +21,7 @@ import {
   truncateDisplayWidth,
   truncateInline,
 } from "./ansi.js";
+import { getAtFileSuggestions } from "./file-hints.js";
 import { StreamingMarkdownRenderer } from "./markdown.js";
 import {
   createSlashCompleter,
@@ -111,10 +112,12 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private inAssistantText = false;
   private lastInterruptAt = 0;
   private renderedHintLines = 0;
+  private activeHintKind: "slash" | "file" | null = null;
   private activeSuggestions: SlashSuggestion[] = [];
   private selectedHintIndex = 0;
   private hintSelectionMoved = false;
   private lastHintQuery = "";
+  private inBracketedPaste = false;
   private suppressTtyIntercept = false;
   private consumedKeypress = false;
   private pendingSlashResolution: ReturnType<typeof resolveSlashEnterAction> | null = null;
@@ -190,6 +193,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       }
       this.renderedHintLines = 0;
     }
+    this.activeHintKind = null;
     this.activeSuggestions = [];
     this.selectedHintIndex = 0;
     this.hintSelectionMoved = false;
@@ -210,29 +214,50 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
   private renderSlashHints(controller: AgentController, rl: ReadlineInterface): void {
     const line = rl.line;
-    if (!line.startsWith("/")) {
-      this.clearSlashHints();
-      return;
-    }
-
-    if (line !== this.lastHintQuery) {
-      this.lastHintQuery = line;
-      this.selectedHintIndex = 0;
-      this.hintSelectionMoved = false;
-    }
-
     const locale = controller.getLocale();
     const cols = this.getColumns();
     const rows = this.getRows();
     const maxItems = Math.max(2, Math.min(11, rows - 5));
 
-    const result = getSlashSuggestions(
-      line,
-      controller.listCommands(),
-      controller.listProviders(),
-      maxItems,
-      locale,
-    );
+    let hintKind: "slash" | "file" | null = null;
+    let result: ReturnType<typeof getSlashSuggestions> | null = null;
+
+    if (line.startsWith("/")) {
+      hintKind = "slash";
+      result = getSlashSuggestions(
+        line,
+        controller.listCommands(),
+        controller.listProviders(),
+        maxItems,
+        locale,
+      );
+    } else {
+      const fileResult = getAtFileSuggestions(
+        line,
+        rl.cursor,
+        controller.getWorkspaceRoot(),
+        maxItems,
+        locale,
+      );
+      if (fileResult) {
+        hintKind = "file";
+        result = fileResult.result;
+      }
+    }
+
+    if (!hintKind || !result) {
+      this.clearSlashHints();
+      return;
+    }
+
+    const queryKey = hintKind === "slash" ? `slash:${line}` : `file:${line}:${rl.cursor}`;
+    if (queryKey !== this.lastHintQuery) {
+      this.lastHintQuery = queryKey;
+      this.selectedHintIndex = 0;
+      this.hintSelectionMoved = false;
+    }
+
+    this.activeHintKind = hintKind;
     this.activeSuggestions = result.items;
     if (result.items.length === 0) {
       this.selectedHintIndex = 0;
@@ -298,9 +323,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     );
     this.syncBannerIfChanged(controller);
     rl.prompt(true);
-    if (rl.line.startsWith("/")) {
-      this.renderSlashHints(controller, rl);
-    }
+    this.renderSlashHints(controller, rl);
   }
 
   async start(controller: AgentController): Promise<void> {
@@ -325,6 +348,8 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     this.rl = rl;
 
     if (isTTY) {
+      // Enable bracketed paste mode so multi-line pastes don't prematurely submit
+      this.writeRaw("\x1b[?2004h");
       emitKeypressEvents(this.input, rl);
 
       // Intercept Up/Down/Tab/Enter synchronously before readline touches history or stdout
@@ -334,6 +359,33 @@ export class TuiFrontendAdapter implements FrontendAdapter {
       const origTtyWrite = rlInternal._ttyWrite?.bind(rl);
       if (origTtyWrite) {
         rlInternal._ttyWrite = (s: string, key?: Key) => {
+          // Bracketed paste start / end markers
+          const keyCode = (key as { code?: string } | undefined)?.code;
+          if (key?.sequence === "\x1b[200~" || keyCode === "[200~" || s === "\x1b[200~") {
+            this.inBracketedPaste = true;
+            this.consumedKeypress = true;
+            return;
+          }
+          if (key?.sequence === "\x1b[201~" || keyCode === "[201~" || s === "\x1b[201~") {
+            this.inBracketedPaste = false;
+            this.consumedKeypress = true;
+            return;
+          }
+          if (this.inBracketedPaste) {
+            if (key?.name === "return" || key?.name === "enter" || s === "\r" || s === "\n") {
+              this.consumedKeypress = true;
+              origTtyWrite(" ", undefined);
+              return;
+            }
+            if (s && (s.includes("\r") || s.includes("\n"))) {
+              this.consumedKeypress = true;
+              origTtyWrite(s.replace(/\r?\n/g, " "), undefined);
+              return;
+            }
+            origTtyWrite(s, key);
+            return;
+          }
+
           if (
             !this.suppressTtyIntercept &&
             !this.pendingApprovalResolver &&
@@ -379,6 +431,16 @@ export class TuiFrontendAdapter implements FrontendAdapter {
               }
             }
             if (key?.name === "return" || key?.name === "enter") {
+              if (this.activeHintKind === "file") {
+                const picked =
+                  this.activeSuggestions[this.selectedHintIndex] ?? this.activeSuggestions[0];
+                if (picked) {
+                  this.consumedKeypress = true;
+                  this.replaceReadlineLine(rl, picked.completion);
+                  this.renderSlashHints(controller, rl);
+                  return;
+                }
+              }
               const resolution = resolveSlashEnterAction(
                 rl.line,
                 controller.listCommands(),
@@ -411,7 +473,12 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           this.consumedKeypress = false;
           return;
         }
-        if (this.suppressTtyIntercept || this.pendingApprovalResolver || controller.isRunning()) {
+        if (
+          this.inBracketedPaste ||
+          this.suppressTtyIntercept ||
+          this.pendingApprovalResolver ||
+          controller.isRunning()
+        ) {
           return;
         }
         if (key?.ctrl && key.name === "o") {
@@ -455,9 +522,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
             return;
           }
           if (!this.rl || this.pendingApprovalResolver || controller.isRunning()) return;
-          if (this.rl.line.startsWith("/")) {
-            this.renderSlashHints(controller, this.rl);
-          }
+          this.renderSlashHints(controller, this.rl);
         }, 40);
       };
       this.resizeListener = onResize;
@@ -666,6 +731,10 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
   async stop(): Promise<void> {
     this.clearSlashHints();
+    if (this.isTTY) {
+      this.writeRaw("\x1b[?2004l");
+      this.inBracketedPaste = false;
+    }
     if (this.resizeTimer) {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = null;
@@ -1099,6 +1168,41 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           );
         }
         break;
+
+      case "todo_updated": {
+        this.flushTextState();
+        const total = event.items.length;
+        const done = event.items.filter((i) => i.status === "completed").length;
+        if (total === 0) {
+          this.writeLine(ansi.dim(pickText(locale, "☑ Todo list cleared.", "☑ 任务清单已清空。")));
+        } else {
+          this.writeLine(
+            ansi.cyan(
+              pickText(
+                locale,
+                `☑ Tasks (${done}/${total} completed):`,
+                `☑ 任务进度（${done}/${total} 已完成）：`,
+              ),
+            ),
+          );
+          for (const item of event.items) {
+            const icon =
+              item.status === "completed"
+                ? ansi.green("[x]")
+                : item.status === "in_progress"
+                  ? ansi.yellow("[~]")
+                  : ansi.dim("[ ]");
+            const text =
+              item.status === "completed"
+                ? ansi.dim(item.content)
+                : item.status === "in_progress"
+                  ? ansi.bold(item.content)
+                  : item.content;
+            this.writeLine(`  ${icon} ${text}`);
+          }
+        }
+        break;
+      }
 
       case "info":
         this.flushTextState();

@@ -111,6 +111,9 @@ export interface GuiMessages {
     followUp: string;
     stop: string;
     send: string;
+    attachImageTitle: string;
+    removeImageTitle: string;
+    imageAttachmentAlt: string;
   };
   inspector: {
     ariaLabel: string;
@@ -123,6 +126,8 @@ export interface GuiMessages {
     inputTokens: string;
     outputTokens: string;
     backToParent: string;
+    tasks: (done: number, total: number) => string;
+    noTasks: string;
     subAgents: (n: number) => string;
     noSubAgents: string;
     tools: (n: number) => string;
@@ -278,6 +283,9 @@ const EN_MESSAGES: GuiMessages = {
     followUp: "Follow-up",
     stop: "Stop",
     send: "Send",
+    attachImageTitle: "Attach image (or paste from clipboard)",
+    removeImageTitle: "Remove image",
+    imageAttachmentAlt: "Attached image",
   },
   inspector: {
     ariaLabel: "Session inspector",
@@ -290,6 +298,8 @@ const EN_MESSAGES: GuiMessages = {
     inputTokens: "Input Tokens",
     outputTokens: "Output Tokens",
     backToParent: "Back to Parent Session",
+    tasks: (done, total) => `Tasks (${done}/${total})`,
+    noTasks: "No active tasks yet.",
     subAgents: (n) => `Sub-Agents (${n})`,
     noSubAgents: "No child sub-agents in this session yet.",
     tools: (n) => `Tools (${n})`,
@@ -444,6 +454,9 @@ const ZH_MESSAGES: GuiMessages = {
     followUp: "追加",
     stop: "停止",
     send: "发送",
+    attachImageTitle: "添加图片（或直接粘贴截图）",
+    removeImageTitle: "移除图片",
+    imageAttachmentAlt: "附件图片",
   },
   inspector: {
     ariaLabel: "会话检查面板",
@@ -456,6 +469,8 @@ const ZH_MESSAGES: GuiMessages = {
     inputTokens: "输入 Token",
     outputTokens: "输出 Token",
     backToParent: "返回父会话",
+    tasks: (done, total) => `任务 (${done}/${total})`,
+    noTasks: "当前会话暂无任务清单。",
     subAgents: (n) => `子智能体 (${n})`,
     noSubAgents: "当前会话尚未派生子智能体。",
     tools: (n) => `工具 (${n})`,

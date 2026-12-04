@@ -241,6 +241,12 @@ export {
 } from "./tools/output-guard.js";
 export { ToolRegistry } from "./tools/registry.js";
 export {
+  createTodoTools,
+  formatTodoSummary,
+  type TodoChangeListener,
+  TodoManager,
+} from "./tools/todo.js";
+export {
   createGuiPlugin,
   defaultGuiPlugin,
   GuiFrontendAdapter,
@@ -266,6 +272,12 @@ export {
   truncateDisplayWidth,
   truncateInline,
 } from "./ui/tui/ansi.js";
+export {
+  type ActiveAtMention,
+  extractActiveAtMention,
+  getAtFileSuggestions,
+  invalidateFileHintsCache,
+} from "./ui/tui/file-hints.js";
 export {
   formatInlineMarkdown,
   renderTerminalMarkdown,

@@ -15,6 +15,7 @@ export interface GeminiProviderOptions {
 interface GeminiPart {
   text?: string;
   thought?: boolean;
+  inlineData?: { mimeType: string; data: string };
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
 }
@@ -57,9 +58,14 @@ function convertMessagesToGemini(request: LLMRequest): GeminiContent[] {
     if (msg.role === "system") continue;
 
     if (msg.role === "user") {
-      const parts: GeminiPart[] = msg.content
-        .filter((b) => b.type === "text")
-        .map((b) => ({ text: b.text }));
+      const parts: GeminiPart[] = [];
+      for (const b of msg.content) {
+        if (b.type === "text" && b.text) {
+          parts.push({ text: b.text });
+        } else if (b.type === "image") {
+          parts.push({ inlineData: { mimeType: b.mediaType, data: b.data } });
+        }
+      }
       if (parts.length > 0) contents.push({ role: "user", parts });
       continue;
     }

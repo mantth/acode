@@ -1,11 +1,12 @@
 import type { GuiMessages } from "../i18n";
-import type { GuiToolSummary, SessionRecord } from "../types";
+import type { GuiToolSummary, SessionRecord, TodoItem } from "../types";
 import { LayersIcon } from "./Icons";
 
 interface InspectorProps {
   messages: GuiMessages;
   session: SessionRecord;
   providerDisplayName: string;
+  todos: TodoItem[];
   subagents: SessionRecord[];
   tools: GuiToolSummary[];
   compacting: boolean;
@@ -17,6 +18,7 @@ export function Inspector({
   messages,
   session,
   providerDisplayName,
+  todos,
   subagents,
   tools,
   compacting,
@@ -24,6 +26,8 @@ export function Inspector({
   onSwitchSession,
 }: InspectorProps) {
   const t = messages.inspector;
+  const completedCount = todos.filter((item) => item.status === "completed").length;
+  const progressPct = todos.length > 0 ? Math.round((completedCount / todos.length) * 100) : 0;
   const groupedTools = new Map<string, GuiToolSummary[]>();
   for (const tool of tools) {
     const list = groupedTools.get(tool.category) ?? [];
@@ -78,6 +82,32 @@ export function Inspector({
           >
             {t.backToParent}
           </button>
+        )}
+      </div>
+
+      <div className="inspector-section">
+        <div className="inspector-heading">
+          <span>{t.tasks(completedCount, todos.length)}</span>
+          {todos.length > 0 && <span className="mono">{progressPct}%</span>}
+        </div>
+        {todos.length === 0 ? (
+          <div className="sidebar-card-desc">{t.noTasks}</div>
+        ) : (
+          <>
+            <div className="todo-progress">
+              <div className="todo-progress-bar" style={{ width: `${progressPct}%` }} />
+            </div>
+            <ul className="todo-list">
+              {todos.map((item) => (
+                <li key={item.id} className={`todo-item status-${item.status}`}>
+                  <span className="todo-marker mono">
+                    {item.status === "completed" ? "✓" : item.status === "in_progress" ? "~" : "○"}
+                  </span>
+                  <span className="todo-content">{item.content}</span>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </div>
 

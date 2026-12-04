@@ -210,9 +210,22 @@ export function MessageList({
                 .filter((b) => b.type === "text")
                 .map((b) => b.text)
                 .join("");
+              const images = msg.content.filter((b) => b.type === "image");
               return (
                 <div key={msg.id} className="msg-user">
-                  {text}
+                  {images.length > 0 && (
+                    <div className="msg-images">
+                      {images.map((img) => (
+                        <img
+                          key={`${img.mediaType}-${img.data.slice(0, 24)}`}
+                          className="msg-image-thumb"
+                          src={`data:${img.mediaType};base64,${img.data}`}
+                          alt={img.filename ?? uiMessages.composer.imageAttachmentAlt}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {text && <div>{text}</div>}
                 </div>
               );
             }

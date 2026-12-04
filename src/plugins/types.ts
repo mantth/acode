@@ -3,8 +3,10 @@ import type { CheckpointSummary, UndoResult } from "../core/checkpoint.js";
 import type { AgentEventBus } from "../core/event-bus.js";
 import type {
   AgentMessage,
+  ImageContentBlock,
   PermissionMode,
   ThinkingLevel,
+  TodoItem,
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolDefinition,
@@ -93,7 +95,7 @@ export interface AgentController {
   isRunning(): boolean;
 
   /** Start or queue a user turn (runs Outer + Inner loop) */
-  prompt(text: string): Promise<void>;
+  prompt(text: string, images?: ImageContentBlock[]): Promise<void>;
   /** Inject mid-turn steering input to redirect the running agent */
   steer(text: string): void;
   /** Queue a follow-up turn to execute automatically after current turn completes */
@@ -134,6 +136,9 @@ export interface AgentController {
   /** File checkpoints & rollback */
   listCheckpoints(): CheckpointSummary[];
   undoCheckpoint(checkpointId?: string): UndoResult;
+
+  /** Structured task list */
+  getTodos(): TodoItem[];
 
   /** Commands, tools & MCP introspection */
   listCommands(): SlashCommand[];

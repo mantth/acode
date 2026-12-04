@@ -8,6 +8,7 @@ import {
   type AgentMessage,
   type ContentBlock,
   createUserMessage,
+  type ImageContentBlock,
   type StopReason,
   type TokenUsage,
   type ToolApprovalDecision,
@@ -96,7 +97,7 @@ export class AgentLoop {
     this.abortController?.abort();
   }
 
-  async run(initialPrompt: string): Promise<void> {
+  async run(initialPrompt: string, images?: ImageContentBlock[]): Promise<void> {
     if (this.running) {
       this.followUp(initialPrompt);
       return;
@@ -119,11 +120,13 @@ export class AgentLoop {
 
     try {
       let nextUserText: string | undefined = initialPrompt;
+      let nextImages: ImageContentBlock[] | undefined = images;
 
       // === OUTER LOOP: drives turns and drains queued follow-up inputs ===
       while (nextUserText !== undefined && !signal.aborted) {
         totalTurns++;
-        const userMessage = createUserMessage(randomUUID(), nextUserText);
+        const userMessage = createUserMessage(randomUUID(), nextUserText, undefined, nextImages);
+        nextImages = undefined;
         await this.deps.onPersistMessage(userMessage);
 
         eventBus.emit({

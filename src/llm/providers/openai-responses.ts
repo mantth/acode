@@ -16,11 +16,15 @@ export interface OpenAIResponsesProviderOptions {
   fetchImpl?: typeof fetch;
 }
 
+type ResponsesContentPart =
+  | { type: "input_text" | "output_text"; text: string }
+  | { type: "input_image"; image_url: string };
+
 type ResponsesInputItem =
   | {
       type: "message";
       role: "developer" | "user" | "assistant";
-      content: string | Array<{ type: "input_text" | "output_text"; text: string }>;
+      content: string | ResponsesContentPart[];
     }
   | {
       type: "function_call";
@@ -61,14 +65,24 @@ function convertMessagesToResponsesInput(request: LLMRequest): ResponsesInputIte
     }
 
     if (msg.role === "user") {
-      const text = msg.content
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n");
+      const contentParts: ResponsesContentPart[] = [];
+      for (const b of msg.content) {
+        if (b.type === "text" && b.text) {
+          contentParts.push({ type: "input_text", text: b.text });
+        } else if (b.type === "image") {
+          contentParts.push({
+            type: "input_image",
+            image_url: `data:${b.mediaType};base64,${b.data}`,
+          });
+        }
+      }
+      if (contentParts.length === 0) {
+        contentParts.push({ type: "input_text", text: "" });
+      }
       items.push({
         type: "message",
         role: "user",
-        content: [{ type: "input_text", text }],
+        content: contentParts,
       });
       continue;
     }

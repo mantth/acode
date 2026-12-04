@@ -17,6 +17,7 @@ import type {
   AgentEvent,
   CommandNotice,
   GuiStateSnapshot,
+  ImageContentBlock,
   ListedModel,
   LiveSubAgentActivity,
   LiveToolActivity,
@@ -272,6 +273,10 @@ export function App() {
           );
           break;
 
+        case "todo_updated":
+          setSnapshot((prev) => (prev ? { ...prev, todos: event.items } : prev));
+          break;
+
         case "agent_end":
           setSnapshot((prev) => (prev ? { ...prev, isRunning: false } : prev));
           setDraft(null);
@@ -319,7 +324,7 @@ export function App() {
     }
   };
 
-  const handleSend = async (text: string) => {
+  const handleSend = async (text: string, images?: ImageContentBlock[]) => {
     setErrorBanner(null);
     try {
       if (text.startsWith("/")) {
@@ -342,7 +347,7 @@ export function App() {
       setNotices([]);
       setLiveTools([]);
       setLiveSubAgents([]);
-      await guiApi.sendPrompt(text);
+      await guiApi.sendPrompt(text, images);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -668,7 +673,7 @@ export function App() {
               thinkingLevel={snapshot.thinkingLevel}
               permissionMode={snapshot.permissionMode}
               refreshingModels={refreshingModels}
-              onSend={(text) => void handleSend(text)}
+              onSend={(text, images) => void handleSend(text, images)}
               onSteer={(text) => void handleSteer(text)}
               onFollowUp={(text) => void handleFollowUp(text)}
               onAbort={() => void handleAbort()}
@@ -685,6 +690,7 @@ export function App() {
             messages={uiMessages}
             session={snapshot.session}
             providerDisplayName={snapshot.providerDisplayName}
+            todos={snapshot.todos ?? []}
             subagents={snapshot.subagents}
             tools={snapshot.tools}
             compacting={compacting}

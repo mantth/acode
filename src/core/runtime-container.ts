@@ -19,6 +19,7 @@ import {
 } from "../tools/background-process.js";
 import { createBuiltinTools } from "../tools/builtin/index.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { createTodoTools, TodoManager } from "../tools/todo.js";
 import { LLMRequestPipeline } from "./request-pipeline.js";
 import { createWorkspaceContext, type WorkspaceContext } from "./workspace.js";
 
@@ -48,6 +49,7 @@ export interface RuntimeContainer {
   readonly skills: SkillManager;
   readonly toolRegistry: ToolRegistry;
   readonly backgroundProcesses: BackgroundProcessManager;
+  readonly todos: TodoManager;
   readonly providerRegistry: LLMProviderRegistry;
   readonly pluginHost: PluginHost;
   readonly mcpManager: MCPManager;
@@ -77,6 +79,7 @@ function initCapabilitiesLayer(params: {
   skills: SkillManager;
   toolRegistry: ToolRegistry;
   backgroundProcesses: BackgroundProcessManager;
+  todos: TodoManager;
   providerRegistry: LLMProviderRegistry;
   pluginHost: PluginHost;
   mcpManager: MCPManager;
@@ -88,6 +91,7 @@ function initCapabilitiesLayer(params: {
   });
   const toolRegistry = new ToolRegistry();
   const backgroundProcesses = new BackgroundProcessManager(params.config.sandbox);
+  const todos = new TodoManager();
   const providerRegistry = new LLMProviderRegistry(params.config, params.env, params.fetchImpl);
   const pluginHost = new PluginHost(params.config, toolRegistry, providerRegistry);
   const mcpManager = new MCPManager(toolRegistry);
@@ -97,11 +101,14 @@ function initCapabilitiesLayer(params: {
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
 
-  // Register core workspace tools, background process tools, multi-layer memory tools & progressive skill tools
+  // Register core workspace tools, background process tools, todo tools, multi-layer memory tools & progressive skill tools
   for (const tool of createBuiltinTools({ sandbox: params.config.sandbox })) {
     toolRegistry.register(tool);
   }
   for (const tool of createBackgroundProcessTools(backgroundProcesses)) {
+    toolRegistry.register(tool);
+  }
+  for (const tool of createTodoTools(todos)) {
     toolRegistry.register(tool);
   }
   if (params.config.memory.enabled) {
@@ -115,7 +122,15 @@ function initCapabilitiesLayer(params: {
     }
   }
 
-  return { skills, toolRegistry, backgroundProcesses, providerRegistry, pluginHost, mcpManager };
+  return {
+    skills,
+    toolRegistry,
+    backgroundProcesses,
+    todos,
+    providerRegistry,
+    pluginHost,
+    mcpManager,
+  };
 }
 
 async function initExtensionsLayer(params: {
@@ -177,14 +192,21 @@ export async function createRuntimeContainer(
   const workspace = createWorkspaceContext(workspaceRoot, homeDir);
 
   const { sqlite, repo, memory } = initStorageLayer(workspace);
-  const { skills, toolRegistry, backgroundProcesses, providerRegistry, pluginHost, mcpManager } =
-    initCapabilitiesLayer({
-      config,
-      workspace,
-      memory,
-      env,
-      fetchImpl: options.fetchImpl,
-    });
+  const {
+    skills,
+    toolRegistry,
+    backgroundProcesses,
+    todos,
+    providerRegistry,
+    pluginHost,
+    mcpManager,
+  } = initCapabilitiesLayer({
+    config,
+    workspace,
+    memory,
+    env,
+    fetchImpl: options.fetchImpl,
+  });
 
   await initExtensionsLayer({
     config,
@@ -220,6 +242,7 @@ export async function createRuntimeContainer(
     skills,
     toolRegistry,
     backgroundProcesses,
+    todos,
     providerRegistry,
     pluginHost,
     mcpManager,

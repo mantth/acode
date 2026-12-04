@@ -51,9 +51,21 @@ function convertMessagesToAnthropic(request: LLMRequest): AnthropicMessage[] {
     if (msg.role === "system") continue;
 
     if (msg.role === "user") {
-      const blocks = msg.content
-        .filter((b) => b.type === "text")
-        .map((b) => ({ type: "text", text: b.text }));
+      const blocks: Array<Record<string, unknown>> = [];
+      for (const b of msg.content) {
+        if (b.type === "text" && b.text) {
+          blocks.push({ type: "text", text: b.text });
+        } else if (b.type === "image") {
+          blocks.push({
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: b.mediaType,
+              data: b.data,
+            },
+          });
+        }
+      }
       if (blocks.length > 0) {
         out.push({ role: "user", content: blocks });
       }
