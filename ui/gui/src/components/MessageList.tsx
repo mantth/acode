@@ -138,12 +138,14 @@ function ToolProcessGroup({
   uiMessages,
   steps,
   toolResultById,
+  liveToolById,
   isRunning,
   collapsedByDefault,
 }: {
   uiMessages: GuiMessages;
   steps: AgentMessage[];
   toolResultById: Map<string, ToolResultContentBlock>;
+  liveToolById: Map<string, LiveToolActivity>;
   isRunning: boolean;
   collapsedByDefault: boolean;
 }) {
@@ -168,7 +170,9 @@ function ToolProcessGroup({
       if (!uniqueNames.includes(block.name) && uniqueNames.length < 4) {
         uniqueNames.push(block.name);
       }
-      if (toolResultById.get(block.id)?.isError) {
+      const res = toolResultById.get(block.id);
+      const live = liveToolById.get(block.id);
+      if (res?.isError || live?.status === "error") {
         errorCount++;
       }
     }
@@ -216,18 +220,27 @@ function ToolProcessGroup({
                 )}
                 {toolCalls.map((call) => {
                   const res = toolResultById.get(call.id);
+                  const live = liveToolById.get(call.id);
+                  const status: "running" | "done" | "error" = res
+                    ? res.isError
+                      ? "error"
+                      : "done"
+                    : live
+                      ? live.status
+                      : isRunning
+                        ? "running"
+                        : "done";
                   return (
                     <ToolExecutionCard
                       key={call.id}
                       uiMessages={uiMessages}
                       toolName={call.name}
                       args={call.arguments}
-                      output={res?.content}
-                      status={
-                        res ? (res.isError ? "error" : "done") : isRunning ? "running" : "done"
-                      }
-                      truncated={res?.truncated}
-                      artifactPath={res?.artifactPath}
+                      output={res?.content ?? live?.output}
+                      status={status}
+                      durationMs={live?.durationMs}
+                      truncated={res?.truncated ?? live?.truncated}
+                      artifactPath={res?.artifactPath ?? live?.artifactPath}
                     />
                   );
                 })}
@@ -313,6 +326,20 @@ export function MessageList({
   }
 
   const visibleMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const liveToolById = new Map<string, LiveToolActivity>();
+  for (const lt of liveTools) {
+    liveToolById.set(lt.toolCallId, lt);
+  }
+  const renderedToolCallIds = new Set<string>();
+  for (const msg of visibleMessages) {
+    if (msg.role !== "assistant") continue;
+    for (const block of msg.content) {
+      if (block.type === "tool_call") {
+        renderedToolCallIds.add(block.id);
+      }
+    }
+  }
+  const unattachedLiveTools = liveTools.filter((lt) => !renderedToolCallIds.has(lt.toolCallId));
   const segments = buildRenderSegments(
     visibleMessages,
     isRunning,
@@ -372,6 +399,7 @@ export function MessageList({
                   uiMessages={uiMessages}
                   steps={seg.steps}
                   toolResultById={toolResultById}
+                  liveToolById={liveToolById}
                   isRunning={isRunning}
                   collapsedByDefault={seg.collapsedByDefault}
                 />
@@ -490,7 +518,7 @@ export function MessageList({
             </div>
           )}
 
-          {liveTools.map((tool) => (
+          {unattachedLiveTools.map((tool) => (
             <ToolExecutionCard
               key={`live-${tool.toolCallId}`}
               uiMessages={uiMessages}
