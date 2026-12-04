@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { GuiMessages } from "../i18n";
 import type {
   AgentMessage,
@@ -315,35 +315,50 @@ export function MessageList({
   const t = uiMessages.messageList;
 
   // Build map from toolCallId -> ToolResultContentBlock across persisted tool messages
-  const toolResultById = new Map<string, ToolResultContentBlock>();
-  for (const msg of messages) {
-    if (msg.role !== "tool") continue;
-    for (const block of msg.content) {
-      if (block.type === "tool_result") {
-        toolResultById.set(block.toolCallId, block);
+  const toolResultById = useMemo(() => {
+    const map = new Map<string, ToolResultContentBlock>();
+    for (const msg of messages) {
+      if (msg.role !== "tool") continue;
+      for (const block of msg.content) {
+        if (block.type === "tool_result") {
+          map.set(block.toolCallId, block);
+        }
       }
     }
-  }
+    return map;
+  }, [messages]);
 
-  const visibleMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
-  const liveToolById = new Map<string, LiveToolActivity>();
-  for (const lt of liveTools) {
-    liveToolById.set(lt.toolCallId, lt);
-  }
-  const renderedToolCallIds = new Set<string>();
-  for (const msg of visibleMessages) {
-    if (msg.role !== "assistant") continue;
-    for (const block of msg.content) {
-      if (block.type === "tool_call") {
-        renderedToolCallIds.add(block.id);
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => m.role === "user" || m.role === "assistant"),
+    [messages],
+  );
+
+  const liveToolById = useMemo(() => {
+    const map = new Map<string, LiveToolActivity>();
+    for (const lt of liveTools) {
+      map.set(lt.toolCallId, lt);
+    }
+    return map;
+  }, [liveTools]);
+
+  const unattachedLiveTools = useMemo(() => {
+    if (liveTools.length === 0) return liveTools;
+    const renderedToolCallIds = new Set<string>();
+    for (const msg of visibleMessages) {
+      if (msg.role !== "assistant") continue;
+      for (const block of msg.content) {
+        if (block.type === "tool_call") {
+          renderedToolCallIds.add(block.id);
+        }
       }
     }
-  }
-  const unattachedLiveTools = liveTools.filter((lt) => !renderedToolCallIds.has(lt.toolCallId));
-  const segments = buildRenderSegments(
-    visibleMessages,
-    isRunning,
-    Boolean(draft && draft.text.trim().length > 0),
+    return liveTools.filter((lt) => !renderedToolCallIds.has(lt.toolCallId));
+  }, [liveTools, visibleMessages]);
+
+  const hasDraftText = Boolean(draft && draft.text.trim().length > 0);
+  const segments = useMemo(
+    () => buildRenderSegments(visibleMessages, isRunning, hasDraftText),
+    [visibleMessages, isRunning, hasDraftText],
   );
   const isEmpty =
     visibleMessages.length === 0 &&
@@ -352,9 +367,12 @@ export function MessageList({
     notices.length === 0 &&
     pendingApprovals.length === 0;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll smoothly on live stream updates
+  // biome-ignore lint/correctness/useExhaustiveDependencies: coalesce scroll updates via rAF on live stream updates
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const frameId = requestAnimationFrame(() => {
+      bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    });
+    return () => cancelAnimationFrame(frameId);
   }, [
     visibleMessages.length,
     draft?.text.length,

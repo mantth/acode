@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { memo, type ReactNode, useState } from "react";
 import { CheckIcon, CopyIcon } from "./Icons";
 
 interface CodeBlockProps {
@@ -157,7 +157,11 @@ interface MarkdownProps {
 /**
  * Lightweight, zero-dependency safe Markdown renderer for streaming agent output.
  */
-export function Markdown({ content, copyLabel = "Copy", copiedLabel = "Copied" }: MarkdownProps) {
+export const Markdown = memo(function Markdown({
+  content,
+  copyLabel = "Copy",
+  copiedLabel = "Copied",
+}: MarkdownProps) {
   const blocks: ReactNode[] = [];
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   let i = 0;
@@ -166,10 +170,10 @@ export function Markdown({ content, copyLabel = "Copy", copiedLabel = "Copied" }
   while (i < lines.length) {
     const line = lines[i] ?? "";
 
-    // Fenced code block
-    const fenceMatch = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
+    // Fenced code block (supports info strings with spaces/symbols, excluding single-line inline ```code```)
+    const fenceMatch = line.match(/^```([^\n`]*)$/);
     if (fenceMatch) {
-      const lang = fenceMatch[1] ?? "";
+      const lang = (fenceMatch[1] ?? "").trim().split(/\s+/)[0] ?? "";
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !(lines[i] ?? "").startsWith("```")) {
@@ -342,13 +346,15 @@ export function Markdown({ content, copyLabel = "Copy", copiedLabel = "Copied" }
       continue;
     }
 
-    // Paragraph
-    const paraLines: string[] = [];
+    // Paragraph (always consume at least one line to guarantee loop termination)
+    const paraLines: string[] = [line];
+    i++;
     while (
       i < lines.length &&
       (lines[i] ?? "").trim() !== "" &&
-      !(lines[i] ?? "").startsWith("```") &&
-      !/^(#{1,4})\s+/.test(lines[i] ?? "") &&
+      !/^```([^\n`]*)$/.test(lines[i] ?? "") &&
+      !/^(#{1,4})\s+.+$/.test(lines[i] ?? "") &&
+      !/^(-{3,}|\*{3,})$/.test((lines[i] ?? "").trim()) &&
       !(lines[i] ?? "").startsWith(">") &&
       !/^\s*[-*+]\s+/.test(lines[i] ?? "") &&
       !/^\s*\d+\.\s+/.test(lines[i] ?? "") &&
@@ -366,4 +372,4 @@ export function Markdown({ content, copyLabel = "Copy", copiedLabel = "Copied" }
   }
 
   return <div className="md-body">{blocks}</div>;
-}
+});

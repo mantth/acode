@@ -217,14 +217,16 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
       ),
     ).toThrow(/bubblewrap/);
 
-    // bwrap masks $HOME, clears secrets from env, disables nested userns, and blocks network
+    // bwrap masks $HOME, isolates /dev/shm, applies seccomp cBPF, clears secrets, and disables nested userns
     const bwrapSpec = wrapCommandWithSandbox(
       "echo hi",
       "/home/alice/ws",
       { ...baseCfg, mode: "bwrap", allowNetwork: false },
       {
         platform: "linux",
+        arch: "x64",
         hasBinary: () => true,
+        hasSystemdUserScope: () => false,
         homeDir: "/home/alice",
         env: { PATH: "/usr/bin", HOME: "/home/alice", OPENAI_API_KEY: "sk-secret-value" },
       },
@@ -237,12 +239,47 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
     expect(bwrapSpec.args).toContain("ALL");
     expect(bwrapSpec.args).toContain("--new-session");
     expect(bwrapSpec.args).toContain("--clearenv");
+    expect(bwrapSpec.args).toContain("/dev/shm");
+    expect(bwrapSpec.args).toContain("--seccomp");
+    expect(bwrapSpec.seccompBpf).toBeInstanceOf(Buffer);
+    expect((bwrapSpec.seccompBpf?.length ?? 0) % 8).toBe(0);
     expect(bwrapSpec.args).toContain("/home/alice");
     expect(bwrapSpec.args.indexOf("--tmpfs")).toBeLessThan(bwrapSpec.args.indexOf("--bind"));
     expect(bwrapSpec.args.join(" ")).not.toContain("sk-secret-value");
     expect(bwrapSpec.args.join(" ")).not.toContain("OPENAI_API_KEY");
     expect(bwrapSpec.env?.OPENAI_API_KEY).toBeUndefined();
     expect(bwrapSpec.env?.PATH).toBe("/usr/bin");
+    expect(bwrapSpec.args).toContain("--size");
+    expect(bwrapSpec.args).toContain(String(256 * 1024 * 1024));
+    const bwrapCmd = bwrapSpec.args[bwrapSpec.args.length - 1] ?? "";
+    expect(bwrapCmd).toContain("ulimit -SHt 120");
+    expect(bwrapCmd).toContain("ulimit -SHv 2097152");
+    expect(bwrapCmd).toContain("ulimit -SHu 256");
+    expect(bwrapCmd).toContain("ulimit -SHf 131072");
+    expect(bwrapCmd).toContain("ulimit -SHn 1024");
+
+    // When systemd-run --user --scope is available, wraps bwrap with cgroup v2 aggregate limits
+    const systemdBwrapSpec = wrapCommandWithSandbox(
+      "echo hi",
+      "/home/alice/ws",
+      { ...baseCfg, mode: "bwrap", allowNetwork: false },
+      {
+        platform: "linux",
+        arch: "x64",
+        hasBinary: () => true,
+        hasSystemdUserScope: () => true,
+        homeDir: "/home/alice",
+        env: { PATH: "/usr/bin", HOME: "/home/alice", XDG_RUNTIME_DIR: "/run/user/1000" },
+      },
+    );
+    expect(systemdBwrapSpec.file).toBe("systemd-run");
+    expect(systemdBwrapSpec.args).toContain("--scope");
+    expect(systemdBwrapSpec.args).toContain("MemoryMax=2048M");
+    expect(systemdBwrapSpec.args).toContain("MemorySwapMax=0");
+    expect(systemdBwrapSpec.args).toContain("TasksMax=256");
+    expect(systemdBwrapSpec.args).toContain("CPUQuota=200%");
+    expect(systemdBwrapSpec.args).toContain("bwrap");
+    expect(systemdBwrapSpec.seccompBpf).toBeInstanceOf(Buffer);
 
     // seatbelt profile restricts file-write* and network-outbound
     const sbpl = buildSeatbeltProfile("/tmp/ws", {
@@ -264,6 +301,10 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
     expect(dockerSpec.file).toBe("docker");
     expect(dockerSpec.args).toContain("--network");
     expect(dockerSpec.args).toContain("none");
+    expect(dockerSpec.args).toContain("--memory=2048m");
+    expect(dockerSpec.args).toContain("--memory-swap=2048m");
+    expect(dockerSpec.args).toContain("--cpus=2");
+    expect(dockerSpec.args).toContain("--pids-limit=256");
     expect(dockerSpec.args).toContain("node:22-alpine");
   });
 });

@@ -164,6 +164,24 @@ export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
 export const SandboxModeSchema = z.enum(["off", "auto", "bwrap", "seatbelt", "docker"]);
 export type SandboxMode = z.infer<typeof SandboxModeSchema>;
 
+export const SandboxLimitsSchema = z.object({
+  /** Max memory in MB (bwrap: RLIMIT_AS virtual memory; docker: --memory/--memory-swap; 0 = unlimited) */
+  memoryMb: z.number().int().min(0).default(2048),
+  /** Max CPU time in seconds per command (RLIMIT_CPU; 0 = unlimited) */
+  cpuSeconds: z.number().int().min(0).default(120),
+  /** Max processes/threads (fork-bomb guard; bwrap: RLIMIT_NPROC; docker: --pids-limit; 0 = unlimited) */
+  maxPids: z.number().int().min(0).default(256),
+  /** Max single file size written in MB (RLIMIT_FSIZE; 0 = unlimited) */
+  maxFileSizeMb: z.number().int().min(0).default(128),
+  /** Max open file descriptors (RLIMIT_NOFILE; 0 = unlimited) */
+  maxOpenFiles: z.number().int().min(0).default(1024),
+  /** Max /tmp tmpfs size in MB (0 = unlimited) */
+  tmpfsSizeMb: z.number().int().min(0).default(256),
+  /** Max CPUs for docker backend (--cpus; 0 = unlimited) */
+  dockerCpus: z.number().min(0).default(2),
+});
+export type SandboxLimitsConfig = z.infer<typeof SandboxLimitsSchema>;
+
 export const SandboxConfigSchema = z.object({
   /** OS-level sandbox backend for shell execution (default: off) */
   mode: SandboxModeSchema.default("off"),
@@ -177,6 +195,16 @@ export const SandboxConfigSchema = z.object({
   extraWritablePaths: z.array(z.string()).default([]),
   /** When true, fail closed if requested sandbox binary is unavailable */
   failClosed: z.boolean().default(true),
+  /** OS-level CPU, memory, PID, file size, FD, and tmpfs limits */
+  limits: SandboxLimitsSchema.default({
+    memoryMb: 2048,
+    cpuSeconds: 120,
+    maxPids: 256,
+    maxFileSizeMb: 128,
+    maxOpenFiles: 1024,
+    tmpfsSizeMb: 256,
+    dockerCpus: 2,
+  }),
 });
 export type SandboxConfig = z.infer<typeof SandboxConfigSchema>;
 
@@ -266,6 +294,15 @@ export const AgentConfigSchema = z.object({
     extraReadOnlyPaths: [],
     extraWritablePaths: [],
     failClosed: true,
+    limits: {
+      memoryMb: 2048,
+      cpuSeconds: 120,
+      maxPids: 256,
+      maxFileSizeMb: 128,
+      maxOpenFiles: 1024,
+      tmpfsSizeMb: 256,
+      dockerCpus: 2,
+    },
   }),
 });
 

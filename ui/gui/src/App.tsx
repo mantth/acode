@@ -162,8 +162,29 @@ export function App() {
     void refreshState();
   }, [refreshState]);
 
-  // Live SSE event stream
+  // Live SSE event stream (batches token deltas every ~50ms to reduce React & Markdown churn)
   useEffect(() => {
+    const DRAFT_FLUSH_MS = 50;
+    let draftBuffer: StreamingDraft | null = null;
+    let draftFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearDraftFlushTimer = () => {
+      if (draftFlushTimer !== null) {
+        clearTimeout(draftFlushTimer);
+        draftFlushTimer = null;
+      }
+    };
+
+    const scheduleDraftFlush = () => {
+      if (draftFlushTimer !== null) return;
+      draftFlushTimer = setTimeout(() => {
+        draftFlushTimer = null;
+        if (draftBuffer) {
+          setDraft({ ...draftBuffer });
+        }
+      }, DRAFT_FLUSH_MS);
+    };
+
     const handleAgentEvent = (event: AgentEvent) => {
       switch (event.type) {
         case "agent_start":
@@ -180,32 +201,34 @@ export function App() {
           break;
 
         case "message_start":
-          setDraft({
+          clearDraftFlushTimer();
+          draftBuffer = {
             messageId: event.messageId,
             provider: event.provider,
             model: event.model,
             thinking: "",
             text: "",
-          });
+          };
+          setDraft({ ...draftBuffer });
           break;
 
         case "thinking_delta":
-          setDraft((prev) =>
-            prev && prev.messageId === event.messageId
-              ? { ...prev, thinking: prev.thinking + event.delta }
-              : prev,
-          );
+          if (draftBuffer && draftBuffer.messageId === event.messageId) {
+            draftBuffer.thinking += event.delta;
+            scheduleDraftFlush();
+          }
           break;
 
         case "message_delta":
-          setDraft((prev) =>
-            prev && prev.messageId === event.messageId
-              ? { ...prev, text: prev.text + event.delta }
-              : prev,
-          );
+          if (draftBuffer && draftBuffer.messageId === event.messageId) {
+            draftBuffer.text += event.delta;
+            scheduleDraftFlush();
+          }
           break;
 
         case "message_end":
+          clearDraftFlushTimer();
+          draftBuffer = null;
           setDraft(null);
           setSnapshot((prev) => {
             if (!prev || prev.session.sessionId !== event.sessionId) return prev;
@@ -229,9 +252,15 @@ export function App() {
 
         case "tool_update":
           setLiveTools((prev) =>
-            prev.map((t) =>
-              t.toolCallId === event.toolCallId ? { ...t, output: t.output + event.chunk } : t,
-            ),
+            prev.map((t) => {
+              if (t.toolCallId !== event.toolCallId) return t;
+              const MAX_LIVE_OUTPUT = 64 * 1024;
+              if (t.output.length >= MAX_LIVE_OUTPUT) return t;
+              const remaining = MAX_LIVE_OUTPUT - t.output.length;
+              const chunk =
+                event.chunk.length <= remaining ? event.chunk : event.chunk.slice(0, remaining);
+              return { ...t, output: t.output + chunk };
+            }),
           );
           break;
 
@@ -287,6 +316,8 @@ export function App() {
           break;
 
         case "agent_end":
+          clearDraftFlushTimer();
+          draftBuffer = null;
           setSnapshot((prev) => (prev ? { ...prev, isRunning: false } : prev));
           setDraft(null);
           void refreshState();
@@ -320,7 +351,10 @@ export function App() {
       },
     });
 
-    return unsubscribe;
+    return () => {
+      clearDraftFlushTimer();
+      unsubscribe();
+    };
   }, [refreshState]);
 
   const handleSelectLocale = async (nextLocale: Locale) => {

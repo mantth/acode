@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { SandboxConfig } from "../config/types.js";
-import { wrapCommandWithSandbox } from "../core/sandbox.js";
+import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../core/sandbox.js";
 import type { ToolDefinition } from "../core/types.js";
 
 export type BackgroundProcessStatus = "running" | "exited";
@@ -118,12 +118,19 @@ export class BackgroundProcessManager {
 
     const id = `bg_${randomBytes(4).toString("hex")}`;
     const spec = wrapCommandWithSandbox(params.command, params.cwd, this.sandbox);
-    const child = spawn(spec.file, spec.args, {
-      cwd: params.cwd,
-      env: spec.env ?? { ...process.env, PAGER: "cat" },
-      stdio: ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-    });
+    const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(spec.file, spec.args, {
+        cwd: params.cwd,
+        env: spec.env ?? { ...process.env, PAGER: "cat" },
+        stdio:
+          seccompFd !== undefined ? ["pipe", "pipe", "pipe", seccompFd] : ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      }) as ChildProcessWithoutNullStreams;
+    } finally {
+      closeFdSafely(seccompFd);
+    }
 
     const entry: ManagedBackgroundProcess = {
       id,

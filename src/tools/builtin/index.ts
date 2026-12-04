@@ -10,7 +10,7 @@ import {
 import { dirname, relative } from "node:path";
 import { z } from "zod";
 import type { SandboxConfig } from "../../config/types.js";
-import { wrapCommandWithSandbox } from "../../core/sandbox.js";
+import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../../core/sandbox.js";
 import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
 import { inspectScopedPath, resolveScopedPath } from "../../core/workspace.js";
 
@@ -256,13 +256,26 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
           });
           return;
         }
-        const child = spawn(spec.file, spec.args, {
-          cwd: ctx.workspaceRoot,
-          env: spec.env ?? { ...process.env, PAGER: "cat" },
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn(spec.file, spec.args, {
+            cwd: ctx.workspaceRoot,
+            env: spec.env ?? { ...process.env, PAGER: "cat" },
+            stdio:
+              seccompFd !== undefined
+                ? ["ignore", "pipe", "pipe", seccompFd]
+                : ["ignore", "pipe", "pipe"],
+          });
+        } finally {
+          closeFdSafely(seccompFd);
+        }
 
+        const MAX_CAPTURED_OUTPUT_CHARS = 2 * 1024 * 1024;
+        const MAX_STREAMED_UPDATE_CHARS = 64 * 1024;
         let output = "";
+        let outputTruncated = false;
+        let streamedChars = 0;
         let timedOut = false;
 
         const timer = setTimeout(() => {
@@ -281,16 +294,35 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
 
         const handleData = (chunk: Buffer) => {
           const text = chunk.toString("utf8");
-          output += text;
-          ctx.emitUpdate?.(text);
+          if (output.length < MAX_CAPTURED_OUTPUT_CHARS) {
+            const remaining = MAX_CAPTURED_OUTPUT_CHARS - output.length;
+            if (text.length <= remaining) {
+              output += text;
+            } else {
+              output += text.slice(0, remaining);
+              outputTruncated = true;
+            }
+          } else {
+            outputTruncated = true;
+          }
+
+          if (ctx.emitUpdate && streamedChars < MAX_STREAMED_UPDATE_CHARS) {
+            const remaining = MAX_STREAMED_UPDATE_CHARS - streamedChars;
+            const piece = text.length <= remaining ? text : text.slice(0, remaining);
+            streamedChars += piece.length;
+            ctx.emitUpdate(piece);
+          }
         };
 
-        child.stdout.on("data", handleData);
-        child.stderr.on("data", handleData);
+        child.stdout?.on("data", handleData);
+        child.stderr?.on("data", handleData);
 
         child.on("close", (code, signal) => {
           clearTimeout(timer);
           ctx.signal.removeEventListener("abort", onAbort);
+          const truncNote = outputTruncated
+            ? "\n[Output truncated after exceeding 2MB capture limit]"
+            : "";
           const suffix = timedOut
             ? `\n[Timed out after ${timeoutMs}ms]`
             : signal
@@ -298,7 +330,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
               : "";
           const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
           resolvePromise({
-            content: `${output.trimEnd()}${suffix}${exitInfo}`.trim() || "(no output)",
+            content: `${output.trimEnd()}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
             isError: timedOut || (code !== null && code !== 0),
           });
         });
