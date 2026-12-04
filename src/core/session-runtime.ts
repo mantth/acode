@@ -174,6 +174,14 @@ export class SessionRuntime implements AgentController {
     return this.repo.getSession(this.activeSession.sessionId) ?? this.activeSession;
   }
 
+  getWorkspaceRoot(): string {
+    return this.workspace.workspaceRoot;
+  }
+
+  getActiveMessages(): AgentMessage[] {
+    return this.repo.getActiveWindow(this.activeSession.sessionId).messages;
+  }
+
   isRunning(): boolean {
     return this.activeLoop.isRunning();
   }

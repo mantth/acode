@@ -4,6 +4,7 @@ import type { AgentConfig } from "./config/types.js";
 import { SessionRuntime } from "./core/session-runtime.js";
 import { THINKING_LEVELS, type ThinkingLevel } from "./core/types.js";
 import { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
+import { createGuiPlugin } from "./ui/gui/gui-plugin.js";
 import { defaultTuiPlugin } from "./ui/tui/tui-plugin.js";
 
 interface CliArgs {
@@ -14,6 +15,8 @@ interface CliArgs {
   cwd?: string;
   sessionId?: string;
   frontend?: string;
+  host?: string;
+  port?: number;
   configPath?: string;
   plugins: string[];
   printPrompt?: string;
@@ -53,6 +56,17 @@ function parseCliArgs(argv: string[]): CliArgs {
       args.sessionId = argv[++i];
     } else if (token === "--frontend" && argv[i + 1]) {
       args.frontend = argv[++i];
+    } else if (token === "--host" && argv[i + 1]) {
+      args.host = argv[++i];
+    } else if (token === "--port" && argv[i + 1]) {
+      const raw = argv[++i];
+      const parsedPort = Number.parseInt(raw ?? "", 10);
+      if (!Number.isFinite(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+        throw new Error(
+          `Invalid --port value "${raw ?? ""}". Expected an integer between 0 and 65535.`,
+        );
+      }
+      args.port = parsedPort;
     } else if (token === "--plugin" && argv[i + 1]) {
       const spec = argv[++i];
       if (spec) args.plugins.push(spec);
@@ -82,7 +96,9 @@ Options:
       --plugin <name|path> Enable an optional plugin (e.g. deepseek-search) or external module (repeatable)
   -C, --cwd <dir>          Workspace root directory (default: current directory)
   -s, --session <id>       Resume or create a specific session ID
-      --frontend <name>    Frontend adapter plugin name (default: tui)
+      --frontend <name>    Frontend adapter plugin name (tui | gui, default: tui)
+      --host <host>        Bind host for GUI server (default: 127.0.0.1)
+      --port <port>        Listen port for GUI server (default: 3789)
   -c, --config <path>      Additional config JSON file path
   -y, --auto-approve       Auto-approve all tool categories without interactive prompts
   -v, --version            Show version
@@ -142,11 +158,16 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     }
   }
 
+  const guiPlugin = createGuiPlugin({
+    host: parsed.host,
+    port: parsed.port,
+  });
+
   const runtime = await SessionRuntime.create({
     workspaceRoot,
     config,
     sessionId: parsed.sessionId,
-    plugins: [builtinCommandsPlugin, defaultTuiPlugin],
+    plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
   });
 
   try {

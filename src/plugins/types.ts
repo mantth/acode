@@ -83,6 +83,8 @@ export interface AgentController {
   readonly skills: SkillManager;
 
   getSessionInfo(): SessionRecord;
+  getWorkspaceRoot(): string;
+  getActiveMessages(): AgentMessage[];
   isRunning(): boolean;
 
   /** Start or queue a user turn (runs Outer + Inner loop) */

@@ -1,0 +1,619 @@
+import { useCallback, useEffect, useState } from "react";
+import { guiApi } from "./api/client";
+import { Composer } from "./components/Composer";
+import {
+  FolderIcon,
+  MonitorIcon,
+  MoonIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  SunIcon,
+} from "./components/Icons";
+import { Inspector } from "./components/Inspector";
+import { MessageList } from "./components/MessageList";
+import { Sidebar } from "./components/Sidebar";
+import type {
+  AgentEvent,
+  CommandNotice,
+  GuiStateSnapshot,
+  ListedModel,
+  LiveSubAgentActivity,
+  LiveToolActivity,
+  MemoryRecord,
+  MemoryScope,
+  PendingApprovalItem,
+  StreamingDraft,
+  ThemePreference,
+  ThinkingLevel,
+  ToolApprovalDecision,
+} from "./types";
+
+function readInitialTheme(): ThemePreference {
+  try {
+    const stored = localStorage.getItem("ateam-theme");
+    if (stored === "light" || stored === "dark" || stored === "system") {
+      return stored;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "system";
+}
+
+function resolveTheme(pref: ThemePreference): "light" | "dark" {
+  if (pref === "light" || pref === "dark") return pref;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function basenameOfPath(fullPath: string): string {
+  const parts = fullPath.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? fullPath;
+}
+
+export function App() {
+  const [themePref, setThemePref] = useState<ThemePreference>(readInitialTheme);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+
+  const [snapshot, setSnapshot] = useState<GuiStateSnapshot | null>(null);
+  const [allModels, setAllModels] = useState<ListedModel[]>([]);
+  const [memories, setMemories] = useState<MemoryRecord[]>([]);
+  const [connected, setConnected] = useState(false);
+
+  const [composerValue, setComposerValue] = useState("");
+  const [draft, setDraft] = useState<StreamingDraft | null>(null);
+  const [liveTools, setLiveTools] = useState<LiveToolActivity[]>([]);
+  const [liveSubAgents, setLiveSubAgents] = useState<LiveSubAgentActivity[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
+  const [notices, setNotices] = useState<CommandNotice[]>([]);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+
+  // Apply theme preference & react to OS theme changes
+  useEffect(() => {
+    const apply = () => {
+      document.documentElement.dataset.theme = resolveTheme(themePref);
+    };
+    apply();
+    try {
+      localStorage.setItem("ateam-theme", themePref);
+    } catch {
+      // ignore
+    }
+
+    if (themePref !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => apply();
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [themePref]);
+
+  const refreshState = useCallback(async () => {
+    try {
+      const next = await guiApi.getState();
+      setSnapshot(next);
+      setMemories(next.memories);
+      setPendingApprovals(next.pendingApprovals);
+      if (!next.isRunning) {
+        setDraft(null);
+        setLiveTools([]);
+        setLiveSubAgents([]);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const loadAllModels = useCallback(async (remote = false) => {
+    setRefreshingModels(true);
+    try {
+      const res = await guiApi.listModels({ remote });
+      setAllModels(res.models);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshingModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshState();
+    void loadAllModels(false);
+  }, [refreshState, loadAllModels]);
+
+  // Live SSE event stream
+  useEffect(() => {
+    const handleAgentEvent = (event: AgentEvent) => {
+      switch (event.type) {
+        case "agent_start":
+          setSnapshot((prev) => (prev ? { ...prev, isRunning: true } : prev));
+          setErrorBanner(null);
+          break;
+
+        case "turn_start":
+          setSnapshot((prev) => {
+            if (!prev || prev.session.sessionId !== event.sessionId) return prev;
+            if (prev.messages.some((m) => m.id === event.input.id)) return prev;
+            return { ...prev, messages: [...prev.messages, event.input] };
+          });
+          break;
+
+        case "message_start":
+          setDraft({
+            messageId: event.messageId,
+            provider: event.provider,
+            model: event.model,
+            thinking: "",
+            text: "",
+          });
+          break;
+
+        case "thinking_delta":
+          setDraft((prev) =>
+            prev && prev.messageId === event.messageId
+              ? { ...prev, thinking: prev.thinking + event.delta }
+              : prev,
+          );
+          break;
+
+        case "message_delta":
+          setDraft((prev) =>
+            prev && prev.messageId === event.messageId
+              ? { ...prev, text: prev.text + event.delta }
+              : prev,
+          );
+          break;
+
+        case "message_end":
+          setDraft(null);
+          setSnapshot((prev) => {
+            if (!prev || prev.session.sessionId !== event.sessionId) return prev;
+            if (prev.messages.some((m) => m.id === event.message.id)) return prev;
+            return { ...prev, messages: [...prev.messages, event.message] };
+          });
+          break;
+
+        case "tool_start":
+          setLiveTools((prev) => [
+            ...prev.filter((t) => t.toolCallId !== event.toolCallId),
+            {
+              toolCallId: event.toolCallId,
+              toolName: event.toolName,
+              args: event.args,
+              status: "running",
+              output: "",
+            },
+          ]);
+          break;
+
+        case "tool_update":
+          setLiveTools((prev) =>
+            prev.map((t) =>
+              t.toolCallId === event.toolCallId ? { ...t, output: t.output + event.chunk } : t,
+            ),
+          );
+          break;
+
+        case "tool_end":
+          setLiveTools((prev) =>
+            prev.map((t) =>
+              t.toolCallId === event.toolCallId
+                ? {
+                    ...t,
+                    status: event.result.isError ? "error" : "done",
+                    output: event.result.content,
+                    durationMs: event.durationMs,
+                    truncated: event.result.truncated,
+                    artifactPath: event.result.artifactPath,
+                  }
+                : t,
+            ),
+          );
+          break;
+
+        case "subagent_start":
+          setLiveSubAgents((prev) => [
+            ...prev.filter((s) => s.subSessionId !== event.subSessionId),
+            {
+              subSessionId: event.subSessionId,
+              role: event.role,
+              depth: event.depth,
+              task: event.task,
+              provider: event.provider,
+              model: event.model,
+              status: "running",
+            },
+          ]);
+          break;
+
+        case "subagent_end":
+          setLiveSubAgents((prev) =>
+            prev.map((s) =>
+              s.subSessionId === event.subSessionId
+                ? {
+                    ...s,
+                    status: "done",
+                    stopReason: event.stopReason,
+                    durationMs: event.durationMs,
+                  }
+                : s,
+            ),
+          );
+          break;
+
+        case "agent_end":
+          setSnapshot((prev) => (prev ? { ...prev, isRunning: false } : prev));
+          setDraft(null);
+          void refreshState();
+          break;
+
+        case "error":
+          setErrorBanner(event.error);
+          break;
+
+        default:
+          break;
+      }
+    };
+
+    const unsubscribe = guiApi.subscribe({
+      onReady: () => {
+        setConnected(true);
+      },
+      onAgentEvent: handleAgentEvent,
+      onApprovalRequired: (item) => {
+        setPendingApprovals((prev) => [...prev.filter((p) => p.id !== item.id), item]);
+      },
+      onApprovalResolved: ({ id }) => {
+        setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
+      },
+      onStateChanged: () => {
+        void refreshState();
+      },
+      onError: () => {
+        setConnected(false);
+      },
+    });
+
+    return unsubscribe;
+  }, [refreshState]);
+
+  const handleSend = async (text: string) => {
+    setErrorBanner(null);
+    try {
+      if (text.startsWith("/")) {
+        const res = await guiApi.runCommand(text);
+        setNotices((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            command: text,
+            lines:
+              res.output.length > 0 ? res.output : [res.handled ? "Done." : "Unknown command."],
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        await refreshState();
+        return;
+      }
+      setNotices([]);
+      setLiveTools([]);
+      setLiveSubAgents([]);
+      await guiApi.sendPrompt(text);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSteer = async (text: string) => {
+    try {
+      await guiApi.steer(text);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleFollowUp = async (text: string) => {
+    try {
+      await guiApi.followUp(text);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAbort = async () => {
+    try {
+      await guiApi.abort();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCreateSession = async () => {
+    try {
+      setNotices([]);
+      setDraft(null);
+      setLiveTools([]);
+      setLiveSubAgents([]);
+      await guiApi.createSession();
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSwitchSession = async (sessionId: string) => {
+    try {
+      setNotices([]);
+      setDraft(null);
+      setLiveTools([]);
+      setLiveSubAgents([]);
+      await guiApi.switchSession(sessionId);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleForkSession = async () => {
+    try {
+      setNotices([]);
+      await guiApi.forkSession();
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSelectModel = async (provider: string, model: string) => {
+    try {
+      await guiApi.setModel(provider, model);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSelectThinking = async (level: ThinkingLevel) => {
+    try {
+      await guiApi.setThinkingLevel(level);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleSkill = async (name: string, active: boolean) => {
+    try {
+      await guiApi.toggleSkill(name, active);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleReloadSkills = async () => {
+    try {
+      await guiApi.reloadSkills();
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSearchMemories = async (q: string) => {
+    try {
+      const res = await guiApi.listMemories(q.trim() || undefined);
+      setMemories(res.memories);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveMemory = async (input: { scope: MemoryScope; content: string }) => {
+    await guiApi.saveMemory(input);
+    await refreshState();
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    try {
+      await guiApi.deleteMemory(id);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleResolveApproval = async (id: string, decision: ToolApprovalDecision) => {
+    try {
+      await guiApi.resolveApproval(id, decision);
+      setPendingApprovals((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCompact = async () => {
+    setCompacting(true);
+    try {
+      const res = await guiApi.compact();
+      setNotices((prev) => [
+        ...prev,
+        {
+          id: `compact-${Date.now()}`,
+          command: "/compact",
+          lines: [
+            res.compacted
+              ? `Compacted ${res.compactedEntryCount} entries.`
+              : "Nothing needed compaction yet.",
+          ],
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  const session = snapshot?.session;
+  const statusClass = !connected
+    ? "status-dot disconnected"
+    : snapshot?.isRunning
+      ? "status-dot running"
+      : "status-dot";
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            type="button"
+            className={`icon-btn${sidebarOpen ? " active" : ""}`}
+            title="Toggle left sidebar"
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            <PanelLeftIcon size={16} />
+          </button>
+
+          <div className="brand">
+            <span className="brand-mark">at</span>
+            <span>ateam</span>
+          </div>
+
+          {snapshot && (
+            <span className="workspace-pill" title={snapshot.workspaceRoot}>
+              <FolderIcon size={12} />
+              <span>{basenameOfPath(snapshot.workspaceRoot)}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="topbar-center">
+          <div className="session-heading">
+            <span className={statusClass} title={connected ? "Connected" : "Reconnecting..."} />
+            <span>{session?.title || "Loading session..."}</span>
+          </div>
+        </div>
+
+        <div className="topbar-right">
+          <fieldset className="theme-toggle" aria-label="Theme preference">
+            <button
+              type="button"
+              title="Light theme"
+              className={`theme-toggle-btn${themePref === "light" ? " active" : ""}`}
+              onClick={() => setThemePref("light")}
+            >
+              <SunIcon size={14} />
+            </button>
+            <button
+              type="button"
+              title="Dark theme"
+              className={`theme-toggle-btn${themePref === "dark" ? " active" : ""}`}
+              onClick={() => setThemePref("dark")}
+            >
+              <MoonIcon size={14} />
+            </button>
+            <button
+              type="button"
+              title="System theme"
+              className={`theme-toggle-btn${themePref === "system" ? " active" : ""}`}
+              onClick={() => setThemePref("system")}
+            >
+              <MonitorIcon size={14} />
+            </button>
+          </fieldset>
+
+          <button
+            type="button"
+            className={`icon-btn${inspectorOpen ? " active" : ""}`}
+            title="Toggle right inspector"
+            onClick={() => setInspectorOpen((v) => !v)}
+          >
+            <PanelRightIcon size={16} />
+          </button>
+        </div>
+      </header>
+
+      <div className="workbench">
+        {sidebarOpen && snapshot && (
+          <Sidebar
+            activeSessionId={snapshot.session.sessionId}
+            sessions={snapshot.sessions}
+            skills={snapshot.skills}
+            memories={memories}
+            mcpServers={snapshot.mcpServers}
+            onCreateSession={() => void handleCreateSession()}
+            onSwitchSession={(id) => void handleSwitchSession(id)}
+            onForkSession={() => void handleForkSession()}
+            onToggleSkill={(name, active) => void handleToggleSkill(name, active)}
+            onReloadSkills={() => void handleReloadSkills()}
+            onSearchMemories={(q) => void handleSearchMemories(q)}
+            onSaveMemory={handleSaveMemory}
+            onDeleteMemory={(id) => void handleDeleteMemory(id)}
+          />
+        )}
+
+        <main className="canvas-pane">
+          <MessageList
+            messages={snapshot?.messages ?? []}
+            draft={draft}
+            liveTools={liveTools}
+            liveSubAgents={liveSubAgents}
+            pendingApprovals={pendingApprovals}
+            notices={notices}
+            isRunning={Boolean(snapshot?.isRunning)}
+            onStarterPrompt={(prompt) => void handleSend(prompt)}
+            onResolveApproval={(id, dec) => void handleResolveApproval(id, dec)}
+            onInspectSubAgent={(id) => void handleSwitchSession(id)}
+          />
+
+          {errorBanner && (
+            <div className="error-toast" role="alert">
+              <span>{errorBanner}</span>
+              <button type="button" className="icon-text-btn" onClick={() => setErrorBanner(null)}>
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {snapshot && (
+            <Composer
+              value={composerValue}
+              onChange={setComposerValue}
+              isRunning={snapshot.isRunning}
+              provider={snapshot.session.provider}
+              model={snapshot.session.model}
+              providers={snapshot.providers}
+              models={allModels.length > 0 ? allModels : snapshot.models}
+              thinkingLevel={snapshot.thinkingLevel}
+              refreshingModels={refreshingModels}
+              onSend={(text) => void handleSend(text)}
+              onSteer={(text) => void handleSteer(text)}
+              onFollowUp={(text) => void handleFollowUp(text)}
+              onAbort={() => void handleAbort()}
+              onSelectModel={(prov, mod) => void handleSelectModel(prov, mod)}
+              onRefreshRemoteModels={() => void loadAllModels(true)}
+              onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
+            />
+          )}
+        </main>
+
+        {inspectorOpen && snapshot && (
+          <Inspector
+            session={snapshot.session}
+            subagents={snapshot.subagents}
+            tools={snapshot.tools}
+            compacting={compacting}
+            onCompact={() => void handleCompact()}
+            onSwitchSession={(id) => void handleSwitchSession(id)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

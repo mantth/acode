@@ -53,6 +53,10 @@ pnpm dev --provider openai-compat --base-url http://127.0.0.1:11434/v1 --model q
 
 # Single-shot headless mode
 pnpm dev -p "Summarize the files in this repository"
+
+# Cross-platform Web GUI workbench (Light / Dark / System theme)
+pnpm build
+pnpm dev --frontend gui --port 3789
 ```
 
 ## Configuration (`.ateam/config.json` or `~/.ateam/config.json`)

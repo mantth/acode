@@ -1,0 +1,122 @@
+import type { GuiToolSummary, SessionRecord } from "../types";
+import { LayersIcon } from "./Icons";
+
+interface InspectorProps {
+  session: SessionRecord;
+  subagents: SessionRecord[];
+  tools: GuiToolSummary[];
+  compacting: boolean;
+  onCompact: () => void;
+  onSwitchSession: (sessionId: string) => void;
+}
+
+export function Inspector({
+  session,
+  subagents,
+  tools,
+  compacting,
+  onCompact,
+  onSwitchSession,
+}: InspectorProps) {
+  const groupedTools = new Map<string, GuiToolSummary[]>();
+  for (const tool of tools) {
+    const list = groupedTools.get(tool.category) ?? [];
+    list.push(tool);
+    groupedTools.set(tool.category, list);
+  }
+
+  return (
+    <aside className="inspector" aria-label="Session inspector">
+      <div className="inspector-section">
+        <div className="inspector-heading">
+          <span>Context & Usage</span>
+          <button type="button" className="icon-text-btn" disabled={compacting} onClick={onCompact}>
+            {compacting ? "Compacting..." : "Compact"}
+          </button>
+        </div>
+
+        <div className="stat-grid">
+          <div className="stat-box">
+            <span className="stat-label">Messages</span>
+            <span className="stat-value">{session.messageCount}</span>
+          </div>
+          <div className="stat-box">
+            <span className="stat-label">Role</span>
+            <span className="stat-value">{session.role}</span>
+          </div>
+          <div className="stat-box">
+            <span className="stat-label">Input Tokens</span>
+            <span className="stat-value">{session.totalInputTokens.toLocaleString()}</span>
+          </div>
+          <div className="stat-box">
+            <span className="stat-label">Output Tokens</span>
+            <span className="stat-value">{session.totalOutputTokens.toLocaleString()}</span>
+          </div>
+        </div>
+
+        {session.parentSessionId && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              if (session.parentSessionId) {
+                onSwitchSession(session.parentSessionId);
+              }
+            }}
+          >
+            Back to Parent Session
+          </button>
+        )}
+      </div>
+
+      <div className="inspector-section">
+        <div className="inspector-heading">
+          <span>Sub-Agents ({subagents.length})</span>
+        </div>
+        {subagents.length === 0 ? (
+          <div className="sidebar-card-desc">No child sub-agents in this session yet.</div>
+        ) : (
+          subagents.map((sub) => (
+            <button
+              key={sub.sessionId}
+              type="button"
+              className="sidebar-row"
+              onClick={() => onSwitchSession(sub.sessionId)}
+            >
+              <div className="sidebar-row-main">
+                <span className="sidebar-row-title">
+                  <LayersIcon size={12} style={{ marginRight: 5, verticalAlign: "-1px" }} />
+                  {sub.role}: {sub.title}
+                </span>
+                <span className="sidebar-row-meta">
+                  <span>{sub.messageCount} msgs</span>
+                  <span className="mono">{sub.model}</span>
+                </span>
+              </div>
+            </button>
+          ))
+        )}
+      </div>
+
+      <div className="inspector-section">
+        <div className="inspector-heading">
+          <span>Tools ({tools.length})</span>
+        </div>
+        {[...groupedTools.entries()].map(([category, group]) => (
+          <div key={category} className="tool-group">
+            <div className="tool-group-title">
+              {category} ({group.length})
+            </div>
+            <div className="tool-chip-list">
+              {group.map((tool) => (
+                <span key={tool.name} className="tool-chip" title={tool.description}>
+                  {tool.name}
+                </span>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </aside>
+  );
+}

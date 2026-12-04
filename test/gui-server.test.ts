@@ -1,0 +1,291 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { loadConfig } from "../src/config/loader.js";
+import { SessionRuntime } from "../src/core/session-runtime.js";
+import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
+import { builtinCommandsPlugin } from "../src/plugins/builtin-commands.js";
+import type { AgentPlugin } from "../src/plugins/types.js";
+import { createGuiPlugin } from "../src/ui/gui/gui-plugin.js";
+import { createGuiServer, type GuiStateSnapshot } from "../src/ui/gui/server.js";
+
+describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const d of tempDirs.splice(0)) {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  function makeTempDir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it("enforces bearer auth, injects token into index.html, serves state/hints/mutations, and streams SSE with interactive approval", async () => {
+    const homeDir = makeTempDir("ateam-gui-home-");
+    const wsRoot = makeTempDir("ateam-gui-ws-");
+    const staticDir = makeTempDir("ateam-gui-static-");
+
+    writeFileSync(
+      join(staticDir, "index.html"),
+      "<!doctype html><html><head><title>ateam</title></head><body><div id='root'></div></body></html>",
+      "utf8",
+    );
+
+    const skillDir = join(wsRoot, ".ateam", "skills", "demo-skill");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      "---\nname: demo-skill\ndescription: Demo skill for GUI testing\n---\nDemo instructions\n",
+      "utf8",
+    );
+
+    let turnCall = 0;
+    const mockProvider: LLMProvider = {
+      name: "mock-gui",
+      protocol: "openai-compat",
+      async *stream(_req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+        turnCall++;
+        if (turnCall === 1) {
+          yield { type: "thinking_delta", delta: "Planning tool invocation." };
+          yield { type: "text_delta", delta: "Checking action..." };
+          yield {
+            type: "tool_call_complete",
+            id: "call_gui_1",
+            name: "gui_guarded_tool",
+            arguments: { value: "hello" },
+          };
+          yield {
+            type: "done",
+            stopReason: "tool_use",
+            usage: { inputTokens: 15, outputTokens: 10, totalTokens: 25 },
+          };
+          return;
+        }
+        yield { type: "text_delta", delta: "Approved and completed!" };
+        yield {
+          type: "done",
+          stopReason: "stop",
+          usage: { inputTokens: 20, outputTokens: 8, totalTokens: 28 },
+        };
+      },
+    };
+
+    const mockPlugin: AgentPlugin = {
+      name: "mock-gui-plugin",
+      setup(api) {
+        api.registerProvider("mock-gui", mockProvider);
+        api.registerTool({
+          name: "gui_guarded_tool",
+          description: "A write-category tool requiring interactive approval",
+          category: "write",
+          parameters: z.object({ value: z.string() }),
+          async execute(args) {
+            return { content: `EXECUTED:${String(args.value)}` };
+          },
+        });
+      },
+    };
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      overrides: {
+        homeDir,
+        defaultProvider: "mock-gui",
+        defaultModel: "mock-model-1",
+        providers: {
+          "mock-gui": {
+            protocol: "openai-compat",
+            models: ["mock-model-1", "mock-model-2"],
+          },
+        },
+        permissions: {
+          read: "allow",
+          memory: "allow",
+          write: "ask",
+          execute: "ask",
+          network: "ask",
+          mcp: "ask",
+          custom: "ask",
+        },
+      },
+    });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      plugins: [builtinCommandsPlugin, createGuiPlugin(), mockPlugin],
+    });
+
+    expect(runtime.getFrontend("gui")).toBeDefined();
+
+    const server = createGuiServer(runtime, {
+      host: "127.0.0.1",
+      port: 0,
+      staticDir,
+    });
+
+    const { url } = await server.start();
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      // 1. Static index.html injects per-launch auth token
+      const htmlRes = await fetch(`${url}/`);
+      expect(htmlRes.status).toBe(200);
+      const html = await htmlRes.text();
+      expect(html).toContain(`<meta name="ateam-token" content="${server.token}" />`);
+
+      // 2. Unauthorized API request returns 401
+      const unauth = await fetch(`${url}/api/state`);
+      expect(unauth.status).toBe(401);
+
+      // 3. Authenticated /api/state returns full snapshot
+      const stateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
+      expect(stateRes.status).toBe(200);
+      const state = (await stateRes.json()) as GuiStateSnapshot;
+      expect(state.workspaceRoot).toBe(wsRoot);
+      expect(state.session.model).toBe("mock-model-1");
+      expect(state.skills.some((s) => s.name === "demo-skill")).toBe(true);
+
+      // 4. Slash command hints endpoint
+      const hintsRes = await fetch(`${url}/api/slash-hints?q=${encodeURIComponent("/thinking ")}`, {
+        headers: authHeaders,
+      });
+      expect(hintsRes.status).toBe(200);
+      const hints = (await hintsRes.json()) as { items: Array<{ label: string }> };
+      expect(hints.items.some((i) => i.label === "/thinking high")).toBe(true);
+
+      // 5. Runtime mutations: thinking, model, skill pin, memory create/delete
+      const thinkRes = await fetch(`${url}/api/thinking`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ level: "high" }),
+      });
+      expect(thinkRes.status).toBe(200);
+      expect(runtime.getThinkingLevel()).toBe("high");
+
+      const modelRes = await fetch(`${url}/api/model`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ provider: "mock-gui", model: "mock-model-2" }),
+      });
+      expect(modelRes.status).toBe(200);
+      expect(runtime.getSessionInfo().model).toBe("mock-model-2");
+
+      const skillRes = await fetch(`${url}/api/skills/toggle`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ name: "demo-skill", active: true }),
+      });
+      expect(skillRes.status).toBe(200);
+      expect(runtime.skills.listActiveForSession(runtime.getSessionInfo().sessionId)).toContain(
+        "demo-skill",
+      );
+
+      const memCreate = await fetch(`${url}/api/memories`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ scope: "workspace", content: "GUI memory test note" }),
+      });
+      expect(memCreate.status).toBe(201);
+      const createdMem = (await memCreate.json()) as { memory: { id: string } };
+      const memDel = await fetch(
+        `${url}/api/memories/${encodeURIComponent(createdMem.memory.id)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+        },
+      );
+      expect(memDel.status).toBe(200);
+
+      // 6. Connect SSE stream, trigger /api/prompt, approve tool interactively, verify completion
+      const sseAbort = new AbortController();
+      const sseRes = await fetch(`${url}/api/events?token=${encodeURIComponent(server.token)}`, {
+        signal: sseAbort.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      expect(sseRes.body).toBeTruthy();
+
+      const seenEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+      let approvedId: string | null = null;
+      let agentEnded = false;
+
+      const reader = sseRes.body?.getReader();
+      const decoder = new TextDecoder();
+
+      const readLoop = (async () => {
+        if (!reader) return;
+        let buffer = "";
+        while (!agentEnded) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+
+          for (const frame of frames) {
+            const lines = frame.split("\n");
+            let eventName = "message";
+            let dataRaw = "";
+            for (const line of lines) {
+              if (line.startsWith("event:")) eventName = line.slice(6).trim();
+              if (line.startsWith("data:")) dataRaw += line.slice(5).trim();
+            }
+            if (!dataRaw) continue;
+            const parsed = JSON.parse(dataRaw) as Record<string, unknown>;
+            seenEvents.push({ event: eventName, data: parsed });
+
+            if (eventName === "approval_required" && typeof parsed.id === "string") {
+              approvedId = parsed.id;
+              await fetch(`${url}/api/approvals/${encodeURIComponent(parsed.id)}`, {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ decision: "allow" }),
+              });
+            }
+
+            if (eventName === "agent_event" && parsed.type === "agent_end") {
+              agentEnded = true;
+              break;
+            }
+          }
+        }
+      })();
+
+      const promptRes = await fetch(`${url}/api/prompt`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "Run the guarded tool please" }),
+      });
+      expect(promptRes.status).toBe(202);
+
+      await readLoop;
+      sseAbort.abort();
+
+      expect(approvedId).toBeTruthy();
+      expect(
+        seenEvents.some((e) => e.event === "agent_event" && e.data.type === "thinking_delta"),
+      ).toBe(true);
+      expect(seenEvents.some((e) => e.event === "agent_event" && e.data.type === "tool_end")).toBe(
+        true,
+      );
+
+      const finalStateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
+      const finalState = (await finalStateRes.json()) as GuiStateSnapshot;
+      const lastMsg = finalState.messages[finalState.messages.length - 1];
+      expect(lastMsg?.role).toBe("assistant");
+      expect(JSON.stringify(lastMsg?.content)).toContain("Approved and completed!");
+    } finally {
+      await server.stop();
+      await runtime.dispose();
+    }
+  });
+});

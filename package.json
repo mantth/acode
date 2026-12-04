@@ -14,8 +14,12 @@
   },
   "scripts": {
     "dev": "tsx src/cli.ts",
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "dev:gui": "vite --config vite.config.gui.ts",
+    "build:backend": "tsc -p tsconfig.build.json",
+    "build:gui": "vite build --config vite.config.gui.ts",
+    "build": "pnpm build:backend && pnpm build:gui",
+    "typecheck:gui": "tsc -p ui/gui/tsconfig.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p ui/gui/tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "biome check .",
@@ -25,8 +29,14 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
     "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   },
   "dependencies": {

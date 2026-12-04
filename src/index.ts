@@ -175,6 +175,21 @@ export {
 } from "./tools/output-guard.js";
 export { ToolRegistry } from "./tools/registry.js";
 export {
+  createGuiPlugin,
+  defaultGuiPlugin,
+  GuiFrontendAdapter,
+  type GuiPluginOptions,
+} from "./ui/gui/gui-plugin.js";
+export {
+  createGuiServer,
+  GuiServer,
+  type GuiServerOptions,
+  type GuiSkillItem,
+  type GuiStateSnapshot,
+  type GuiToolSummary,
+  type PendingApprovalItem,
+} from "./ui/gui/server.js";
+export {
   createSlashCompleter,
   formatSlashHintLines,
   getSlashSuggestions,

@@ -1,0 +1,310 @@
+export type ThemePreference = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
+
+export const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export type MemoryScope = "session" | "workspace" | "global";
+export type ToolApprovalDecision = "allow" | "allow_session" | "deny";
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens: number;
+}
+
+export interface TextContentBlock {
+  type: "text";
+  text: string;
+}
+
+export interface ThinkingContentBlock {
+  type: "thinking";
+  thinking: string;
+  signature?: string;
+}
+
+export interface ToolCallContentBlock {
+  type: "tool_call";
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ToolResultContentBlock {
+  type: "tool_result";
+  toolCallId: string;
+  toolName: string;
+  content: string;
+  isError?: boolean;
+  truncated?: boolean;
+  artifactPath?: string;
+}
+
+export type ContentBlock =
+  | TextContentBlock
+  | ThinkingContentBlock
+  | ToolCallContentBlock
+  | ToolResultContentBlock;
+
+export interface AgentMessage {
+  id: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content: ContentBlock[];
+  createdAt: string;
+  model?: string;
+  provider?: string;
+  usage?: TokenUsage;
+  stopReason?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface SessionRecord {
+  sessionId: string;
+  workspaceId: string;
+  title: string;
+  jsonlPath: string;
+  activeLeafId: string | null;
+  provider: string;
+  model: string;
+  parentSessionId: string | null;
+  depth: number;
+  role: string;
+  messageCount: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListedModel {
+  provider: string;
+  id: string;
+  label?: string;
+  source: "config" | "remote";
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
+
+export interface GuiSkillItem {
+  name: string;
+  description: string;
+  scope: string;
+  resourceFiles: string[];
+  active: boolean;
+}
+
+export interface MemoryRecord {
+  id: string;
+  scope: MemoryScope;
+  workspaceId: string | null;
+  sessionId: string | null;
+  category: string;
+  tags: string[];
+  content: string;
+  importance: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MCPServerStatus {
+  name: string;
+  transport: string;
+  connected: boolean;
+  toolCount: number;
+  sessionId?: string;
+  error?: string;
+}
+
+export interface GuiToolSummary {
+  name: string;
+  category: string;
+  description: string;
+}
+
+export interface ToolApprovalRequest {
+  sessionId: string;
+  workspaceId: string;
+  toolCallId: string;
+  toolName: string;
+  category: string;
+  args: Record<string, unknown>;
+  reason?: string;
+}
+
+export interface PendingApprovalItem {
+  id: string;
+  request: ToolApprovalRequest;
+  createdAt: string;
+}
+
+export interface SlashSuggestion {
+  label: string;
+  usage?: string;
+  description: string;
+  completion: string;
+}
+
+export interface SlashSuggestionResult {
+  items: SlashSuggestion[];
+  totalMatched: number;
+}
+
+export interface GuiStateSnapshot {
+  session: SessionRecord;
+  workspaceRoot: string;
+  messages: AgentMessage[];
+  sessions: SessionRecord[];
+  subagents: SessionRecord[];
+  thinkingLevel: ThinkingLevel;
+  providers: string[];
+  models: ListedModel[];
+  skills: GuiSkillItem[];
+  memories: MemoryRecord[];
+  mcpServers: MCPServerStatus[];
+  tools: GuiToolSummary[];
+  pendingApprovals: PendingApprovalItem[];
+  isRunning: boolean;
+}
+
+export interface LiveToolActivity {
+  toolCallId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  status: "running" | "done" | "error";
+  output: string;
+  durationMs?: number;
+  truncated?: boolean;
+  artifactPath?: string;
+}
+
+export interface LiveSubAgentActivity {
+  subSessionId: string;
+  role: string;
+  depth: number;
+  task: string;
+  provider: string;
+  model: string;
+  status: "running" | "done";
+  stopReason?: string;
+  durationMs?: number;
+}
+
+export interface StreamingDraft {
+  messageId: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  text: string;
+}
+
+export interface CommandNotice {
+  id: string;
+  command: string;
+  lines: string[];
+  createdAt: string;
+}
+
+export type AgentEvent =
+  | { type: "agent_start"; sessionId: string; workspaceId: string; timestamp: string }
+  | {
+      type: "turn_start";
+      sessionId: string;
+      turnIndex: number;
+      input: AgentMessage;
+      timestamp: string;
+    }
+  | {
+      type: "message_start";
+      sessionId: string;
+      messageId: string;
+      role: "assistant";
+      model: string;
+      provider: string;
+      timestamp: string;
+    }
+  | { type: "thinking_delta"; sessionId: string; messageId: string; delta: string }
+  | { type: "message_delta"; sessionId: string; messageId: string; delta: string }
+  | {
+      type: "tool_call_delta";
+      sessionId: string;
+      messageId: string;
+      toolCallId: string;
+      toolName: string;
+      argumentsDelta: string;
+    }
+  | { type: "message_end"; sessionId: string; message: AgentMessage; timestamp: string }
+  | {
+      type: "tool_start";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+      timestamp: string;
+    }
+  | { type: "tool_update"; sessionId: string; toolCallId: string; toolName: string; chunk: string }
+  | {
+      type: "tool_end";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      result: ToolResultContentBlock;
+      durationMs: number;
+      timestamp: string;
+    }
+  | {
+      type: "steering_injected";
+      sessionId: string;
+      message: AgentMessage;
+      skippedToolCalls: number;
+      timestamp: string;
+    }
+  | { type: "compaction_start"; sessionId: string; reason: "auto" | "manual"; timestamp: string }
+  | {
+      type: "compaction_end";
+      sessionId: string;
+      compactedEntryCount: number;
+      summaryLength: number;
+      timestamp: string;
+    }
+  | {
+      type: "subagent_start";
+      sessionId: string;
+      subSessionId: string;
+      role: string;
+      depth: number;
+      task: string;
+      provider: string;
+      model: string;
+      timestamp: string;
+    }
+  | {
+      type: "subagent_end";
+      sessionId: string;
+      subSessionId: string;
+      role: string;
+      depth: number;
+      stopReason: string;
+      durationMs: number;
+      usage?: TokenUsage;
+      timestamp: string;
+    }
+  | {
+      type: "turn_end";
+      sessionId: string;
+      turnIndex: number;
+      stopReason: string;
+      usage?: TokenUsage;
+      timestamp: string;
+    }
+  | {
+      type: "agent_end";
+      sessionId: string;
+      totalTurns: number;
+      stopReason: string;
+      timestamp: string;
+    }
+  | { type: "info"; sessionId: string; message: string; timestamp: string }
+  | { type: "error"; sessionId: string; error: string; recoverable: boolean; timestamp: string };
