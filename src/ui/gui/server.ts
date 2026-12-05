@@ -14,8 +14,14 @@ import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILTIN_PROVIDERS, loadConfig, resolveHomeDir } from "../../config/loader.js";
+import {
+  BUILTIN_PROVIDERS,
+  loadConfig,
+  resolveHomeDir,
+  resolveModelLimits,
+} from "../../config/loader.js";
 import { type AgentConfig, AgentConfigSchema } from "../../config/types.js";
+import { estimateMessageTokens } from "../../context/token-budget.js";
 import { runEvalGate } from "../../core/eval.js";
 import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
 import {
@@ -128,6 +134,15 @@ export interface GuiProjectSummary {
   runningSessionIds: string[];
 }
 
+export interface ContextUsageInfo {
+  usedTokens: number;
+  contextWindow: number;
+  maxOutputTokens: number;
+  availableInputBudget: number;
+  /** Ratio in [0, 1] of usedTokens / contextWindow */
+  usageRatio: number;
+}
+
 export interface GuiStateSnapshot {
   workspaceReady: boolean;
   session: SessionRecord | null;
@@ -156,6 +171,7 @@ export interface GuiStateSnapshot {
   runningSessionIds: string[];
   activeWorktree: WorktreeStatusSummary | null;
   temporaryExternalPaths: string[];
+  contextUsage?: ContextUsageInfo | null;
 }
 
 interface PendingApprovalEntry {
@@ -286,6 +302,68 @@ function escapeHtmlAttr(value: string): string {
 
 function isSessionRuntime(controller: AgentController): controller is SessionRuntime {
   return controller instanceof SessionRuntime;
+}
+
+function computeContextUsage(
+  controller: AgentController,
+  session: SessionRecord,
+): ContextUsageInfo {
+  const limits = isSessionRuntime(controller)
+    ? controller.providerRegistry.resolveModelLimits(session.provider, session.model)
+    : resolveModelLimits(
+        controller.config.providers[session.provider],
+        session.model,
+        controller.config.context,
+      );
+
+  const contextWindow = Math.max(1, limits.contextWindow);
+  const maxOutputTokens = Math.max(0, limits.maxOutputTokens);
+  const availableInputBudget = Math.max(2048, contextWindow - maxOutputTokens);
+
+  const activeMessages = controller.getActiveMessages();
+  let lastUsageIdx = -1;
+  for (let i = activeMessages.length - 1; i >= 0; i--) {
+    const msg = activeMessages[i];
+    if (msg?.role === "assistant" && msg.usage) {
+      lastUsageIdx = i;
+      break;
+    }
+  }
+
+  let usedTokens = 0;
+  if (lastUsageIdx >= 0) {
+    const lastMsg = activeMessages[lastUsageIdx];
+    const u = lastMsg?.usage;
+    if (u) {
+      const inputTokens = Math.max(0, u.inputTokens ?? 0);
+      const outputTokens = Math.max(0, u.outputTokens ?? 0);
+      const cacheReadTokens = Math.max(0, u.cacheReadTokens ?? 0);
+      const cacheWriteTokens = Math.max(0, u.cacheWriteTokens ?? 0);
+      const totalTokens = Math.max(0, u.totalTokens ?? 0);
+      const isAdditive =
+        lastMsg.provider === "anthropic" ||
+        cacheWriteTokens > 0 ||
+        cacheReadTokens > inputTokens ||
+        (cacheReadTokens > 0 && totalTokens > inputTokens + outputTokens);
+      const promptTokens = isAdditive
+        ? inputTokens + cacheReadTokens + cacheWriteTokens
+        : inputTokens;
+      const tailTokens = activeMessages
+        .slice(lastUsageIdx + 1)
+        .reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+      usedTokens = promptTokens + outputTokens + tailTokens;
+    }
+  } else {
+    usedTokens = activeMessages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+  }
+
+  return {
+    usedTokens,
+    contextWindow,
+    maxOutputTokens,
+    availableInputBudget,
+    usageRatio: Math.min(1, Math.max(0, usedTokens / contextWindow)),
+  };
 }
 
 /**
@@ -1026,6 +1104,7 @@ export class GuiServer {
         runningSessionIds: [],
         activeWorktree: null,
         temporaryExternalPaths: [],
+        contextUsage: null,
       };
     }
 
@@ -1098,6 +1177,7 @@ export class GuiServer {
       runningSessionIds,
       activeWorktree,
       temporaryExternalPaths: this.listTemporaryExternalPaths(controller),
+      contextUsage: computeContextUsage(controller, session),
     };
   }
 

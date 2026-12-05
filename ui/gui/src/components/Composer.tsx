@@ -9,6 +9,7 @@ import {
 import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import {
+  type ContextUsageInfo,
   type ImageContentBlock,
   type ListedModel,
   type Locale,
@@ -19,12 +20,18 @@ import {
   type ThinkingLevel,
 } from "../types";
 import {
+  CheckIcon,
   CompassIcon,
   CornerDownRightIcon,
+  EyeIcon,
   ImageIcon,
   RefreshIcon,
   SendIcon,
+  ShieldCheckIcon,
+  ShieldIcon,
+  SparkleIcon,
   StopIcon,
+  ZapIcon,
 } from "./Icons";
 
 interface AttachedImage extends ImageContentBlock {
@@ -73,6 +80,7 @@ interface ComposerProps {
   models: ListedModel[];
   thinkingLevel: ThinkingLevel;
   permissionMode: PermissionMode;
+  contextUsage?: ContextUsageInfo | null;
   refreshingModels: boolean;
   onSend: (text: string, images?: ImageContentBlock[]) => void;
   onSteer: (text: string) => void;
@@ -82,6 +90,27 @@ interface ComposerProps {
   onRefreshRemoteModels: () => void;
   onSelectThinking: (level: ThinkingLevel) => void;
   onSelectPermissionMode: (mode: PermissionMode) => void;
+}
+
+const THINKING_SHORT_BADGE: Record<ThinkingLevel, string> = {
+  off: "",
+  low: "L",
+  medium: "M",
+  high: "H",
+  xhigh: "X",
+};
+
+function PermissionModeIcon({ mode, size = 14 }: { mode: PermissionMode; size?: number }) {
+  switch (mode) {
+    case "read-only":
+      return <EyeIcon size={size} />;
+    case "auto-edit":
+      return <ShieldCheckIcon size={size} />;
+    case "full-auto":
+      return <ZapIcon size={size} />;
+    default:
+      return <ShieldIcon size={size} />;
+  }
 }
 
 export function Composer({
@@ -95,6 +124,7 @@ export function Composer({
   models,
   thinkingLevel,
   permissionMode,
+  contextUsage,
   refreshingModels,
   onSend,
   onSteer,
@@ -116,6 +146,26 @@ export function Composer({
   const [selectionMoved, setSelectionMoved] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [openMenu, setOpenMenu] = useState<"thinking" | "mode" | null>(null);
+  const controlsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (controlsMenuRef.current && !controlsMenuRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const handleKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [openMenu]);
 
   const t = messages.composer;
 
@@ -437,35 +487,154 @@ export function Composer({
                 <RefreshIcon size={14} />
               </button>
 
-              <select
-                className="control-select"
-                aria-label={t.thinkingLevelAria}
-                value={thinkingLevel}
-                onChange={(e) => onSelectThinking(e.target.value as ThinkingLevel)}
-              >
-                {THINKING_LEVELS.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {t.thinkingPrefix} {t.thinkingLabels[lvl]}
-                  </option>
-                ))}
-              </select>
+              <div ref={controlsMenuRef} className="composer-icon-menus">
+                <div className="composer-icon-menu">
+                  <button
+                    type="button"
+                    className={`icon-btn composer-mode-btn${thinkingLevel !== "off" ? " active" : ""}${openMenu === "thinking" ? " menu-open" : ""}`}
+                    aria-label={`${t.thinkingLevelAria}: ${t.thinkingLabels[thinkingLevel]}`}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu === "thinking"}
+                    title={`${t.thinkingPrefix} ${t.thinkingLabels[thinkingLevel]}`}
+                    onClick={() => setOpenMenu((cur) => (cur === "thinking" ? null : "thinking"))}
+                  >
+                    <SparkleIcon size={14} />
+                    {THINKING_SHORT_BADGE[thinkingLevel] && (
+                      <span className="composer-icon-badge mono">
+                        {THINKING_SHORT_BADGE[thinkingLevel]}
+                      </span>
+                    )}
+                  </button>
+                  {openMenu === "thinking" && (
+                    <div className="composer-popover" role="menu" aria-label={t.thinkingLevelAria}>
+                      <div className="composer-popover-title">{t.thinkingLevelAria}</div>
+                      {THINKING_LEVELS.map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={lvl === thinkingLevel}
+                          className={`composer-popover-item${lvl === thinkingLevel ? " selected" : ""}`}
+                          onClick={() => {
+                            onSelectThinking(lvl);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span className="composer-popover-item-main">
+                            <SparkleIcon size={13} />
+                            <span>{t.thinkingLabels[lvl]}</span>
+                          </span>
+                          {lvl === thinkingLevel && <CheckIcon size={12} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-              <select
-                className={`control-select perm-mode-${permissionMode}`}
-                aria-label={t.permissionModeAria}
-                title={t.permissionModeTitles[permissionMode]}
-                value={permissionMode}
-                onChange={(e) => onSelectPermissionMode(e.target.value as PermissionMode)}
-              >
-                {PERMISSION_MODES.map((m) => (
-                  <option key={m} value={m}>
-                    {t.permissionModePrefix} {t.permissionModeLabels[m]}
-                  </option>
-                ))}
-              </select>
+                <div className="composer-icon-menu">
+                  <button
+                    type="button"
+                    className={`icon-btn composer-mode-btn perm-mode-${permissionMode}${openMenu === "mode" ? " menu-open" : ""}`}
+                    aria-label={`${t.permissionModeAria}: ${t.permissionModeLabels[permissionMode]}`}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu === "mode"}
+                    title={`${t.permissionModePrefix} ${t.permissionModeLabels[permissionMode]} — ${t.permissionModeTitles[permissionMode]}`}
+                    onClick={() => setOpenMenu((cur) => (cur === "mode" ? null : "mode"))}
+                  >
+                    <PermissionModeIcon mode={permissionMode} size={14} />
+                  </button>
+                  {openMenu === "mode" && (
+                    <div
+                      className="composer-popover composer-popover-wide"
+                      role="menu"
+                      aria-label={t.permissionModeAria}
+                    >
+                      <div className="composer-popover-title">{t.permissionModeAria}</div>
+                      {PERMISSION_MODES.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={m === permissionMode}
+                          className={`composer-popover-item perm-mode-${m}${m === permissionMode ? " selected" : ""}`}
+                          onClick={() => {
+                            onSelectPermissionMode(m);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span className="composer-popover-item-col">
+                            <span className="composer-popover-item-main">
+                              <PermissionModeIcon mode={m} size={13} />
+                              <span>{t.permissionModeLabels[m]}</span>
+                            </span>
+                            <span className="composer-popover-item-desc">
+                              {t.permissionModeTitles[m]}
+                            </span>
+                          </span>
+                          {m === permissionMode && <CheckIcon size={12} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div className="composer-actions">
+              {contextUsage &&
+                (() => {
+                  const ratio = Math.min(1, Math.max(0, contextUsage.usageRatio));
+                  const pct = ratio * 100;
+                  const pctLabel =
+                    pct === 0
+                      ? "0%"
+                      : pct < 1
+                        ? "<1%"
+                        : pct >= 100
+                          ? "100%"
+                          : `${Math.round(pct)}%`;
+                  const pctDetail = pct === 0 ? "0%" : pct >= 100 ? "100%" : `${pct.toFixed(1)}%`;
+                  const radius = 7.5;
+                  const circumference = 2 * Math.PI * radius;
+                  const dashOffset = circumference * (1 - ratio);
+                  const tone = ratio >= 0.8 ? "danger" : ratio >= 0.6 ? "warning" : "normal";
+                  return (
+                    <div
+                      className={`context-usage-ring tone-${tone}`}
+                      role="img"
+                      aria-label={t.contextUsageAria(pctDetail)}
+                      title={t.contextUsageTooltip(
+                        pctDetail,
+                        contextUsage.usedTokens.toLocaleString(),
+                        contextUsage.contextWindow.toLocaleString(),
+                      )}
+                    >
+                      <svg width={18} height={18} viewBox="0 0 18 18" aria-hidden="true">
+                        <circle
+                          className="context-usage-track"
+                          cx={9}
+                          cy={9}
+                          r={radius}
+                          strokeWidth={2.2}
+                          fill="none"
+                        />
+                        <circle
+                          className="context-usage-fill"
+                          cx={9}
+                          cy={9}
+                          r={radius}
+                          strokeWidth={2.2}
+                          fill="none"
+                          strokeDasharray={circumference}
+                          strokeDashoffset={dashOffset}
+                          strokeLinecap="round"
+                          transform="rotate(-90 9 9)"
+                        />
+                      </svg>
+                      <span className="context-usage-pct mono">{pctLabel}</span>
+                    </div>
+                  );
+                })()}
               {isRunning ? (
                 <>
                   <button

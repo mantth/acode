@@ -35,6 +35,7 @@ import type {
   ThinkingLevel,
   ToolApprovalDecision,
 } from "./types";
+import { computeCacheHitStats } from "./utils/usage";
 
 function readInitialTheme(): ThemePreference {
   try {
@@ -111,6 +112,8 @@ export function App() {
   const activeSessionIdRef = useRef<string>("");
   const loadingHistoryRef = useRef(false);
   const uiMessages = getGuiMessages(locale);
+  const uiMessagesRef = useRef(uiMessages);
+  uiMessagesRef.current = uiMessages;
 
   // Apply theme preference & react to OS theme changes
   useEffect(() => {
@@ -325,8 +328,27 @@ export function App() {
           });
           setSnapshot((prev) => {
             if (!prev?.session || prev.session.sessionId !== sid) return prev;
-            if (prev.messages.some((m) => m.id === event.message.id)) return prev;
-            return { ...prev, messages: [...prev.messages, event.message] };
+            const nextMessages = prev.messages.some((m) => m.id === event.message.id)
+              ? prev.messages
+              : [...prev.messages, event.message];
+            let nextContextUsage = prev.contextUsage;
+            if (event.message.role === "assistant" && event.message.usage && prev.contextUsage) {
+              const stats = computeCacheHitStats(event.message.usage, event.message.provider);
+              const usedTokens = stats.totalPromptTokens + (event.message.usage.outputTokens ?? 0);
+              nextContextUsage = {
+                ...prev.contextUsage,
+                usedTokens,
+                usageRatio: Math.min(
+                  1,
+                  Math.max(0, usedTokens / Math.max(1, prev.contextUsage.contextWindow)),
+                ),
+              };
+            }
+            return {
+              ...prev,
+              messages: nextMessages,
+              contextUsage: nextContextUsage,
+            };
           });
           break;
 
@@ -435,6 +457,59 @@ export function App() {
           });
           break;
 
+        case "compaction_start":
+          if (activeSessionIdRef.current === sid) {
+            setCompacting(true);
+            const msgs = uiMessagesRef.current;
+            const noticeText =
+              event.reason === "auto"
+                ? msgs.compact.autoCompactingProgress
+                : msgs.compact.compactingProgress;
+            setNotices((prev) => {
+              const hasRunningCompact = prev.some(
+                (n) => n.status === "running" && /^\/compact(\s|$)/i.test(n.command),
+              );
+              if (hasRunningCompact) return prev;
+              return [
+                ...prev,
+                {
+                  id: `sse-compact-${Date.now()}`,
+                  command: event.reason === "auto" ? "/compact (auto)" : "/compact",
+                  lines: [noticeText],
+                  createdAt: event.timestamp,
+                  status: "running",
+                },
+              ];
+            });
+          }
+          break;
+
+        case "compaction_end":
+          if (activeSessionIdRef.current === sid) {
+            setCompacting(false);
+            const msgs = uiMessagesRef.current;
+            setNotices((prev) =>
+              prev.map((n) =>
+                n.id.startsWith("sse-compact-") && n.status === "running"
+                  ? {
+                      ...n,
+                      status: "done",
+                      lines: [
+                        event.compactedEntryCount > 0
+                          ? msgs.compact.compacted(
+                              event.compactedEntryCount,
+                              event.consolidatedMemoryCount,
+                            )
+                          : msgs.compact.nothingNeeded,
+                      ],
+                    }
+                  : n,
+              ),
+            );
+            void refreshState();
+          }
+          break;
+
         case "todo_updated":
           setSnapshot((prev) =>
             prev?.session?.sessionId === sid ? { ...prev, todos: event.items } : prev,
@@ -533,20 +608,49 @@ export function App() {
     const sid = activeSessionId || undefined;
     try {
       if (text.startsWith("/")) {
-        const res = await guiApi.runCommand(text, sid);
+        const noticeId = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const isCompactCmd = /^\/compact(\s|$)/i.test(text);
+        if (isCompactCmd) setCompacting(true);
         setNotices((prev) => [
           ...prev,
           {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            id: noticeId,
             command: text,
-            lines:
-              res.output.length > 0
-                ? res.output
-                : [res.handled ? uiMessages.common.done : uiMessages.common.unknownCommand],
+            lines: [
+              isCompactCmd
+                ? uiMessages.compact.compactingProgress
+                : uiMessages.messageList.commandRunningHint,
+            ],
             createdAt: new Date().toISOString(),
+            status: "running",
           },
         ]);
-        await refreshState();
+        try {
+          const res = await guiApi.runCommand(text, sid);
+          setNotices((prev) =>
+            prev.map((n) =>
+              n.id === noticeId
+                ? {
+                    ...n,
+                    status: "done",
+                    lines:
+                      res.output.length > 0
+                        ? res.output
+                        : [res.handled ? uiMessages.common.done : uiMessages.common.unknownCommand],
+                  }
+                : n,
+            ),
+          );
+          await refreshState();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setNotices((prev) =>
+            prev.map((n) => (n.id === noticeId ? { ...n, status: "error", lines: [msg] } : n)),
+          );
+          setErrorBanner(msg);
+        } finally {
+          if (isCompactCmd) setCompacting(false);
+        }
         return;
       }
       setNotices([]);
@@ -796,24 +900,44 @@ export function App() {
 
   const handleCompact = async () => {
     setCompacting(true);
+    const noticeId = `compact-${Date.now()}`;
+    setNotices((prev) => [
+      ...prev,
+      {
+        id: noticeId,
+        command: "/compact",
+        lines: [uiMessages.compact.compactingProgress],
+        createdAt: new Date().toISOString(),
+        status: "running",
+      },
+    ]);
     try {
       const res = await guiApi.compact(undefined, activeSessionId || undefined);
-      setNotices((prev) => [
-        ...prev,
-        {
-          id: `compact-${Date.now()}`,
-          command: "/compact",
-          lines: [
-            res.compacted
-              ? uiMessages.compact.compacted(res.compactedEntryCount, res.consolidatedMemoryCount)
-              : uiMessages.compact.nothingNeeded,
-          ],
-          createdAt: new Date().toISOString(),
-        },
-      ]);
+      setNotices((prev) =>
+        prev.map((n) =>
+          n.id === noticeId
+            ? {
+                ...n,
+                status: "done",
+                lines: [
+                  res.compacted
+                    ? uiMessages.compact.compacted(
+                        res.compactedEntryCount,
+                        res.consolidatedMemoryCount,
+                      )
+                    : uiMessages.compact.nothingNeeded,
+                ],
+              }
+            : n,
+        ),
+      );
       await refreshState();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setNotices((prev) =>
+        prev.map((n) => (n.id === noticeId ? { ...n, status: "error", lines: [msg] } : n)),
+      );
+      setErrorBanner(msg);
     } finally {
       setCompacting(false);
     }
@@ -1081,6 +1205,7 @@ export function App() {
                 models={snapshot.models}
                 thinkingLevel={snapshot.thinkingLevel}
                 permissionMode={snapshot.permissionMode}
+                contextUsage={snapshot.contextUsage}
                 refreshingModels={refreshingModels}
                 onSend={(text, images) => void handleSend(text, images)}
                 onSteer={(text) => void handleSteer(text)}

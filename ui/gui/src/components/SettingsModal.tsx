@@ -53,6 +53,67 @@ function getNested(
   };
 }
 
+interface EditableModelEntry {
+  id: string;
+  label?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
+
+function parseProviderModels(raw: unknown): EditableModelEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const result: EditableModelEntry[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      result.push({ id: item.trim() });
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === "string" ? rec.id.trim() : "";
+      if (!id) continue;
+      result.push({
+        id,
+        ...(typeof rec.label === "string" && rec.label.trim() ? { label: rec.label.trim() } : {}),
+        ...(typeof rec.contextWindow === "number" &&
+        Number.isFinite(rec.contextWindow) &&
+        rec.contextWindow > 0
+          ? { contextWindow: Math.round(rec.contextWindow) }
+          : {}),
+        ...(typeof rec.maxOutputTokens === "number" &&
+        Number.isFinite(rec.maxOutputTokens) &&
+        rec.maxOutputTokens > 0
+          ? { maxOutputTokens: Math.round(rec.maxOutputTokens) }
+          : {}),
+      });
+    }
+  }
+  return result;
+}
+
+function serializeProviderModels(
+  entries: EditableModelEntry[],
+): Array<string | EditableModelEntry> {
+  return entries
+    .filter((entry) => entry.id.trim().length > 0)
+    .map((entry) => {
+      const id = entry.id.trim();
+      const hasOverrides =
+        Boolean(entry.label?.trim()) ||
+        (typeof entry.contextWindow === "number" && entry.contextWindow > 0) ||
+        (typeof entry.maxOutputTokens === "number" && entry.maxOutputTokens > 0);
+      if (!hasOverrides) return id;
+      return {
+        id,
+        ...(entry.label?.trim() ? { label: entry.label.trim() } : {}),
+        ...(typeof entry.contextWindow === "number" && entry.contextWindow > 0
+          ? { contextWindow: Math.round(entry.contextWindow) }
+          : {}),
+        ...(typeof entry.maxOutputTokens === "number" && entry.maxOutputTokens > 0
+          ? { maxOutputTokens: Math.round(entry.maxOutputTokens) }
+          : {}),
+      };
+    });
+}
+
 export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalProps) {
   const isZh = locale === "zh";
   const [loading, setLoading] = useState(false);
@@ -67,6 +128,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
   const [jsonText, setJsonText] = useState("{}");
   const [selectedProvider, setSelectedProvider] = useState("openai");
   const [newProviderName, setNewProviderName] = useState("");
+  const [newModelId, setNewModelId] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
 
   const syncDraftFromData = useCallback(
@@ -173,6 +235,16 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
       next.providers = providers;
       return next;
     });
+  };
+
+  const updateProviderModels = (
+    providerName: string,
+    currentModels: EditableModelEntry[],
+    updater: (list: EditableModelEntry[]) => EditableModelEntry[],
+  ) => {
+    const nextList = updater(currentModels);
+    const serialized = serializeProviderModels(nextList);
+    setProviderField(providerName, "models", serialized.length > 0 ? serialized : undefined);
   };
 
   const handleSwitchScope = (nextScope: GuiSettingsScope) => {
@@ -653,7 +725,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         <input
                           type="number"
                           min={1024}
-                          value={asNumber(activeProviderMerged.contextWindow, 128000)}
+                          value={asNumber(activeProviderMerged.contextWindow, 512000)}
                           onChange={(e) =>
                             setProviderField(
                               selectedProvider,
@@ -671,7 +743,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         <input
                           type="number"
                           min={256}
-                          value={asNumber(activeProviderMerged.maxOutputTokens, 8192)}
+                          value={asNumber(activeProviderMerged.maxOutputTokens, 16384)}
                           onChange={(e) =>
                             setProviderField(
                               selectedProvider,
@@ -701,6 +773,160 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         </span>
                       </label>
                     </div>
+
+                    {(() => {
+                      const providerModels = parseProviderModels(activeProviderMerged.models);
+                      const providerDefaultCtx = asNumber(
+                        activeProviderMerged.contextWindow,
+                        512000,
+                      );
+                      const providerDefaultOut = asNumber(
+                        activeProviderMerged.maxOutputTokens,
+                        16384,
+                      );
+                      const handleAddModel = () => {
+                        const trimmed = newModelId.trim();
+                        if (!trimmed) return;
+                        if (providerModels.some((m) => m.id === trimmed)) {
+                          setNewModelId("");
+                          return;
+                        }
+                        updateProviderModels(selectedProvider, providerModels, (list) => [
+                          ...list,
+                          { id: trimmed },
+                        ]);
+                        setNewModelId("");
+                      };
+
+                      return (
+                        <div className="settings-models-section">
+                          <h4 className="settings-section-title">
+                            {isZh
+                              ? "模型独立上下文与输出大小 (models)"
+                              : "Per-Model Context & Output Limits (models)"}
+                          </h4>
+                          <p className="settings-hint">
+                            {isZh
+                              ? "可为特定模型单独设置上下文窗口和最大输出 Token；留空则继承上方提供商默认值。"
+                              : "Override context window and max output tokens for individual models; leave blank to inherit provider defaults."}
+                          </p>
+
+                          <div className="settings-model-add">
+                            <input
+                              type="text"
+                              className="mono"
+                              value={newModelId}
+                              placeholder={
+                                isZh
+                                  ? "输入模型 ID（如 gpt-5、claude-sonnet-4）"
+                                  : "Model ID (e.g. gpt-5, claude-sonnet-4)"
+                              }
+                              onChange={(e) => setNewModelId(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleAddModel();
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={!newModelId.trim()}
+                              onClick={handleAddModel}
+                            >
+                              <PlusIcon size={13} />
+                              <span>{isZh ? "添加模型" : "Add Model"}</span>
+                            </button>
+                          </div>
+
+                          {providerModels.length > 0 && (
+                            <div className="settings-models-list">
+                              <div className="settings-model-row settings-model-head">
+                                <span>{isZh ? "模型 ID" : "Model ID"}</span>
+                                <span>{isZh ? "上下文窗口" : "Context Window"}</span>
+                                <span>{isZh ? "最大输出 Token" : "Max Output"}</span>
+                                <span />
+                              </div>
+                              {providerModels.map((entry) => (
+                                <div key={entry.id} className="settings-model-row">
+                                  <span className="settings-model-id mono" title={entry.id}>
+                                    {entry.id}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={1024}
+                                    placeholder={String(providerDefaultCtx)}
+                                    value={entry.contextWindow ?? ""}
+                                    aria-label={`${entry.id} contextWindow`}
+                                    onChange={(e) => {
+                                      const parsed = Number(e.target.value);
+                                      const nextVal =
+                                        e.target.value.trim() &&
+                                        Number.isFinite(parsed) &&
+                                        parsed > 0
+                                          ? Math.round(parsed)
+                                          : undefined;
+                                      updateProviderModels(
+                                        selectedProvider,
+                                        providerModels,
+                                        (list) =>
+                                          list.map((m) =>
+                                            m.id === entry.id
+                                              ? { ...m, contextWindow: nextVal }
+                                              : m,
+                                          ),
+                                      );
+                                    }}
+                                  />
+                                  <input
+                                    type="number"
+                                    min={256}
+                                    placeholder={String(providerDefaultOut)}
+                                    value={entry.maxOutputTokens ?? ""}
+                                    aria-label={`${entry.id} maxOutputTokens`}
+                                    onChange={(e) => {
+                                      const parsed = Number(e.target.value);
+                                      const nextVal =
+                                        e.target.value.trim() &&
+                                        Number.isFinite(parsed) &&
+                                        parsed > 0
+                                          ? Math.round(parsed)
+                                          : undefined;
+                                      updateProviderModels(
+                                        selectedProvider,
+                                        providerModels,
+                                        (list) =>
+                                          list.map((m) =>
+                                            m.id === entry.id
+                                              ? { ...m, maxOutputTokens: nextVal }
+                                              : m,
+                                          ),
+                                      );
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="icon-btn compact-icon-btn danger"
+                                    title={isZh ? "移除模型" : "Remove model"}
+                                    aria-label={isZh ? "移除模型" : "Remove model"}
+                                    onClick={() =>
+                                      updateProviderModels(
+                                        selectedProvider,
+                                        providerModels,
+                                        (list) => list.filter((m) => m.id !== entry.id),
+                                      )
+                                    }
+                                  >
+                                    <TrashIcon size={13} />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -991,12 +1217,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         <input
                           type="number"
                           min={4096}
-                          value={asNumber(contextMerged.contextWindow, 128000)}
+                          value={asNumber(contextMerged.contextWindow, 512000)}
                           onChange={(e) =>
                             setSectionField(
                               "context",
                               "contextWindow",
-                              Number(e.target.value) || 128000,
+                              Number(e.target.value) || 512000,
                             )
                           }
                         />
@@ -1008,12 +1234,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         <input
                           type="number"
                           min={256}
-                          value={asNumber(contextMerged.maxOutputTokens, 8192)}
+                          value={asNumber(contextMerged.maxOutputTokens, 16384)}
                           onChange={(e) =>
                             setSectionField(
                               "context",
                               "maxOutputTokens",
-                              Number(e.target.value) || 8192,
+                              Number(e.target.value) || 16384,
                             )
                           }
                         />
@@ -1221,7 +1447,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
           </button>
           <button
             type="button"
-            className="btn-primary"
+            className="btn btn-primary"
             disabled={loading || saving}
             onClick={() => void handleSave()}
           >

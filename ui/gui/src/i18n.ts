@@ -46,6 +46,8 @@ export interface GuiMessages {
     copied: string;
   };
   compact: {
+    compactingProgress: string;
+    autoCompactingProgress: string;
     compacted: (count: number, consolidatedMemories?: number) => string;
     nothingNeeded: string;
   };
@@ -113,6 +115,13 @@ export interface GuiMessages {
     >;
     memoryCategoryFieldLabel: string;
     memoryScopeFieldLabel: string;
+    memoryFilterAllScopes: string;
+    memoryFilterAllCategories: string;
+    memoryFilterScopeAria: string;
+    memoryFilterCategoryAria: string;
+    memoryFilterEmpty: string;
+    memoryFilterReset: string;
+    memoryFilteredCount: (shown: number, total: number) => string;
     serversCount: (n: number) => string;
     noMcpServers: string;
     mcpConnected: string;
@@ -149,6 +158,9 @@ export interface GuiMessages {
     allowAndWhitelistDir: string;
     deny: string;
     commandOutput: string;
+    commandRunning: string;
+    commandRunningHint: string;
+    commandError: string;
     loadOlderHistoryTitle: string;
     loadingOlderHistory: string;
   };
@@ -175,6 +187,8 @@ export interface GuiMessages {
     attachImageTitle: string;
     removeImageTitle: string;
     imageAttachmentAlt: string;
+    contextUsageTooltip: (pct: string, used: string, limit: string) => string;
+    contextUsageAria: (pct: string) => string;
   };
   inspector: {
     ariaLabel: string;
@@ -279,6 +293,8 @@ const EN_MESSAGES: GuiMessages = {
     copied: "Copied",
   },
   compact: {
+    compactingProgress: "Compacting conversation context...",
+    autoCompactingProgress: "Auto-compacting conversation context...",
     compacted: (count, consolidated) => {
       const memNote =
         consolidated && consolidated > 0 ? ` (+${consolidated} durable memories consolidated)` : "";
@@ -361,6 +377,13 @@ const EN_MESSAGES: GuiMessages = {
     },
     memoryCategoryFieldLabel: "Category",
     memoryScopeFieldLabel: "Scope",
+    memoryFilterAllScopes: "All scopes",
+    memoryFilterAllCategories: "All types",
+    memoryFilterScopeAria: "Filter memories by scope",
+    memoryFilterCategoryAria: "Filter memories by type",
+    memoryFilterEmpty: "No memories match the selected filter.",
+    memoryFilterReset: "Reset",
+    memoryFilteredCount: (shown, total) => `${shown} / ${total}`,
     serversCount: (n) => `${n} servers`,
     noMcpServers: "No MCP servers configured.",
     mcpConnected: "Connected",
@@ -425,6 +448,9 @@ const EN_MESSAGES: GuiMessages = {
     allowAndWhitelistDir: "Allow & add external path to temporary whitelist",
     deny: "Deny",
     commandOutput: "command output",
+    commandRunning: "running",
+    commandRunningHint: "Running command...",
+    commandError: "failed",
     loadOlderHistoryTitle: "Load older messages",
     loadingOlderHistory: "Loading older messages...",
   },
@@ -467,6 +493,8 @@ const EN_MESSAGES: GuiMessages = {
     attachImageTitle: "Attach image (or paste from clipboard)",
     removeImageTitle: "Remove image",
     imageAttachmentAlt: "Attached image",
+    contextUsageTooltip: (pct, used, limit) => `Context usage: ${pct} (${used} / ${limit} tokens)`,
+    contextUsageAria: (pct) => `Context usage ${pct}`,
   },
   inspector: {
     ariaLabel: "Session inspector",
@@ -568,6 +596,8 @@ const ZH_MESSAGES: GuiMessages = {
     copied: "已复制",
   },
   compact: {
+    compactingProgress: "正在压缩对话上下文，请稍候...",
+    autoCompactingProgress: "正在自动压缩对话上下文...",
     compacted: (count, consolidated) => {
       const memNote =
         consolidated && consolidated > 0 ? `（已沉淀 ${consolidated} 条长期记忆）` : "";
@@ -650,6 +680,13 @@ const ZH_MESSAGES: GuiMessages = {
     },
     memoryCategoryFieldLabel: "分类",
     memoryScopeFieldLabel: "范围",
+    memoryFilterAllScopes: "全部范围",
+    memoryFilterAllCategories: "全部类型",
+    memoryFilterScopeAria: "按范围筛选记忆",
+    memoryFilterCategoryAria: "按类型筛选记忆",
+    memoryFilterEmpty: "当前筛选条件下没有匹配的记忆。",
+    memoryFilterReset: "重置",
+    memoryFilteredCount: (shown, total) => `${shown} / ${total}`,
     serversCount: (n) => `${n} 个服务`,
     noMcpServers: "暂未配置 MCP 服务。",
     mcpConnected: "已连接",
@@ -712,6 +749,9 @@ const ZH_MESSAGES: GuiMessages = {
     allowAndWhitelistDir: "允许并将该外部路径加入临时白名单",
     deny: "拒绝",
     commandOutput: "命令输出",
+    commandRunning: "运行中",
+    commandRunningHint: "正在执行命令，请稍候...",
+    commandError: "执行失败",
     loadOlderHistoryTitle: "加载更早的历史消息",
     loadingOlderHistory: "正在加载更早历史...",
   },
@@ -754,6 +794,8 @@ const ZH_MESSAGES: GuiMessages = {
     attachImageTitle: "添加图片（或直接粘贴截图）",
     removeImageTitle: "移除图片",
     imageAttachmentAlt: "附件图片",
+    contextUsageTooltip: (pct, used, limit) => `上下文使用率：${pct}（${used} / ${limit} tokens）`,
+    contextUsageAria: (pct) => `上下文使用率 ${pct}`,
   },
   inspector: {
     ariaLabel: "会话检查面板",

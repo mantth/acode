@@ -48,8 +48,8 @@ export class LLMProviderRegistry {
 
   /**
    * Resolves effective contextWindow & maxOutputTokens for a specific provider/model:
-   * 1. Remote model metadata reported by the API (if fetched)
-   * 2. Explicit per-model config in providers.<name>.models
+   * 1. Explicit per-model config in providers.<name>.models
+   * 2. Remote model metadata reported by the API (if fetched)
    * 3. Provider-level default contextWindow / maxOutputTokens
    * 4. Global config.context fallback
    */
@@ -63,13 +63,13 @@ export class LLMProviderRegistry {
 
     return {
       contextWindow:
-        remoteMeta?.contextWindow ??
         configModel?.contextWindow ??
+        remoteMeta?.contextWindow ??
         cfg?.contextWindow ??
         this.config.context.contextWindow,
       maxOutputTokens:
-        remoteMeta?.maxOutputTokens ??
         configModel?.maxOutputTokens ??
+        remoteMeta?.maxOutputTokens ??
         cfg?.maxOutputTokens ??
         this.config.context.maxOutputTokens,
     };

@@ -156,6 +156,8 @@ export function Sidebar({
   const [pendingDeleteProject, setPendingDeleteProject] = useState<GuiProjectSummary | null>(null);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState("");
+  const [memScopeFilter, setMemScopeFilter] = useState<"all" | MemoryScope>("all");
+  const [memCategoryFilter, setMemCategoryFilter] = useState<string>("all");
   const [newMemContent, setNewMemContent] = useState("");
   const [newMemScope, setNewMemScope] = useState<MemoryScope>("workspace");
   const [newMemCategory, setNewMemCategory] = useState("general");
@@ -750,91 +752,163 @@ export function Sidebar({
           </>
         )}
 
-        {tab === "memories" && (
-          <>
-            <div className="search-box">
-              <SearchIcon size={13} />
-              <input
-                type="search"
-                placeholder={t.searchMemoriesPlaceholder}
-                value={memQuery}
-                onCompositionStart={() => {
-                  searchComposingRef.current = true;
-                }}
-                onCompositionEnd={(e) => {
-                  searchComposingRef.current = false;
-                  onSearchMemories(e.currentTarget.value);
-                }}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setMemQuery(val);
-                  if (!searchComposingRef.current) {
-                    onSearchMemories(val);
-                  }
-                }}
-              />
-            </div>
+        {tab === "memories" &&
+          (() => {
+            const extraCategories = Array.from(
+              new Set(
+                memories
+                  .map((m) => m.category.trim())
+                  .filter(
+                    (cat) =>
+                      cat.length > 0 && !(MEMORY_CATEGORIES as readonly string[]).includes(cat),
+                  ),
+              ),
+            ).sort((a, b) => a.localeCompare(b));
+            const filterCategories = [...MEMORY_CATEGORIES, ...extraCategories];
+            const hasActiveFilter = memScopeFilter !== "all" || memCategoryFilter !== "all";
+            const filteredMemories = memories.filter((m) => {
+              if (memScopeFilter !== "all" && m.scope !== memScopeFilter) return false;
+              if (memCategoryFilter !== "all") {
+                const cat = m.category.trim() || "general";
+                if (cat !== memCategoryFilter) return false;
+              }
+              return true;
+            });
 
-            <div className="memory-form">
-              <textarea
-                ref={memoryTextareaRef}
-                placeholder={t.memoryNotePlaceholder}
-                value={newMemContent}
-                rows={2}
-                onChange={(e) => setNewMemContent(e.target.value)}
-                onKeyDown={(e) => {
-                  // Ctrl/Cmd+Enter saves without leaving the keyboard.
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    void handleSaveMemory();
-                  }
-                }}
-              />
-              <div className="memory-form-row">
-                <select
-                  className="mini-select"
-                  title={t.memoryScopeFieldLabel}
-                  aria-label={t.memoryScopeFieldLabel}
-                  value={newMemScope}
-                  onChange={(e) => setNewMemScope(e.target.value as MemoryScope)}
-                >
-                  <option value="session">{t.memoryScopeLabels.session}</option>
-                  <option value="workspace">{t.memoryScopeLabels.workspace}</option>
-                  <option value="global">{t.memoryScopeLabels.global}</option>
-                </select>
-                <select
-                  className="mini-select"
-                  title={t.memoryCategoryFieldLabel}
-                  aria-label={t.memoryCategoryFieldLabel}
-                  value={newMemCategory}
-                  onChange={(e) => setNewMemCategory(e.target.value)}
-                >
-                  {MEMORY_CATEGORIES.map((category) => (
-                    <option key={category} value={category}>
-                      {memoryCategoryLabel(category, t.memoryCategoryLabels)}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-primary icon-only-btn"
-                  title={messages.common.save}
-                  aria-label={messages.common.save}
-                  disabled={!newMemContent.trim() || savingMem}
-                  onClick={() => void handleSaveMemory()}
-                >
-                  <SaveIcon size={14} />
-                </button>
-              </div>
-            </div>
+            return (
+              <>
+                <div className="search-box">
+                  <SearchIcon size={13} />
+                  <input
+                    type="search"
+                    placeholder={t.searchMemoriesPlaceholder}
+                    value={memQuery}
+                    onCompositionStart={() => {
+                      searchComposingRef.current = true;
+                    }}
+                    onCompositionEnd={(e) => {
+                      searchComposingRef.current = false;
+                      onSearchMemories(e.currentTarget.value);
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMemQuery(val);
+                      if (!searchComposingRef.current) {
+                        onSearchMemories(val);
+                      }
+                    }}
+                  />
+                </div>
 
-            {memories.length === 0 ? (
-              <div className="empty-hint">{t.noMemories}</div>
-            ) : (
-              <MemoryList messages={t} memories={memories} onDeleteMemory={onDeleteMemory} />
-            )}
-          </>
-        )}
+                <div className="memory-filter-row">
+                  <select
+                    className="mini-select"
+                    title={t.memoryFilterScopeAria}
+                    aria-label={t.memoryFilterScopeAria}
+                    value={memScopeFilter}
+                    onChange={(e) => setMemScopeFilter(e.target.value as "all" | MemoryScope)}
+                  >
+                    <option value="all">{t.memoryFilterAllScopes}</option>
+                    <option value="session">{t.memoryScopeLabels.session}</option>
+                    <option value="workspace">{t.memoryScopeLabels.workspace}</option>
+                    <option value="global">{t.memoryScopeLabels.global}</option>
+                  </select>
+                  <select
+                    className="mini-select"
+                    title={t.memoryFilterCategoryAria}
+                    aria-label={t.memoryFilterCategoryAria}
+                    value={memCategoryFilter}
+                    onChange={(e) => setMemCategoryFilter(e.target.value)}
+                  >
+                    <option value="all">{t.memoryFilterAllCategories}</option>
+                    {filterCategories.map((category) => (
+                      <option key={category} value={category}>
+                        {memoryCategoryLabel(category, t.memoryCategoryLabels)}
+                      </option>
+                    ))}
+                  </select>
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      className="memory-filter-reset"
+                      title={t.memoryFilterReset}
+                      onClick={() => {
+                        setMemScopeFilter("all");
+                        setMemCategoryFilter("all");
+                      }}
+                    >
+                      {t.memoryFilteredCount(filteredMemories.length, memories.length)}
+                    </button>
+                  )}
+                </div>
+
+                <div className="memory-form">
+                  <textarea
+                    ref={memoryTextareaRef}
+                    placeholder={t.memoryNotePlaceholder}
+                    value={newMemContent}
+                    rows={2}
+                    onChange={(e) => setNewMemContent(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Ctrl/Cmd+Enter saves without leaving the keyboard.
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSaveMemory();
+                      }
+                    }}
+                  />
+                  <div className="memory-form-row">
+                    <select
+                      className="mini-select"
+                      title={t.memoryScopeFieldLabel}
+                      aria-label={t.memoryScopeFieldLabel}
+                      value={newMemScope}
+                      onChange={(e) => setNewMemScope(e.target.value as MemoryScope)}
+                    >
+                      <option value="session">{t.memoryScopeLabels.session}</option>
+                      <option value="workspace">{t.memoryScopeLabels.workspace}</option>
+                      <option value="global">{t.memoryScopeLabels.global}</option>
+                    </select>
+                    <select
+                      className="mini-select"
+                      title={t.memoryCategoryFieldLabel}
+                      aria-label={t.memoryCategoryFieldLabel}
+                      value={newMemCategory}
+                      onChange={(e) => setNewMemCategory(e.target.value)}
+                    >
+                      {MEMORY_CATEGORIES.map((category) => (
+                        <option key={category} value={category}>
+                          {memoryCategoryLabel(category, t.memoryCategoryLabels)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-primary icon-only-btn"
+                      title={messages.common.save}
+                      aria-label={messages.common.save}
+                      disabled={!newMemContent.trim() || savingMem}
+                      onClick={() => void handleSaveMemory()}
+                    >
+                      <SaveIcon size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {memories.length === 0 ? (
+                  <div className="empty-hint">{t.noMemories}</div>
+                ) : filteredMemories.length === 0 ? (
+                  <div className="empty-hint">{t.memoryFilterEmpty}</div>
+                ) : (
+                  <MemoryList
+                    messages={t}
+                    memories={filteredMemories}
+                    onDeleteMemory={onDeleteMemory}
+                  />
+                )}
+              </>
+            );
+          })()}
 
         {tab === "mcp" && (
           <>
@@ -915,7 +989,7 @@ export function Sidebar({
               </button>
               <button
                 type="button"
-                className="btn-danger"
+                className="btn btn-danger"
                 disabled={Boolean(deletingProjectId)}
                 onClick={() => void handleConfirmDeleteProject()}
               >

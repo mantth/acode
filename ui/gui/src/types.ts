@@ -279,6 +279,15 @@ export interface TerminalExecResponse {
   timedOut: boolean;
 }
 
+export interface ContextUsageInfo {
+  usedTokens: number;
+  contextWindow: number;
+  maxOutputTokens: number;
+  availableInputBudget: number;
+  /** Ratio in [0, 1] of usedTokens / contextWindow */
+  usageRatio: number;
+}
+
 export interface GuiStateSnapshot {
   workspaceReady: boolean;
   session: SessionRecord | null;
@@ -307,6 +316,7 @@ export interface GuiStateSnapshot {
   runningSessionIds: string[];
   activeWorktree: WorktreeStatusSummary | null;
   temporaryExternalPaths?: string[];
+  contextUsage?: ContextUsageInfo | null;
 }
 
 export interface LiveToolActivity {
@@ -347,6 +357,7 @@ export interface CommandNotice {
   command: string;
   lines: string[];
   createdAt: string;
+  status?: "running" | "done" | "error";
 }
 
 export type AgentEvent =

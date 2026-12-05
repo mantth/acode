@@ -607,28 +607,6 @@ export function MessageList({
               <div key={msg.id} className="msg-assistant">
                 <div className="msg-meta">
                   <span className="msg-meta-model">{msg.model || t.assistantFallback}</span>
-                  {msg.usage && (
-                    <span className="mono">
-                      {t.tokensInOut(
-                        msg.usage.inputTokens.toLocaleString(),
-                        msg.usage.outputTokens.toLocaleString(),
-                      )}
-                    </span>
-                  )}
-                  {turnCache && (
-                    <span
-                      className={`${cachePillClass} mono`}
-                      title={t.cacheHitTooltip(
-                        turnCache.cacheReadTokens.toLocaleString(),
-                        turnCache.totalPromptTokens.toLocaleString(),
-                        turnCache.cacheWriteTokens > 0
-                          ? turnCache.cacheWriteTokens.toLocaleString()
-                          : undefined,
-                      )}
-                    >
-                      {t.cacheHitBadge(turnCache.hitRateLabel)}
-                    </span>
-                  )}
                 </div>
 
                 {fullThinking.length > 0 && (
@@ -664,6 +642,33 @@ export function MessageList({
                     />
                   );
                 })}
+
+                {(msg.usage || turnCache) && (
+                  <div className="msg-meta msg-footer-meta">
+                    {msg.usage && (
+                      <span className="mono">
+                        {t.tokensInOut(
+                          msg.usage.inputTokens.toLocaleString(),
+                          msg.usage.outputTokens.toLocaleString(),
+                        )}
+                      </span>
+                    )}
+                    {turnCache && (
+                      <span
+                        className={`${cachePillClass} mono`}
+                        title={t.cacheHitTooltip(
+                          turnCache.cacheReadTokens.toLocaleString(),
+                          turnCache.totalPromptTokens.toLocaleString(),
+                          turnCache.cacheWriteTokens > 0
+                            ? turnCache.cacheWriteTokens.toLocaleString()
+                            : undefined,
+                        )}
+                      >
+                        {t.cacheHitBadge(turnCache.hitRateLabel)}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -827,15 +832,37 @@ export function MessageList({
             </div>
           ))}
 
-          {notices.map((notice) => (
-            <div key={notice.id} className="command-card">
-              <div className="command-card-head">
-                <span className="mono">{notice.command}</span>
-                <span>{t.commandOutput}</span>
+          {notices.map((notice) => {
+            const isNoticeRunning = notice.status === "running";
+            const isNoticeError = notice.status === "error";
+            return (
+              <div
+                key={notice.id}
+                className={`command-card${isNoticeRunning ? " is-running" : ""}${isNoticeError ? " is-error" : ""}`}
+                aria-busy={isNoticeRunning || undefined}
+              >
+                <div className="command-card-head">
+                  <span className="command-card-cmd mono">
+                    {isNoticeRunning && <RefreshIcon size={12} className="spin-icon" />}
+                    <span>{notice.command}</span>
+                  </span>
+                  {isNoticeRunning ? (
+                    <span className="pill accent">{t.commandRunning}</span>
+                  ) : isNoticeError ? (
+                    <span className="pill danger">{t.commandError}</span>
+                  ) : (
+                    <span>{t.commandOutput}</span>
+                  )}
+                </div>
+                {isNoticeRunning && (
+                  <div className="command-progress-track" aria-hidden="true">
+                    <div className="command-progress-bar" />
+                  </div>
+                )}
+                <pre className="mono">{notice.lines.join("\n")}</pre>
               </div>
-              <pre className="mono">{notice.lines.join("\n")}</pre>
-            </div>
-          ))}
+            );
+          })}
 
           <div ref={bottomRef} />
         </div>

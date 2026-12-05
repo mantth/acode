@@ -68,8 +68,8 @@ export const MCPServerConfigSchema = z.discriminatedUnion("transport", [
 export type MCPServerConfig = z.infer<typeof MCPServerConfigSchema>;
 
 export const ContextConfigSchema = z.object({
-  contextWindow: z.number().int().positive().default(128_000),
-  maxOutputTokens: z.number().int().positive().default(8_192),
+  contextWindow: z.number().int().positive().default(512_000),
+  maxOutputTokens: z.number().int().positive().default(16_384),
   /** Trigger auto-compaction when estimated prompt tokens exceed this ratio of available budget */
   compactionThresholdRatio: z.number().min(0.3).max(0.95).default(0.78),
   /** Minimum number of recent entries to keep verbatim after compaction */
@@ -370,8 +370,8 @@ export const AgentConfigSchema = z.object({
   mcpServers: z.record(z.string(), MCPServerConfigSchema).default({}),
   plugins: z.array(z.string()).default([]),
   context: ContextConfigSchema.default({
-    contextWindow: 128_000,
-    maxOutputTokens: 8_192,
+    contextWindow: 512_000,
+    maxOutputTokens: 16_384,
     compactionThresholdRatio: 0.78,
     keepRecentEntries: 8,
     toolOutputMaxBytes: 8_192,

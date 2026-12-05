@@ -135,7 +135,7 @@ export function WorkspaceTrustScreen({
             </button>
             <button
               type="button"
-              className="btn-primary"
+              className="btn btn-primary"
               disabled={!pathInput.trim() || opening}
               onClick={() => void handleTrustAndOpen(pathInput)}
             >
