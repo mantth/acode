@@ -10,6 +10,7 @@ import { AgentLoop } from "./agent-loop.js";
 import { AgentEventBus } from "./event-bus.js";
 import type { LLMRequestPipeline } from "./request-pipeline.js";
 import type { ToolAuthorizer } from "./tool-authorizer.js";
+import { createTraceSink, type TraceSink } from "./trace.js";
 import {
   type AgentMessage,
   extractTextFromBlocks,
@@ -135,8 +136,17 @@ function buildSubAgentSystemDirective(options: {
  */
 export class SubAgentManager {
   private readonly activeControllers = new Map<string, () => void>();
+  private readonly traceSink: TraceSink | null;
 
-  constructor(private readonly deps: SubAgentManagerDeps) {}
+  constructor(private readonly deps: SubAgentManagerDeps) {
+    // Child sessions get their own trace records so a sub-agent's steps are measurable
+    // even though its event bus is never forwarded to the parent bus.
+    this.traceSink = createTraceSink({
+      dir: join(deps.workspace.workspaceDataDir, "traces"),
+      workspaceId: deps.workspace.workspaceId,
+      config: deps.config.trace,
+    });
+  }
 
   listChildSessions(parentSessionId: string, limit = 50): SessionRecord[] {
     return this.deps.repo.listChildSessions(parentSessionId, limit);
@@ -219,6 +229,7 @@ export class SubAgentManager {
     const workspaceId = this.deps.workspace.workspaceId;
     const scratchDir = getSessionScratchDir(this.deps.workspace, subSessionId);
     const childEventBus = new AgentEventBus();
+    const detachTrace = this.traceSink?.attach(childEventBus);
     const scopedTools = this.buildScopedToolRegistry({
       readOnly,
       allowedTools,
@@ -351,6 +362,10 @@ export class SubAgentManager {
     } finally {
       this.activeControllers.delete(subSessionId);
       options.signal?.removeEventListener("abort", onParentAbort);
+      // Flush child-session trace records before detaching so a short sub-agent run
+      // (fewer records than the sink's batch threshold) is never lost.
+      this.traceSink?.flush(subSessionId);
+      detachTrace?.();
       childEventBus.clear();
       if (worktree && options.cleanupWorktree) {
         removeGitWorktree(this.deps.workspace.workspaceRoot, worktree.path, {

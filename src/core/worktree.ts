@@ -209,6 +209,16 @@ export function listGitWorktrees(repoRoot: string): WorktreeListItem[] {
 }
 
 /**
+ * Finds the registered worktree currently checked out on `branch`, if any.
+ */
+export function findWorktreeByBranch(
+  repoRoot: string,
+  branch: string,
+): WorktreeListItem | undefined {
+  return listGitWorktrees(repoRoot).find((item) => item.branch === branch);
+}
+
+/**
  * Summarizes the working-tree status and commit count ahead of `baseBranch` for a git worktree.
  */
 export function getWorktreeStatus(
@@ -262,11 +272,42 @@ export function getWorktreeStatus(
   };
 }
 
+export interface MergeVerifyContext {
+  repoRoot: string;
+  branch: string;
+  /** Path of the worktree checked out on `branch`, when one is registered */
+  worktreePath: string | null;
+}
+
+export interface MergeVerifyResult {
+  ok: boolean;
+  summary: string;
+}
+
+export interface MergeWorktreeOptions {
+  /**
+   * Pre-merge gate. When it resolves to `{ ok: false }` the merge is refused and the
+   * main branch is left untouched (used to enforce the self-check suite before merge).
+   */
+  verify?: (ctx: MergeVerifyContext) => MergeVerifyResult | Promise<MergeVerifyResult>;
+  /**
+   * Refuse to merge when the worktree still has uncommitted changes (default: true).
+   * Without this guard an agent that edited files but never committed would "merge"
+   * successfully while contributing nothing.
+   */
+  requireCleanWorktree?: boolean;
+}
+
 /**
  * Merges a worktree branch into the main workspace's current branch.
- * Rejects cleanly if the main workspace has uncommitted changes or merge conflicts occur.
+ * Rejects cleanly if the main workspace has uncommitted changes, the worktree has
+ * uncommitted changes, a pre-merge verify gate fails, or merge conflicts occur.
  */
-export function mergeGitWorktree(repoRoot: string, branch: string): MergeWorktreeResult {
+export async function mergeGitWorktree(
+  repoRoot: string,
+  branch: string,
+  options: MergeWorktreeOptions = {},
+): Promise<MergeWorktreeResult> {
   const repoInfo = inspectGitRepo(repoRoot);
   if (!repoInfo.isGitRepo || !repoInfo.gitRoot) {
     throw new Error(`Directory "${repoRoot}" is not a git repository.`);
@@ -277,6 +318,34 @@ export function mergeGitWorktree(repoRoot: string, branch: string): MergeWorktre
     throw new Error(
       "Main workspace has uncommitted changes. Commit or stash them before merging a worktree branch.",
     );
+  }
+
+  const worktree = findWorktreeByBranch(repoInfo.gitRoot, branch);
+  const worktreePath = worktree?.path ?? null;
+
+  if (options.requireCleanWorktree !== false && worktreePath && existsSync(worktreePath)) {
+    const worktreeDirty = tryRunGit(worktreePath, ["status", "--porcelain"]);
+    if (worktreeDirty) {
+      const changed = worktreeDirty
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .slice(0, 10)
+        .map((line) => line.slice(3).trim() || line);
+      throw new Error(
+        `Worktree for "${branch}" has uncommitted changes (${changed.length} file(s): ${changed.join(", ")}). Commit them inside the worktree before merging, otherwise the changes would be silently dropped.`,
+      );
+    }
+  }
+
+  if (options.verify) {
+    const verdict = await options.verify({
+      repoRoot: repoInfo.gitRoot,
+      branch,
+      worktreePath,
+    });
+    if (!verdict.ok) {
+      throw new Error(`Merge gate refused "${branch}": ${verdict.summary}`);
+    }
   }
 
   try {

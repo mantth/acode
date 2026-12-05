@@ -328,6 +328,25 @@ export type AgentEvent =
       timestamp: string;
     }
   | {
+      /**
+       * A turn was cut short by a configured limit and a resumable checkpoint was written
+       * into the session. Emitted as its own type (rather than `info`) so traces can count
+       * interruptions without string-matching a human-readable message.
+       */
+      type: "progress_checkpoint";
+      sessionId: string;
+      reason: "max-inner-steps" | "max-tool-calls" | "tool-error-circuit-breaker";
+      limit: number;
+      steps: number;
+      toolCalls: number;
+      toolErrors: number;
+      completedCount: number;
+      pendingCount: number;
+      /** Rendered checkpoint body that was persisted into the session */
+      message: string;
+      timestamp: string;
+    }
+  | {
       type: "info";
       sessionId: string;
       message: string;

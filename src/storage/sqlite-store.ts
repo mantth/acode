@@ -89,6 +89,9 @@ export class SqliteStore {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
+      -- Several sessions (and worktrees sharing one index) may write concurrently; wait
+      -- instead of failing fast with SQLITE_BUSY.
+      PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS workspaces (
         workspace_id TEXT PRIMARY KEY,

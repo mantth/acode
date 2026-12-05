@@ -447,5 +447,18 @@ export type AgentEvent =
       timestamp: string;
     }
   | { type: "todo_updated"; sessionId: string; items: TodoItem[]; timestamp: string }
+  | {
+      type: "progress_checkpoint";
+      sessionId: string;
+      reason: "max-inner-steps" | "max-tool-calls" | "tool-error-circuit-breaker";
+      limit: number;
+      steps: number;
+      toolCalls: number;
+      toolErrors: number;
+      completedCount: number;
+      pendingCount: number;
+      message: string;
+      timestamp: string;
+    }
   | { type: "info"; sessionId: string; message: string; timestamp: string }
   | { type: "error"; sessionId: string; error: string; recoverable: boolean; timestamp: string };

@@ -1209,6 +1209,26 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         this.writeLine(ansi.blue(`ℹ ${event.message}`));
         break;
 
+      case "progress_checkpoint": {
+        this.flushTextState();
+        const reasonText =
+          event.reason === "max-inner-steps"
+            ? pickText(locale, "step limit reached", "已达单轮步数上限")
+            : event.reason === "max-tool-calls"
+              ? pickText(locale, "tool-call limit reached", "已达单轮工具调用上限")
+              : pickText(locale, "tool-error circuit breaker", "工具错误熔断");
+        this.writeLine(
+          ansi.yellow(
+            pickText(
+              locale,
+              `↻ Turn interrupted (${reasonText}); progress checkpoint saved — ${event.completedCount} done, ${event.pendingCount} pending.`,
+              `↻ 本轮被中断（${reasonText}），已保存进度检查点 —— 已完成 ${event.completedCount}，未执行 ${event.pendingCount}。`,
+            ),
+          ),
+        );
+        break;
+      }
+
       case "error":
         this.flushTextState();
         this.writeLine(ansi.red(`✖ ${event.error}`));

@@ -19,6 +19,8 @@
 - **Pi 风格双层智能体循环**（`src/core/agent-loop.ts`）：
   - **外层循环（Outer Loop）**：处理用户轮次，并自动消费排队的后续输入（`>> <消息>`）。
   - **内层循环（Inner Loop）**：流式接收 LLM 输出，执行带输出保护与权限校验的工具调用，并支持**运行中实时纠偏**（`!steer <消息>` 或运行中直接输入），干净跳过剩余工具并立刻引导模型调整方向。
+  - **程序性 + 陈述性记忆**：`skill_write` / `skill_delete` 允许智能体自行编写可复用的 `SKILL.md` 流程（工作区或全局作用域），后续会话通过 `skill_load` 加载 —— 与存储事实的 `memory_save` 区分。`skill_write` 是 `category: "write"` 工具，因此走审批与 diff 预览；全局作用域写入会正确地经过「工作区外写入」策略校验。
+  - **可续做的上限打断**：当 `maxInnerSteps`、`maxToolCallsPerTurn` 或工具错误熔断导致本轮被截断时，返回前会向会话写入一份自然语言的**进度检查点** —— 已完成什么、还有哪些未执行、为什么停下。因此下一轮会接着做，而不是重做已完成的工作或悄悄丢掉剩余任务（可用 `context.progressCheckpoint: false` 关闭）。
 - **多提供商 LLM 适配层**（`src/llm/`）：
   - 基于原生 `fetch` + SSE 流式解析，零重型 SDK 依赖：
     - `openai-compat`：支持 OpenAI Chat Completions（`/v1/chat/completions`）及所有兼容服务（DeepSeek、OpenRouter、Ollama、vLLM、通义千问、Moonshot 等）。
@@ -46,6 +48,7 @@
 - **双引擎持久化存储（JSONL + SQLite）**（`src/storage/`）：
   - 每个会话保存追加写入的树状 JSONL 日志（作为唯一事实来源，支持分支、派生 `/fork` 与无损压缩 `/compact`）。
   - 基于 Node 22 内置 `node:sqlite`（WAL + FTS5）实现工作区/会话索引、全文消息检索、多层记忆存储与 Token 用量统计。
+  - **可选索引作用域**（`storage.dbScope`）：`shared`（默认）保持单一 `~/.acode/acode.db`，行按 `workspace_id` 分区；`workspace` 为每个工作区在其数据目录下提供独立的 `acode.db`，因此实验性 checkout（或智能体迭代自身 harness 时）不会迁移到其他工作区的表结构，也不会把 L3 全局记忆泄漏进去。切换到 `workspace` 时会一次性复制历史共享索引，并在每个数据目录写入 `workspace.json` 清单以保证隔离索引下工作区仍可被发现。
 - **会话隔离、多层记忆与上下文管理**（`src/memory/`、`src/context/`）：
   - 严格的工作区与会话隔离（`workspaceId` + `sessionId` 分区，叠加路径边界与符号链接逃逸防护）。
   - L0 工作态 / L1 会话 / L2 工作区（`AGENTS.md` / `CLAUDE.md` + SQLite）/ L3 全局记忆，支持 FTS5 自动召回与 `memory_*` 工具。
@@ -53,6 +56,24 @@
 - **子智能体派生**（`src/core/subagent.ts`）：
   - 内置 `spawn_subagent`（单个委派）与 `spawn_subagents`（有界并发扇出）工具，以及 `/subagents` 查看命令。
   - 每个子智能体运行在独立的子会话（`sub_*`）中，拥有独立上下文窗口、临时目录、可选模型覆盖、基于角色的工具权限裁剪（如只读 `research` 与完整 `worker`）、最大嵌套深度保护与级联中止。
+- **自我验证与合并闸门**（`src/core/selfcheck.ts`）：
+  - 内置 `selfcheck` 工具运行工作区校验套件，返回结构化 PASS/FAIL 判定与失败输出，让智能体确认改动是否正确而非猜测。
+  - 校验项自动从 `package.json` 探测（`typecheck` / `lint` / `test`，并识别 pnpm / yarn / bun / npm 锁文件），也可通过 `selfCheck.commands` 显式指定。
+  - `mergeGitWorktree` 将校验套件作为合并前闸门，校验失败则拒绝合并；同时拒绝合并仍有未提交改动的 worktree（否则这些改动会被静默丢弃）。
+  - 全新 worktree 没有 `node_modules`，`selfCheck.autoInstall` 会先安装依赖，确保校验能真正执行。
+- **Trace 记录与自我度量**（`src/core/trace.ts`）：
+  - 所有 `AgentEvent` 追加写入 `<workspaceDataDir>/traces/` 下的按会话 JSONL 文件，支持按大小轮转。
+  - 高频流式增量被合并为「每条消息 / 每次工具调用一条」`delta_summary` 记录，携带分片数、字符数与内容哈希 —— 文件很小，但行为漂移仍可检测。
+  - 落盘前对载荷（工具参数、结果、消息）做截断与凭证类字符串脱敏；原始文本需通过 `trace.includeText` 显式开启。
+  - 内置 `trace_summary` 工具把会话（或全部会话）聚合为轮次、工具调用数、工具错误率、单工具延迟、Token 用量、缓存命中率、压缩与纠偏次数 —— 判断「这次改动是否真的变好」所需的指标。
+  - 子智能体子会话独立记录，即使其事件总线不会转发给父会话，委派出去的工作依然可度量。
+- **离线 Eval 任务集**（`src/core/eval.ts`、`evals/`）：
+  - 声明式 JSON 任务在一次性临时工作区与临时 HOME 中运行，任务之间、任务与真实文件系统之间互不污染。
+  - 断言严格确定性：文件存在/内容/正则、命令退出码、工作区 selfcheck、工具调用次数、工具错误预算。不使用 LLM 打分，因此结论可信且不额外烧 token。
+  - 每个任务回报本次运行的 trace 指标（轮次、工具调用数、工具错误率、Token、缓存命中率），`compareEvalReports()` 可把两次运行对比为「回归 / 修复 / 仍失败」。
+  - 内置 `evals/smoke.json` 覆盖读 / 写 / 编辑 / shell / 缺失文件处理 / 校验通过。
+  - `eval_run` 工具**默认关闭**（`evals.enabled` 默认 `false`），因为跑一次任务集要花真实 token。
+  - **合并闸门**：设置 `evals.requireForMerge` 后，任务集会作为 worktree 合并闸门的一部分运行（排在廉价的 selfcheck 之后，因此构建已断时会在花 token 之前就失败）。通过率低于 `evals.minPassRate` —— 或套件文件缺失/无法解析 —— 都会拒绝合并，目标分支保持不变。
 
 ## 快速开始
 
@@ -148,6 +169,49 @@ pnpm build:desktop
       "url": "https://server.example.com/mcp"
     }
   },
-  "plugins": []
+  "plugins": [],
+  "selfCheck": {
+    "enabled": true,
+    "commands": [],
+    "autoInstall": true,
+    "requireForMerge": true
+  },
+  "trace": {
+    "enabled": true,
+    "includeText": false,
+    "includeFingerprints": true,
+    "maxBytes": 8000000,
+    "maxFiles": 2,
+    "maxPayloadChars": 2000,
+    "redact": true
+  },
+  "evals": {
+    "enabled": false,
+    "suites": ["evals/smoke.json"],
+    "outputDir": ".acode/evals",
+    "requireForMerge": false,
+    "minPassRate": 1
+  },
+  "storage": {
+    "dbScope": "shared"
+  }
+}
+```
+
+`trace.includeText` 默认 `false`：trace 只保留分片/字符数与 SHA-256 前缀而非流式文本，因此体积小、可长期留存。需要精确保留模型输出以便回放调试时再开启（建议同时保持 `trace.redact` 开启）。
+
+`selfCheck.commands` 默认为 `[]`，即自动探测 `package.json` 中的 `typecheck` / `lint` / `test` 脚本。非 JS 项目或需要更严格校验时可显式配置：
+
+```json
+{
+  "selfCheck": {
+    "commands": [
+      { "id": "typecheck", "command": "pnpm run typecheck" },
+      { "id": "test", "command": "pnpm test" },
+      { "id": "coverage", "command": "pnpm run coverage", "optional": true }
+    ],
+    "stopOnFirstFailure": false,
+    "failOnMissingChecks": false
+  }
 }
 ```

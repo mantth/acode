@@ -16,8 +16,10 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { fileURLToPath } from "node:url";
 import { BUILTIN_PROVIDERS, loadConfig, resolveHomeDir } from "../../config/loader.js";
 import { type AgentConfig, AgentConfigSchema } from "../../config/types.js";
+import { runEvalGate } from "../../core/eval.js";
 import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
 import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../../core/sandbox.js";
+import { formatSelfCheckReport, runSelfCheck } from "../../core/selfcheck.js";
 import { SessionRuntime } from "../../core/session-runtime.js";
 import {
   type AgentEvent,
@@ -32,7 +34,12 @@ import {
   type ToolApprovalDecision,
   type ToolApprovalRequest,
 } from "../../core/types.js";
-import { computeWorkspaceId, resolveScopedPath } from "../../core/workspace.js";
+import {
+  computeWorkspaceId,
+  discoverWorkspaceManifests,
+  resolveScopedPath,
+  WORKSPACE_MANIFEST_FILE,
+} from "../../core/workspace.js";
 import {
   createGitWorktree,
   getWorktreeStatus,
@@ -758,6 +765,30 @@ export class GuiServer {
         // ignore inaccessible dirs
       }
     }
+    // With `storage.dbScope: "workspace"` a workspace lives in its own index, so the shared
+    // database cannot enumerate the others. Fall back to the on-disk manifests written into
+    // each workspace data dir.
+    const homeDir = resolveHomeDir(
+      this.initialController?.config.homeDir ?? this.baseConfig?.homeDir,
+    );
+    if (homeDir) {
+      for (const manifest of discoverWorkspaceManifests(homeDir)) {
+        if (byId.has(manifest.workspaceId)) continue;
+        try {
+          if (!existsSync(manifest.workspaceRoot)) continue;
+          if (!statSync(manifest.workspaceRoot).isDirectory()) continue;
+        } catch {
+          continue;
+        }
+        byId.set(manifest.workspaceId, {
+          workspaceId: manifest.workspaceId,
+          workspaceRoot: manifest.workspaceRoot,
+          createdAt: manifest.createdAt,
+          lastAccessedAt: manifest.createdAt,
+        });
+      }
+    }
+
     for (const entry of this.workspaceEntries.values()) {
       if (!byId.has(entry.workspaceId)) {
         const now = new Date().toISOString();
@@ -1486,6 +1517,29 @@ export class GuiServer {
           } catch {
             // ignore worktree cleanup errors
           }
+        }
+      }
+
+      // Workspaces are also discovered from their on-disk manifest, so a deleted workspace must
+      // lose its data dir — otherwise it reappears on the next scan (and, with
+      // `storage.dbScope: "workspace"`, its index would be resurrected wholesale).
+      if (targetWorkspaceRoot) {
+        const dataDir = join(
+          resolveHomeDir(this.initialController?.config.homeDir ?? this.baseConfig?.homeDir),
+          "workspaces",
+          computeWorkspaceId(targetWorkspaceRoot),
+        );
+        // Remove the manifest first: it is a small standalone file, so it succeeds even while
+        // an open SQLite handle blocks deletion of the rest of the directory.
+        try {
+          rmSync(join(dataDir, WORKSPACE_MANIFEST_FILE), { force: true });
+        } catch {
+          // ignore
+        }
+        try {
+          rmSync(dataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        } catch {
+          // Best effort: a locked file must not block workspace deletion.
         }
       }
 
@@ -2268,7 +2322,137 @@ export class GuiServer {
       }
 
       const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId: record.workspaceId });
-      const result = mergeGitWorktree(entry.workspaceRoot, record.worktreeBranch);
+
+      // Self-check merge gate: refuse to merge a branch that does not pass the
+      // workspace verification suite, so "isolated to a worktree" also means "verified".
+      const selfCheckConfig = entry.container?.config.selfCheck;
+      const skipVerify = Boolean(body.skipVerify) || url.searchParams.get("skipVerify") === "true";
+      const gateEnabled =
+        !skipVerify &&
+        Boolean(selfCheckConfig?.enabled) &&
+        Boolean(selfCheckConfig?.requireForMerge);
+
+      // The gate has two tiers: a cheap deterministic self-check (build/lint/test), and an
+      // optional behavioural eval suite. The self-check runs first so a broken build fails fast
+      // without spending tokens on tasks that cannot pass anyway.
+      const evalsConfig = entry.container?.config.evals;
+      const evalGateEnabled =
+        !skipVerify &&
+        Boolean(evalsConfig?.enabled) &&
+        Boolean(evalsConfig?.requireForMerge) &&
+        (evalsConfig?.suites.length ?? 0) > 0;
+      const anyGate = gateEnabled || evalGateEnabled;
+
+      let gateSummary: string | undefined;
+      let gateReport: Record<string, unknown> | undefined;
+      let evalGateReport: Record<string, unknown> | undefined;
+      let gateRefused = false;
+
+      const result = await mergeGitWorktree(entry.workspaceRoot, record.worktreeBranch, {
+        verify: anyGate
+          ? async (ctx) => {
+              const checkRoot = ctx.worktreePath ?? entry.workspaceRoot;
+              const sections: string[] = [];
+
+              if (gateEnabled && selfCheckConfig) {
+                const report = await runSelfCheck({
+                  workspaceRoot: checkRoot,
+                  commands: selfCheckConfig.commands,
+                  timeoutMs: selfCheckConfig.timeoutMs,
+                  autoInstall: selfCheckConfig.autoInstall,
+                  stopOnFirstFailure: selfCheckConfig.stopOnFirstFailure,
+                  failOnMissingChecks: selfCheckConfig.failOnMissingChecks,
+                });
+                const summary = formatSelfCheckReport(report);
+                sections.push(summary);
+                gateSummary = summary;
+                gateReport = {
+                  passed: report.passed,
+                  reason: report.reason,
+                  failedStepIds: report.failedStepIds,
+                  durationMs: report.durationMs,
+                  steps: report.steps.map((step) => ({
+                    id: step.id,
+                    passed: step.passed,
+                    exitCode: step.exitCode,
+                    durationMs: step.durationMs,
+                    timedOut: step.timedOut,
+                  })),
+                };
+                if (!report.passed) {
+                  gateRefused = true;
+                  // Stop here: fail the gate before spending tokens on the eval suite.
+                  return { ok: false, summary: sections.join("\n\n") };
+                }
+              }
+
+              if (evalGateEnabled && evalsConfig && entry.container) {
+                let provider: ReturnType<typeof entry.container.providerRegistry.get> | null = null;
+                try {
+                  provider = entry.container.providerRegistry.get(
+                    entry.container.config.defaultProvider,
+                  );
+                } catch {
+                  provider = null;
+                }
+                if (!provider) {
+                  gateRefused = true;
+                  return {
+                    ok: false,
+                    summary: [
+                      ...sections,
+                      `Eval gate could not run: provider "${entry.container.config.defaultProvider}" is not available.`,
+                    ].join("\n\n"),
+                  };
+                }
+
+                const evalGate = await runEvalGate({
+                  root: checkRoot,
+                  suites: evalsConfig.suites,
+                  provider,
+                  providerName: entry.container.config.defaultProvider,
+                  model: entry.container.config.defaultModel || undefined,
+                  config: entry.container.config,
+                  minPassRate: evalsConfig.minPassRate,
+                  outputDir: evalsConfig.outputDir
+                    ? resolve(checkRoot, evalsConfig.outputDir)
+                    : undefined,
+                });
+                sections.push(evalGate.summary);
+                evalGateReport = {
+                  ok: evalGate.ok,
+                  passRate: evalGate.passRate,
+                  minPassRate: evalGate.minPassRate,
+                  suites: evalGate.suites.map((suite) => ({
+                    suite: suite.suite,
+                    passRate: suite.passRate,
+                    passed: suite.passed,
+                    failed: suite.failed,
+                    skipped: suite.skipped,
+                    failedTaskIds: suite.failedTaskIds,
+                    error: suite.error,
+                  })),
+                };
+                if (!evalGate.ok) {
+                  gateRefused = true;
+                  return { ok: false, summary: sections.join("\n\n") };
+                }
+              }
+
+              return {
+                ok: true,
+                summary: sections.length > 0 ? sections.join("\n\n") : "gate passed",
+              };
+            }
+          : undefined,
+      }).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        // A refused gate is a conflict, not a server fault.
+        if (gateRefused) {
+          throw new HttpError(409, message);
+        }
+        throw err;
+      });
 
       if (removeAfterMerge) {
         removeGitWorktree(entry.workspaceRoot, record.worktreePath, {
@@ -2283,7 +2467,13 @@ export class GuiServer {
         sessionId,
         branch: record.worktreeBranch,
       });
-      sendJson(res, 200, { ...result, removed: removeAfterMerge });
+      sendJson(res, 200, {
+        ...result,
+        removed: removeAfterMerge,
+        gate: gateReport,
+        evalGate: evalGateReport,
+        gateSummary,
+      });
       return;
     }
 

@@ -78,6 +78,11 @@ export const ContextConfigSchema = z.object({
   toolOutputMaxBytes: z.number().int().min(512).default(8_192),
   /** Max lines per tool result before spilling full output to scratch file */
   toolOutputMaxLines: z.number().int().min(20).default(200),
+  /**
+   * Persist a resumable progress checkpoint when a turn is cut short by maxInnerSteps,
+   * maxToolCallsPerTurn, or the tool-error circuit breaker (default: true).
+   */
+  progressCheckpoint: z.boolean().default(true),
 });
 export type ContextConfig = z.infer<typeof ContextConfigSchema>;
 
@@ -218,6 +223,88 @@ export const LLMRetryConfigSchema = z.object({
 });
 export type LLMRetryConfig = z.infer<typeof LLMRetryConfigSchema>;
 
+export const SelfCheckCommandSchema = z.object({
+  /** Stable identifier used in reports and `selfcheck({ only: [...] })` */
+  id: z.string().min(1),
+  /** Shell command executed inside the workspace root */
+  command: z.string().min(1),
+  /** Per-command timeout override in milliseconds */
+  timeoutMs: z.number().int().min(1_000).optional(),
+  /** Report failure without failing the overall verdict */
+  optional: z.boolean().optional(),
+});
+export type SelfCheckCommandConfig = z.infer<typeof SelfCheckCommandSchema>;
+
+export const SelfCheckConfigSchema = z.object({
+  /** Enable the `selfcheck` tool and the worktree merge gate */
+  enabled: z.boolean().default(true),
+  /** Explicit check suite; empty array auto-detects typecheck/lint/test from package.json */
+  commands: z.array(SelfCheckCommandSchema).default([]),
+  /** Default per-command timeout in milliseconds */
+  timeoutMs: z.number().int().positive().default(300_000),
+  /** Run the package manager install step when node_modules is missing (fresh worktrees) */
+  autoInstall: z.boolean().default(true),
+  /** Refuse to merge a worktree branch into the main branch when self-check fails */
+  requireForMerge: z.boolean().default(true),
+  /** Treat "no checks detected" as a failure (default: report but do not block) */
+  failOnMissingChecks: z.boolean().default(false),
+  /** Abort the remaining checks after the first required failure */
+  stopOnFirstFailure: z.boolean().default(false),
+});
+export type SelfCheckConfig = z.infer<typeof SelfCheckConfigSchema>;
+
+export const TraceConfigSchema = z.object({
+  /** Record the agent event stream to per-session JSONL trace files */
+  enabled: z.boolean().default(true),
+  /** Store streamed text content (default: false, only counts + hashes are kept) */
+  includeText: z.boolean().default(false),
+  /** Store coalesced delta summaries (chunk / char counts + content hash) */
+  includeFingerprints: z.boolean().default(true),
+  /** Max trace file size per session before rotation */
+  maxBytes: z.number().int().positive().default(8_000_000),
+  /** Rotated copies kept alongside the active trace file */
+  maxFiles: z.number().int().min(1).max(20).default(2),
+  /** Max characters retained for any single string payload field */
+  maxPayloadChars: z.number().int().min(64).default(2_000),
+  /** Scrub credential-shaped strings before writing to disk */
+  redact: z.boolean().default(true),
+});
+export type TraceConfig = z.infer<typeof TraceConfigSchema>;
+
+export const StorageConfigSchema = z.object({
+  /**
+   * Where the SQLite index lives.
+   *
+   * - `shared` (default): one `~/.acode/acode.db` for every workspace. Rows are partitioned
+   *   by `workspace_id`, so data is logically separate, but the *schema* and the global (L3)
+   *   memory layer are common to all workspaces.
+   * - `workspace`: one `acode.db` per workspace data dir. A checkout or worktree opened as its
+   *   own workspace then has a fully independent index — including schema and global memories —
+   *   which is what you want when an agent experiments on its own harness.
+   *
+   * Switching to `workspace` copies the legacy shared file once so no history is lost.
+   */
+  dbScope: z.enum(["shared", "workspace"]).default("shared"),
+});
+export type StorageConfig = z.infer<typeof StorageConfigSchema>;
+
+export const EvalsConfigSchema = z.object({
+  /** Enable the `eval_run` tool. Off by default: eval runs spend real tokens. */
+  enabled: z.boolean().default(false),
+  /** Suite files to expose, relative to the workspace root */
+  suites: z.array(z.string()).default([]),
+  /** Default directory for persisted run reports, relative to the workspace root */
+  outputDir: z.string().optional(),
+  /**
+   * Also run `suites` as part of the worktree merge gate. Requires `enabled` (it spends
+   * real tokens) and is off by default so a merge never silently costs money.
+   */
+  requireForMerge: z.boolean().default(false),
+  /** Minimum pass rate a suite must reach before a merge is allowed (0..1). */
+  minPassRate: z.number().min(0).max(1).default(1),
+});
+export type EvalsConfig = z.infer<typeof EvalsConfigSchema>;
+
 export const AgentConfigSchema = z.object({
   homeDir: z.string().optional(),
   defaultProvider: z.string().default("openai"),
@@ -243,6 +330,31 @@ export const AgentConfigSchema = z.object({
     baseDelayMs: 1_000,
     maxDelayMs: 15_000,
   }),
+  selfCheck: SelfCheckConfigSchema.default({
+    enabled: true,
+    commands: [],
+    timeoutMs: 300_000,
+    autoInstall: true,
+    requireForMerge: true,
+    failOnMissingChecks: false,
+    stopOnFirstFailure: false,
+  }),
+  trace: TraceConfigSchema.default({
+    enabled: true,
+    includeText: false,
+    includeFingerprints: true,
+    maxBytes: 8_000_000,
+    maxFiles: 2,
+    maxPayloadChars: 2_000,
+    redact: true,
+  }),
+  storage: StorageConfigSchema.default({ dbScope: "shared" }),
+  evals: EvalsConfigSchema.default({
+    enabled: false,
+    suites: [],
+    requireForMerge: false,
+    minPassRate: 1,
+  }),
   providers: z.record(z.string(), ProviderConfigSchema).default({}),
   mcpServers: z.record(z.string(), MCPServerConfigSchema).default({}),
   plugins: z.array(z.string()).default([]),
@@ -253,6 +365,7 @@ export const AgentConfigSchema = z.object({
     keepRecentEntries: 8,
     toolOutputMaxBytes: 8_192,
     toolOutputMaxLines: 200,
+    progressCheckpoint: true,
   }),
   memory: MemoryConfigSchema.default({
     enabled: true,

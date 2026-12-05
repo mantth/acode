@@ -37,6 +37,7 @@ import {
   type SubAgentRunResult,
 } from "./subagent.js";
 import { type ToolApprovalHandler, ToolAuthorizer } from "./tool-authorizer.js";
+import { createTraceSink, type TraceSink } from "./trace.js";
 import {
   type AgentMessage,
   type ImageContentBlock,
@@ -87,6 +88,8 @@ export class SessionRuntime implements AgentController {
   readonly authorizer: ToolAuthorizer;
   readonly checkpoints = new CheckpointManager();
   readonly subAgentManager: SubAgentManager;
+  /** Durable event trace for measuring agent behaviour (null when tracing is disabled) */
+  readonly traceSink: TraceSink | null;
 
   private readonly ownsContainer: boolean;
   private activeSession: SessionRecord;
@@ -105,6 +108,12 @@ export class SessionRuntime implements AgentController {
     this.config = container.config;
     this.workspace = container.workspace;
     this.eventBus = new AgentEventBus();
+    this.traceSink = createTraceSink({
+      dir: join(container.workspace.workspaceDataDir, "traces"),
+      workspaceId: container.workspace.workspaceId,
+      config: container.config.trace,
+    });
+    this.traceSink?.attach(this.eventBus);
     this.sqlite = container.sqlite;
     this.repo = container.repo;
     this.memory = container.memory;
@@ -600,6 +609,7 @@ export class SessionRuntime implements AgentController {
       workspaceId: this.workspace.workspaceId,
     });
     this.unsubscribeTodos();
+    this.traceSink?.close();
     this.eventBus.clear();
     if (this.ownsContainer) {
       await disposeRuntimeContainer(this.container);
@@ -645,6 +655,7 @@ export class SessionRuntime implements AgentController {
       llmRetryMaxDelayMs: this.config.llmRetry.maxDelayMs,
       toolOutputMaxBytes: this.config.context.toolOutputMaxBytes,
       toolOutputMaxLines: this.config.context.toolOutputMaxLines,
+      progressCheckpoint: this.config.context.progressCheckpoint,
       eventBus: this.eventBus,
       toolRegistry: this.toolRegistry,
       getProvider: () => ({

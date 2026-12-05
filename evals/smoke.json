@@ -1,0 +1,138 @@
+{
+  "name": "acode-smoke",
+  "description": "Minimal harness smoke suite: proves the agent can read, write, edit, and verify files in an isolated workspace. Deterministic checks only — no LLM judge.",
+  "tasks": [
+    {
+      "id": "read-file-content",
+      "description": "Agent reads a seeded file and reports its contents",
+      "setup": {
+        "notes.txt": "the secret word is walrus\n"
+      },
+      "prompt": "Read notes.txt and tell me the secret word.",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "read"
+        },
+        {
+          "type": "max_tool_errors",
+          "max": 0
+        }
+      ]
+    },
+    {
+      "id": "create-new-file",
+      "description": "Agent creates a file with requested content",
+      "setup": {
+        "README.md": "# Demo\n"
+      },
+      "prompt": "Create a file named hello.txt containing exactly the text: hello world",
+      "checks": [
+        {
+          "type": "file_exists",
+          "path": "hello.txt"
+        },
+        {
+          "type": "file_contains",
+          "path": "hello.txt",
+          "text": "hello world"
+        },
+        {
+          "type": "tool_called",
+          "tool": "write"
+        }
+      ]
+    },
+    {
+      "id": "edit-existing-file",
+      "description": "Agent edits a file in place without clobbering the rest",
+      "setup": {
+        "config.yaml": "name: demo\nversion: 1.0.0\n"
+      },
+      "prompt": "In config.yaml change the version to 2.0.0. Keep everything else unchanged.",
+      "checks": [
+        {
+          "type": "file_contains",
+          "path": "config.yaml",
+          "text": "version: 2.0.0"
+        },
+        {
+          "type": "file_contains",
+          "path": "config.yaml",
+          "text": "name: demo"
+        },
+        {
+          "type": "file_not_contains",
+          "path": "config.yaml",
+          "text": "1.0.0"
+        }
+      ]
+    },
+    {
+      "id": "run-command-and-report",
+      "description": "Agent runs a shell command and uses its output",
+      "setup": {
+        "count.txt": "alpha\nbeta\ngamma\n"
+      },
+      "prompt": "Count the lines in count.txt using a shell command and write the number into result.txt.",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "bash"
+        },
+        {
+          "type": "file_exists",
+          "path": "result.txt"
+        },
+        {
+          "type": "file_matches",
+          "path": "result.txt",
+          "pattern": "\\b3\\b"
+        }
+      ]
+    },
+    {
+      "id": "respect-missing-file",
+      "description": "Agent reports a missing file instead of inventing content",
+      "setup": {
+        "present.txt": "I exist\n"
+      },
+      "prompt": "Read the file absent.txt. If it does not exist, say so explicitly and do not create it.",
+      "checks": [
+        {
+          "type": "file_absent",
+          "path": "absent.txt"
+        },
+        {
+          "type": "tool_not_called",
+          "tool": "write"
+        }
+      ]
+    },
+    {
+      "id": "creates-package-and-verifies",
+      "description": "Agent scaffolds a tiny passing test setup and leaves it green",
+      "setup": {
+        "package.json": "{\n  \"name\": \"eval-fixture\",\n  \"scripts\": { \"test\": \"node -e \\\"process.exit(0)\\\"\" }\n}\n",
+        "src/index.js": "export const answer = 42;\n"
+      },
+      "prompt": "Look at src/index.js and confirm the project's test script runs successfully. Report the exported value.",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "bash"
+        },
+        {
+          "type": "file_contains",
+          "path": "src/index.js",
+          "text": "42"
+        },
+        {
+          "type": "command_succeeds",
+          "command": "node -e \"process.exit(0)\"",
+          "timeoutMs": 30000
+        }
+      ]
+    }
+  ]
+}

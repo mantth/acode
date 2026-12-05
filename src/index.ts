@@ -30,6 +30,10 @@ export {
   type PermissionsConfig,
   type ProviderConfig,
   type ProviderProtocol,
+  type SelfCheckCommandConfig,
+  SelfCheckCommandSchema,
+  type SelfCheckConfig,
+  SelfCheckConfigSchema,
   type SkillsConfig,
   SkillsConfigSchema,
   type SubAgentRoleConfig,
@@ -70,7 +74,45 @@ export {
   type UndoResult,
 } from "./core/checkpoint.js";
 export { buildToolApprovalDiff, generateUnifiedDiff } from "./core/diff.js";
+export {
+  compareEvalReports,
+  createEvalTools,
+  describeSuite,
+  type EvalCheck,
+  type EvalCheckResult,
+  type EvalGateResult,
+  type EvalGateSuiteResult,
+  type EvalSuite,
+  type EvalSuiteInput,
+  type EvalSuiteReport,
+  EvalSuiteSchema,
+  type EvalTask,
+  type EvalTaskInput,
+  type EvalTaskResult,
+  EvalTaskSchema,
+  formatEvalGateResult,
+  formatEvalReport,
+  loadEvalSuite,
+  type RunEvalGateOptions,
+  type RunEvalSuiteOptions,
+  resolveEvalSuitePaths,
+  runEvalGate,
+  runEvalSuite,
+} from "./core/eval.js";
 export { AgentEventBus, type EventListener } from "./core/event-bus.js";
+export {
+  type FormatProgressOptions,
+  formatProgressCheckpoint,
+  isProgressCheckpoint,
+  PROGRESS_CHECKPOINT_KIND,
+  type ProgressCheckpoint,
+  type ProgressCheckpointReason,
+  type ProgressToolCall,
+  type ProgressToolStatus,
+  summarizeToolArgs,
+  summarizeToolResult,
+  toProgressToolCall,
+} from "./core/progress.js";
 export {
   LLMRequestPipeline,
   type LLMRequestPipelineDeps,
@@ -91,6 +133,19 @@ export {
   wrapCommandWithSandbox,
 } from "./core/sandbox.js";
 export {
+  createSelfCheckTools,
+  detectPackageManager,
+  detectSelfCheckCommands,
+  formatSelfCheckReport,
+  type PackageManager,
+  type RunSelfCheckOptions,
+  runSelfCheck,
+  type SelfCheckCommand,
+  type SelfCheckReason,
+  type SelfCheckReport,
+  type SelfCheckStepResult,
+} from "./core/selfcheck.js";
+export {
   type CreateSessionRuntimeOptions,
   type FromContainerOptions,
   SessionRuntime,
@@ -108,16 +163,40 @@ export {
   type ToolAuthorizationResult,
   ToolAuthorizer,
 } from "./core/tool-authorizer.js";
+export {
+  aggregateTrace,
+  createTraceSink,
+  createTraceTools,
+  formatTraceSummary,
+  readTraceFile,
+  redactSecrets,
+  sanitizeTraceValue,
+  summarizeTraceFile,
+  TRACE_RECORD_VERSION,
+  type TraceRecord,
+  TraceSink,
+  type TraceSinkOptions,
+  type TraceSinkStats,
+  type TraceSummary,
+  type TraceToolStats,
+  traceFilePath,
+} from "./core/trace.js";
 export * from "./core/types.js";
 export {
   computeWorkspaceId,
   createWorkspaceContext,
+  type DbScope,
+  discoverWorkspaceManifests,
   getSessionScratchDir,
   inspectScopedPath,
+  migrateLegacyDb,
   resolveRealPathWithFallback,
   resolveScopedPath,
+  resolveWorkspaceDbPath,
   type ScopedPathInspection,
+  WORKSPACE_MANIFEST_FILE,
   type WorkspaceContext,
+  type WorkspaceManifest,
 } from "./core/workspace.js";
 export {
   getCommandDescription,
@@ -242,7 +321,11 @@ export {
   type SkillScope,
 } from "./skills/loader.js";
 export { SkillManager } from "./skills/manager.js";
-export { createSkillTools } from "./skills/tools.js";
+export {
+  buildSkillMarkdown,
+  createSkillTools,
+  isValidSkillName,
+} from "./skills/tools.js";
 export {
   type ActiveBranchWindow,
   type BranchSummaryEntry,

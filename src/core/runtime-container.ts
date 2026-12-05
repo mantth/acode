@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { loadConfig, resolveHomeDir } from "../config/loader.js";
 import type { AgentConfig } from "../config/types.js";
 import { ContextBuilder } from "../context/builder.js";
@@ -24,7 +25,10 @@ import {
 import { createBuiltinTools } from "../tools/builtin/index.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { createTodoTools, TodoManager } from "../tools/todo.js";
+import { createEvalTools } from "./eval.js";
 import { LLMRequestPipeline } from "./request-pipeline.js";
+import { createSelfCheckTools } from "./selfcheck.js";
+import { createTraceTools } from "./trace.js";
 import { createWorkspaceContext, type WorkspaceContext } from "./workspace.js";
 
 export interface CreateRuntimeContainerOptions {
@@ -131,6 +135,32 @@ function initCapabilitiesLayer(params: {
       toolRegistry.register(tool);
     }
   }
+  // Self-verification: lets the agent check its own changes instead of guessing
+  if (params.config.selfCheck.enabled) {
+    for (const tool of createSelfCheckTools(params.config.selfCheck)) {
+      toolRegistry.register(tool);
+    }
+  }
+  // Offline eval suites: opt-in because a run spends real tokens
+  if (params.config.evals.enabled) {
+    for (const tool of createEvalTools({
+      workspaceRoot: params.workspace.workspaceRoot,
+      config: params.config,
+      resolveProvider: (name) => providerRegistry.get(name),
+      env: params.env,
+    })) {
+      toolRegistry.register(tool);
+    }
+  }
+  // Self-measurement: aggregated metrics over the recorded event trace
+  if (params.config.trace.enabled) {
+    for (const tool of createTraceTools({
+      dir: join(params.workspace.workspaceDataDir, "traces"),
+      config: params.config.trace,
+    })) {
+      toolRegistry.register(tool);
+    }
+  }
 
   return {
     skills,
@@ -218,7 +248,9 @@ export async function createRuntimeContainer(
     });
 
   const homeDir = resolveHomeDir(options.homeDir ?? config.homeDir, env);
-  const workspace = createWorkspaceContext(workspaceRoot, homeDir);
+  const workspace = createWorkspaceContext(workspaceRoot, homeDir, {
+    dbScope: config.storage.dbScope,
+  });
 
   const { sqlite, repo, memory } = initStorageLayer(workspace);
   const {

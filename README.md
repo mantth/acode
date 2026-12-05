@@ -19,6 +19,8 @@ A lightweight coding agent built in a single-package modular TypeScript architec
 - **Pi-Style Two-Layer Agent Loop** (`src/core/agent-loop.ts`):
   - **Outer Loop**: processes user turns and automatically drains queued follow-up inputs (`>> <msg>`).
   - **Inner Loop**: streams LLM responses, executes tools with output guarding and permission hooks, and supports **mid-turn steering** (`!steer <msg>` or typing while running) that skips pending tools cleanly and redirects the model immediately.
+  - **Procedural + declarative memory**: `skill_write` / `skill_delete` let the agent author reusable `SKILL.md` procedures (workspace or global scope) that future sessions load via `skill_load` — distinct from `memory_save`, which stores facts. `skill_write` is a `category: "write"` tool, so it goes through approval and diff preview, and a global-scope write is correctly routed through the outside-workspace policy.
+  - **Resumable limit interruptions**: when `maxInnerSteps`, `maxToolCallsPerTurn`, or the tool-error circuit breaker cuts a turn short, a plain-language **progress checkpoint** is written into the session before the loop returns — what was already done, what is still pending, and why it stopped. The next turn therefore resumes instead of redoing finished work or silently dropping the rest (disable with `context.progressCheckpoint: false`).
 - **Multi-Provider LLM Layer** (`src/llm/`):
   - Lightweight native `fetch` + SSE streaming adapters with zero heavy SDK bloat:
     - `openai-compat`: OpenAI Chat Completions (`/v1/chat/completions`) and all compatible services (DeepSeek, OpenRouter, Ollama, vLLM, Qwen, Moonshot, etc.).
@@ -41,6 +43,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
 - **Dual Storage (JSONL + SQLite)** (`src/storage/`):
   - Append-only tree-structured JSONL logs per session (source of truth, supports branching, forking, and non-destructive compaction).
   - Node 22 built-in `node:sqlite` (WAL + FTS5) for workspace/session index, full-text message search, multi-layer memories, and token usage tracking.
+  - **Selectable index scope** (`storage.dbScope`): `shared` (default) keeps one `~/.acode/acode.db` whose rows are partitioned by `workspace_id`; `workspace` gives every workspace its own `acode.db` under its data dir, so an experimental checkout — or an agent iterating on its own harness — cannot migrate another workspace's schema or leak L3 global memories into it. Switching to `workspace` copies the legacy shared index once, and each data dir gets a `workspace.json` manifest so workspaces stay discoverable with isolated indexes.
 - **Session Isolation, Multi-Layer Memory & Context Management** (`src/memory/`, `src/context/`):
   - Strict workspace & session isolation (`workspaceId` + `sessionId` partitioning + workspace path boundary checks).
   - L0 working / L1 session / L2 workspace (`AGENTS.md` / `CLAUDE.md` + SQLite) / L3 global memory with FTS5 auto-recall and `memory_*` tools.
@@ -48,6 +51,24 @@ A lightweight coding agent built in a single-package modular TypeScript architec
 - **Sub-Agent Derivation** (`src/core/subagent.ts`):
   - Built-in `spawn_subagent` (single delegation) and `spawn_subagents` (bounded parallel fan-out) tools plus `/subagents` inspection command.
   - Each sub-agent runs in an isolated child session (`sub_*`, linked via `parentSessionId` & `depth` in JSONL + SQLite) with its own context window, scratch dir, optional provider/model override, role-based tool scoping (e.g. read-only `research` vs full `worker`), max depth guard, and cascading abort.
+- **Self-Verification & Merge Gate** (`src/core/selfcheck.ts`):
+  - Built-in `selfcheck` tool runs the workspace verification suite and returns a structured PASS/FAIL verdict with the failing output, so the agent can confirm a change instead of guessing.
+  - The suite is auto-detected from `package.json` (`typecheck` / `lint` / `test`, honoring pnpm / yarn / bun / npm lockfiles) and can be overridden via `selfCheck.commands`.
+  - `mergeGitWorktree` runs the suite as a pre-merge gate and refuses to merge a branch that fails it; it also refuses to merge a worktree that still has uncommitted changes (which would otherwise be silently dropped).
+  - Fresh worktrees have no `node_modules`; `selfCheck.autoInstall` installs dependencies first so checks can actually run.
+- **Trace Sink & Self-Measurement** (`src/core/trace.ts`):
+  - Every `AgentEvent` is recorded to append-only per-session JSONL files under `<workspaceDataDir>/traces/`, with size-based rotation.
+  - High-frequency streaming deltas are coalesced into one `delta_summary` record per message / tool call, carrying chunk counts, character counts, and a content hash — small files, but behavioural drift stays detectable.
+  - Payloads (tool args, results, messages) are truncated and scrubbed of credential-shaped strings before they touch disk; raw text is opt-in via `trace.includeText`.
+  - Built-in `trace_summary` tool aggregates a session (or every session) into turns, tool-call counts, tool error rate, per-tool latency, token usage, cache hit ratio, compaction and steering counts — the metrics needed to tell whether a harness change actually improved things.
+  - Sub-agent child sessions are traced independently, so delegated work is measurable even though its event bus is never forwarded to the parent.
+- **Offline Eval Suites** (`src/core/eval.ts`, `evals/`):
+  - Declarative JSON tasks run in throwaway workspace + home dirs, so tasks cannot contaminate each other or the real filesystem.
+  - Checks are strictly deterministic — file existence/content/regex, command exit codes, workspace self-check, tool-usage counts, tool-error budget. No LLM-as-judge, so a comparison is actually meaningful and costs nothing extra.
+  - Every task reports the trace metrics gathered during its run (turns, tool calls, tool error rate, tokens, cache hit ratio), and `compareEvalReports()` diffs two runs into regressions / fixed / still-failing.
+  - Bundled `evals/smoke.json` covers read / write / edit / shell / missing-file handling / verify-green.
+  - `eval_run` tool is **opt-in** (`evals.enabled`, default `false`) because a suite run spends real tokens.
+  - **Merge gate**: set `evals.requireForMerge` to run the suites as part of the worktree merge gate (after the cheap self-check, so a broken build fails before any tokens are spent). A suite below `evals.minPassRate` — or a suite file that is missing/unparseable — refuses the merge, leaving the target branch untouched.
 
 ## Quick Start
 
@@ -133,6 +154,49 @@ pnpm build:desktop
       "url": "https://server.example.com/mcp"
     }
   },
-  "plugins": []
+  "plugins": [],
+  "selfCheck": {
+    "enabled": true,
+    "commands": [],
+    "autoInstall": true,
+    "requireForMerge": true
+  },
+  "trace": {
+    "enabled": true,
+    "includeText": false,
+    "includeFingerprints": true,
+    "maxBytes": 8000000,
+    "maxFiles": 2,
+    "maxPayloadChars": 2000,
+    "redact": true
+  },
+  "evals": {
+    "enabled": false,
+    "suites": ["evals/smoke.json"],
+    "outputDir": ".acode/evals",
+    "requireForMerge": false,
+    "minPassRate": 1
+  },
+  "storage": {
+    "dbScope": "shared"
+  }
+}
+```
+
+`trace.includeText` defaults to `false`: traces keep chunk/char counts and a SHA-256 prefix instead of the streamed text, so they stay small and safe to keep around. Set it to `true` (with `trace.redact` still on) when you need the actual model output for replay debugging.
+
+`selfCheck.commands` defaults to `[]`, which auto-detects the `typecheck` / `lint` / `test` scripts from `package.json`. Set it explicitly for non-JS repos or a stricter suite, e.g.:
+
+```json
+{
+  "selfCheck": {
+    "commands": [
+      { "id": "typecheck", "command": "pnpm run typecheck" },
+      { "id": "test", "command": "pnpm test" },
+      { "id": "coverage", "command": "pnpm run coverage", "optional": true }
+    ],
+    "stopOnFirstFailure": false,
+    "failOnMissingChecks": false
+  }
 }
 ```

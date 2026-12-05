@@ -366,6 +366,7 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
           keepRecentEntries: 2,
           toolOutputMaxBytes: 8_192,
           toolOutputMaxLines: 200,
+          progressCheckpoint: true,
         },
         memory: {
           enabled: true,

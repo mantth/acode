@@ -5,6 +5,14 @@ import { guardToolOutput } from "../tools/output-guard.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { AgentEventBus } from "./event-bus.js";
 import {
+  formatProgressCheckpoint,
+  PROGRESS_CHECKPOINT_KIND,
+  type ProgressCheckpoint,
+  type ProgressCheckpointReason,
+  type ProgressToolCall,
+  toProgressToolCall,
+} from "./progress.js";
+import {
   type AgentMessage,
   type ContentBlock,
   createUserMessage,
@@ -38,6 +46,11 @@ export interface AgentLoopDependencies {
   llmRetryMaxDelayMs?: number;
   toolOutputMaxBytes: number;
   toolOutputMaxLines: number;
+  /**
+   * Persist a resumable progress checkpoint when a turn is cut short by
+   * maxInnerSteps / maxToolCallsPerTurn / the tool-error circuit breaker (default: true).
+   */
+  progressCheckpoint?: boolean;
   eventBus: AgentEventBus;
   toolRegistry: ToolRegistry;
   getProvider: () => { provider: LLMProvider; providerName: string; model: string };
@@ -137,7 +150,10 @@ export class AgentLoop {
           timestamp: new Date().toISOString(),
         });
 
-        const turnResult = await this.runInnerLoop(signal);
+        const turnResult = await this.runInnerLoop(signal, {
+          task: nextUserText,
+          turnIndex: totalTurns,
+        });
         lastStopReason = turnResult.stopReason;
 
         eventBus.emit({
@@ -186,6 +202,7 @@ export class AgentLoop {
   // === INNER LOOP: LLM stream -> Tool calls -> Mid-turn Steering -> Repeat ===
   private async runInnerLoop(
     signal: AbortSignal,
+    turn: { task?: string; turnIndex?: number } = {},
   ): Promise<{ stopReason: StopReason; usage?: TokenUsage }> {
     const { eventBus, sessionId } = this.deps;
     const maxSteps =
@@ -211,8 +228,18 @@ export class AgentLoop {
     let lastStopReason: StopReason = "stop";
     let totalToolCalls = 0;
     let consecutiveToolErrors = 0;
+    let stepsCompleted = 0;
+
+    // Cumulative work log for the resume checkpoint (reset each turn).
+    const completedToolCalls: ProgressToolCall[] = [];
+    let executedToolCalls = 0;
+    let failedToolCalls = 0;
+    let pendingToolCalls: ProgressToolCall[] = [];
 
     for (let step = 0; maxSteps === 0 || step < maxSteps; step++) {
+      stepsCompleted = step + 1;
+      // Pending calls only describe the step that was cut short.
+      pendingToolCalls = [];
       if (signal.aborted) {
         return { stopReason: "aborted", usage: aggregateUsage };
       }
@@ -414,13 +441,15 @@ export class AgentLoop {
           }
 
           if (signal.aborted) {
-            toolResults.push({
+            const skippedResult: ToolResultContentBlock = {
               type: "tool_result",
               toolCallId: tc.id,
               toolName: tc.name,
               content: "Skipped: execution aborted by user.",
               isError: true,
-            });
+            };
+            toolResults.push(skippedResult);
+            pendingToolCalls.push(toProgressToolCall(tc, undefined, { skipReason: "aborted" }));
             i++;
             continue;
           }
@@ -434,6 +463,9 @@ export class AgentLoop {
               content: `Skipped: reached maximum tool calls per turn (${maxToolCalls}).`,
               isError: true,
             });
+            pendingToolCalls.push(
+              toProgressToolCall(tc, undefined, { skipReason: "tool call limit reached" }),
+            );
             i++;
             continue;
           }
@@ -446,6 +478,9 @@ export class AgentLoop {
               content: `Skipped: circuit breaker triggered after ${consecutiveToolErrors} consecutive tool errors.`,
               isError: true,
             });
+            pendingToolCalls.push(
+              toProgressToolCall(tc, undefined, { skipReason: "circuit breaker" }),
+            );
             i++;
             continue;
           }
@@ -459,6 +494,9 @@ export class AgentLoop {
               content: "Skipped because user sent a mid-turn steering message.",
               isError: true,
             });
+            pendingToolCalls.push(
+              toProgressToolCall(tc, undefined, { skipReason: "superseded by steering" }),
+            );
             i++;
             continue;
           }
@@ -482,8 +520,14 @@ export class AgentLoop {
                 signal,
                 maxParallelTools,
               );
-              for (const resultBlock of batchResults) {
+              for (let b = 0; b < batchResults.length; b++) {
+                const resultBlock = batchResults[b];
+                if (!resultBlock) continue;
+                const batchCall = batch[b];
                 toolResults.push(resultBlock);
+                executedToolCalls++;
+                if (resultBlock.isError) failedToolCalls++;
+                if (batchCall) completedToolCalls.push(toProgressToolCall(batchCall, resultBlock));
                 if (resultBlock.isError) {
                   consecutiveToolErrors++;
                   if (maxConsecutiveErrors > 0 && consecutiveToolErrors >= maxConsecutiveErrors) {
@@ -509,6 +553,9 @@ export class AgentLoop {
           totalToolCalls++;
           const resultBlock = await this.executeSingleTool(tc, signal);
           toolResults.push(resultBlock);
+          executedToolCalls++;
+          if (resultBlock.isError) failedToolCalls++;
+          completedToolCalls.push(toProgressToolCall(tc, resultBlock));
 
           if (resultBlock.isError) {
             consecutiveToolErrors++;
@@ -545,6 +592,17 @@ export class AgentLoop {
             message: `Reached maximum tool calls per turn (${maxToolCalls}). Stopping turn.`,
             timestamp: new Date().toISOString(),
           });
+          await this.persistProgressCheckpoint({
+            reason: "max-tool-calls",
+            limit: maxToolCalls,
+            task: turn.task ?? "",
+            turnIndex: turn.turnIndex,
+            steps: stepsCompleted,
+            toolCalls: executedToolCalls,
+            toolErrors: failedToolCalls,
+            completed: completedToolCalls,
+            pending: pendingToolCalls,
+          });
           return { stopReason: "length", usage: aggregateUsage };
         }
 
@@ -554,6 +612,17 @@ export class AgentLoop {
             sessionId,
             message: `Circuit breaker triggered: ${consecutiveToolErrors} consecutive tool errors. Stopping turn.`,
             timestamp: new Date().toISOString(),
+          });
+          await this.persistProgressCheckpoint({
+            reason: "tool-error-circuit-breaker",
+            limit: maxConsecutiveErrors,
+            task: turn.task ?? "",
+            turnIndex: turn.turnIndex,
+            steps: stepsCompleted,
+            toolCalls: executedToolCalls,
+            toolErrors: failedToolCalls,
+            completed: completedToolCalls,
+            pending: pendingToolCalls,
           });
           return { stopReason: "error", usage: aggregateUsage };
         }
@@ -584,7 +653,67 @@ export class AgentLoop {
       message: `Reached maximum inner loop steps (${maxSteps}). Stopping turn.`,
       timestamp: new Date().toISOString(),
     });
+    await this.persistProgressCheckpoint({
+      reason: "max-inner-steps",
+      limit: maxSteps,
+      task: turn.task ?? "",
+      turnIndex: turn.turnIndex,
+      steps: stepsCompleted,
+      toolCalls: executedToolCalls,
+      toolErrors: failedToolCalls,
+      completed: completedToolCalls,
+      pending: pendingToolCalls,
+    });
     return { stopReason: "length", usage: aggregateUsage };
+  }
+
+  /**
+   * Records where the turn got to before a limit cut it short, so the next turn can resume
+   * instead of blindly redoing (or dropping) the remaining work.
+   *
+   * Best effort by design: failing to write the checkpoint must never change the stop reason
+   * or throw out of the loop.
+   */
+  private async persistProgressCheckpoint(
+    partial: Omit<ProgressCheckpoint, "createdAt"> & { reason: ProgressCheckpointReason },
+  ): Promise<void> {
+    if (this.deps.progressCheckpoint === false) return;
+    // Nothing was attempted yet: a checkpoint would only add noise.
+    if (partial.steps === 0 && partial.toolCalls === 0 && partial.pending.length === 0) return;
+
+    try {
+      const checkpoint: ProgressCheckpoint = {
+        ...partial,
+        createdAt: new Date().toISOString(),
+      };
+      const text = formatProgressCheckpoint(checkpoint);
+      const message = createUserMessage(randomUUID(), text, {
+        kind: PROGRESS_CHECKPOINT_KIND,
+        reason: checkpoint.reason,
+        limit: checkpoint.limit,
+        steps: checkpoint.steps,
+        toolCalls: checkpoint.toolCalls,
+        toolErrors: checkpoint.toolErrors,
+        pendingCount: checkpoint.pending.length,
+        completedCount: checkpoint.completed.length,
+      });
+      await this.deps.onPersistMessage(message);
+      this.deps.eventBus.emit({
+        type: "progress_checkpoint",
+        sessionId: this.deps.sessionId,
+        reason: checkpoint.reason,
+        limit: checkpoint.limit,
+        steps: checkpoint.steps,
+        toolCalls: checkpoint.toolCalls,
+        toolErrors: checkpoint.toolErrors,
+        completedCount: checkpoint.completed.length,
+        pendingCount: checkpoint.pending.length,
+        message: text,
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      // A checkpoint is a convenience; never let it break the turn.
+    }
   }
 
   private async injectSteeringMessages(skippedToolCalls: number): Promise<void> {

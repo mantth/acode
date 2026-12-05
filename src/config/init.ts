@@ -84,6 +84,28 @@ export function buildDefaultConfigTemplate(
     },
     mcpServers: {},
     plugins: [],
+    selfCheck: {
+      enabled: true,
+      // Empty array auto-detects `typecheck` / `lint` / `test` scripts from package.json.
+      commands: [],
+      requireForMerge: true,
+    },
+    // Per-session JSONL execution traces powering the `trace_summary` tool.
+    trace: {
+      enabled: true,
+    },
+    // Offline eval suites: opt-in because each run spends real tokens.
+    evals: {
+      enabled: false,
+      suites: ["evals/smoke.json"],
+      // Set true to also run the suites as a worktree merge gate.
+      requireForMerge: false,
+      minPassRate: 1,
+    },
+    // "shared" = one acode.db for all workspaces; "workspace" = one per workspace data dir.
+    storage: {
+      dbScope: "shared",
+    },
   };
 
   // Validate against schema to guarantee the generated config is always loadable

@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export interface WorkspaceContext {
@@ -10,6 +18,102 @@ export interface WorkspaceContext {
   sessionsDir: string;
   scratchRootDir: string;
   dbPath: string;
+}
+
+/** Where the SQLite index for a workspace lives. */
+export type DbScope = "shared" | "workspace";
+
+/** Small manifest written into each workspace data dir so workspaces stay discoverable. */
+export const WORKSPACE_MANIFEST_FILE = "workspace.json";
+
+export interface WorkspaceManifest {
+  workspaceId: string;
+  workspaceRoot: string;
+  createdAt: string;
+}
+
+/**
+ * Resolves the SQLite path for a workspace.
+ *
+ * `shared` keeps one index for every workspace (rows are partitioned by `workspace_id`), which
+ * is what a single project needs and keeps the cross-workspace views working. `workspace` gives
+ * each workspace its own file so an experimental checkout — or an agent iterating on its own
+ * harness — cannot migrate or pollute another workspace's schema and global memories.
+ */
+export function resolveWorkspaceDbPath(params: {
+  workspaceDataDir: string;
+  homeDir: string;
+  dbScope?: DbScope;
+}): string {
+  return params.dbScope === "workspace"
+    ? join(params.workspaceDataDir, "acode.db")
+    : join(params.homeDir, "acode.db");
+}
+
+/**
+ * Copies the legacy shared index into a newly separated per-workspace location, once.
+ *
+ * The copy is a whole-file copy: every row is already partitioned by `workspace_id`, so this is
+ * lossless and keeps historical sessions queryable from the new file.
+ */
+export function migrateLegacyDb(params: { legacyPath: string; targetPath: string }): {
+  migrated: boolean;
+} {
+  const { legacyPath, targetPath } = params;
+  if (resolve(legacyPath) === resolve(targetPath)) return { migrated: false };
+  if (existsSync(targetPath)) return { migrated: false };
+  if (!existsSync(legacyPath)) return { migrated: false };
+  try {
+    mkdirSync(dirname(targetPath), { recursive: true });
+    copyFileSync(legacyPath, targetPath);
+    return { migrated: true };
+  } catch {
+    // A failed migration must not stop the agent from starting; it will begin with an empty index.
+    return { migrated: false };
+  }
+}
+
+function writeWorkspaceManifest(dataDir: string, manifest: WorkspaceManifest): void {
+  const file = join(dataDir, WORKSPACE_MANIFEST_FILE);
+  try {
+    if (existsSync(file)) {
+      const existing = JSON.parse(readFileSync(file, "utf8")) as WorkspaceManifest;
+      // Keep the original createdAt so the manifest reflects first use, not latest open.
+      if (existing.workspaceId === manifest.workspaceId) return;
+    }
+    writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  } catch {
+    // Manifest is a discovery convenience only.
+  }
+}
+
+/**
+ * Lists workspace manifests under a home dir. Lets the GUI enumerate workspaces even when each
+ * workspace keeps its own database (and is therefore not visible in the shared index).
+ */
+export function discoverWorkspaceManifests(homeDir: string): WorkspaceManifest[] {
+  const root = join(resolve(homeDir), "workspaces");
+  if (!existsSync(root)) return [];
+  let entries: string[];
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+  const found: WorkspaceManifest[] = [];
+  for (const name of entries) {
+    const file = join(root, name, WORKSPACE_MANIFEST_FILE);
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as WorkspaceManifest;
+      if (parsed?.workspaceId && parsed?.workspaceRoot) found.push(parsed);
+    } catch {
+      // Skip a corrupt manifest rather than failing discovery.
+    }
+  }
+  return found;
 }
 
 export interface ScopedPathInspection {
@@ -28,17 +132,41 @@ export function computeWorkspaceId(workspaceRoot: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
-export function createWorkspaceContext(workspaceRoot: string, homeDir: string): WorkspaceContext {
+export function createWorkspaceContext(
+  workspaceRoot: string,
+  homeDir: string,
+  options: { dbScope?: DbScope } = {},
+): WorkspaceContext {
   const normalizedRoot = resolve(workspaceRoot);
   const normalizedHome = resolve(homeDir);
   const workspaceId = computeWorkspaceId(normalizedRoot);
   const workspaceDataDir = join(normalizedHome, "workspaces", workspaceId);
   const sessionsDir = join(workspaceDataDir, "sessions");
   const scratchRootDir = join(workspaceDataDir, "scratch");
-  const dbPath = join(normalizedHome, "acode.db");
 
   mkdirSync(sessionsDir, { recursive: true });
   mkdirSync(scratchRootDir, { recursive: true });
+
+  const dbPath = resolveWorkspaceDbPath({
+    workspaceDataDir,
+    homeDir: normalizedHome,
+    dbScope: options.dbScope,
+  });
+
+  // With `workspace` scope each workspace owns its index; seed it from the legacy shared file so
+  // switching scopes never drops history.
+  if (options.dbScope === "workspace") {
+    migrateLegacyDb({
+      legacyPath: join(normalizedHome, "acode.db"),
+      targetPath: dbPath,
+    });
+  }
+
+  writeWorkspaceManifest(workspaceDataDir, {
+    workspaceId,
+    workspaceRoot: normalizedRoot,
+    createdAt: new Date().toISOString(),
+  });
 
   return {
     workspaceId,

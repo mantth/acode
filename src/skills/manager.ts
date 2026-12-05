@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import {
   type DiscoverSkillsOptions,
   discoverSkills,
@@ -34,6 +35,19 @@ export class SkillManager {
 
   list(): SkillMetadata[] {
     return [...this.skills.values()];
+  }
+
+  /**
+   * Directories where agent-authored skills are written, keyed by scope.
+   *
+   * Workspace scope is the default so a learned procedure stays with the project that
+   * taught it; global scope is for workflows the user wants everywhere.
+   */
+  authoringRoots(): { workspace: string; global: string } {
+    return {
+      workspace: join(resolve(this.options.workspaceRoot), ".acode", "skills"),
+      global: join(resolve(this.options.homeDir), "skills"),
+    };
   }
 
   get(name: string): SkillMetadata | undefined {

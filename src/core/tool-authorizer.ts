@@ -28,8 +28,37 @@ export interface ToolAuthorizationResult {
 
 export type ToolApprovalHandler = (req: ToolApprovalRequest) => Promise<ToolApprovalDecision>;
 
-const PATH_SCOPED_FILE_TOOLS = new Set(["read", "write", "edit", "grep", "glob"]);
-const WRITE_FILE_TOOLS = new Set(["write", "edit"]);
+const PATH_SCOPED_FILE_TOOLS = new Set([
+  "read",
+  "write",
+  "edit",
+  "grep",
+  "glob",
+  "skill_write",
+  "skill_delete",
+]);
+const WRITE_FILE_TOOLS = new Set(["write", "edit", "skill_write", "skill_delete"]);
+
+/**
+ * Tools whose filesystem target is derived from semantic args instead of a `path` argument.
+ *
+ * `skill_write` with `scope: "global"` writes outside the workspace, so the outside-workspace
+ * guard must see the resolved path; otherwise a global skill write would silently bypass the
+ * `outsideWorkspaceWrite` policy that every other file tool has to satisfy.
+ */
+function derivedTargetPath(
+  req: ToolApprovalRequest,
+  workspaceRoot: string,
+  homeDir: string,
+): string {
+  if (req.toolName !== "skill_write" && req.toolName !== "skill_delete") return "";
+  const name = typeof req.args.name === "string" ? req.args.name.trim() : "";
+  if (!name) return "";
+  const scope = req.args.scope === "global" ? "global" : "workspace";
+  const root =
+    scope === "global" ? join(homeDir, "skills") : join(workspaceRoot, ".acode", "skills");
+  return join(root, name);
+}
 
 /**
  * Unified tool authorization pipeline shared by SessionRuntime and SubAgentManager:
@@ -289,7 +318,10 @@ export class ToolAuthorizer {
     const workspace = this.workspace;
     if (!workspace) return null;
 
-    const rawPath = typeof req.args.path === "string" ? req.args.path.trim() : "";
+    const rawPath =
+      typeof req.args.path === "string" && req.args.path.trim()
+        ? req.args.path.trim()
+        : derivedTargetPath(req, workspace.workspaceRoot, workspace.homeDir);
     if (!rawPath) return null;
 
     const perms = this.getEffectivePermissions();
