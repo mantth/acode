@@ -18,6 +18,8 @@
     "build:backend": "tsc -p tsconfig.build.json",
     "build:desktop-backend": "vite build --config vite.config.desktop-backend.ts",
     "build:gui": "vite build --config vite.config.gui.ts",
+    "build:sidecar": "node scripts/prepare-sidecar.mjs",
+    "build:desktop-prep": "pnpm build && pnpm build:sidecar",
     "build": "pnpm build:backend && pnpm build:desktop-backend && pnpm build:gui",
     "tauri": "tauri",
     "dev:desktop": "tauri dev",

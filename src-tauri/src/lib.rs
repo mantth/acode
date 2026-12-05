@@ -99,13 +99,37 @@ fn resolve_cli_entry(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Err("Could not locate dist/desktop-backend.mjs or dist/cli.js. Run `pnpm build` first.".to_string())
 }
 
+fn resolve_node_bin() -> PathBuf {
+    // 1. Explicit override via ACODE_NODE_BIN
+    if let Ok(custom) = std::env::var("ACODE_NODE_BIN") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return normalize_node_path(PathBuf::from(trimmed));
+        }
+    }
+
+    // 2. Bundled Tauri externalBin sidecar placed next to the main executable
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let sidecar_name = if cfg!(windows) { "node.exe" } else { "node" };
+            let candidate = normalize_node_path(exe_dir.join(sidecar_name));
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+
+    // 3. Fallback to system PATH
+    PathBuf::from("node")
+}
+
 fn spawn_acode_backend(
     app: &tauri::AppHandle,
     port: u16,
     stderr_log: Arc<Mutex<String>>,
 ) -> Result<Child, String> {
     let cli_entry = resolve_cli_entry(app)?;
-    let node_bin = std::env::var("ACODE_NODE_BIN").unwrap_or_else(|_| "node".to_string());
+    let node_bin = resolve_node_bin();
 
     let mut cmd = Command::new(&node_bin);
     cmd.arg(&cli_entry)
@@ -131,9 +155,12 @@ fn spawn_acode_backend(
         }
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to launch acode backend via `{node_bin}`: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "Failed to launch acode backend via `{}`: {e}",
+            node_bin.display()
+        )
+    })?;
 
     if let Some(stderr) = child.stderr.take() {
         thread::spawn(move || {

@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "identifier": "dev.acode.desktop",
   "build": {
-    "beforeDevCommand": "pnpm build",
-    "beforeBuildCommand": "pnpm build",
+    "beforeDevCommand": "pnpm build:desktop-prep",
+    "beforeBuildCommand": "pnpm build:desktop-prep",
     "frontendDist": "loading"
   },
   "app": {
@@ -29,6 +29,7 @@
     "active": true,
     "targets": "all",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "externalBin": ["binaries/node"],
     "resources": {
       "../dist": "dist"
     }
