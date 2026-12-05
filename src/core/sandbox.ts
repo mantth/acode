@@ -456,37 +456,48 @@ function decodeXmlEntities(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
+/** Strips ANSI CSI (colors/cursor) and OSC sequences so raw terminal styling never reaches UIs/LLM. */
+export function stripAnsiSequences(text: string): string {
+  if (!text.includes("\x1b")) return text;
+  return (
+    text
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI escape stripping
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional OSC escape stripping
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+  );
+}
+
 function decodeClixmlEscapes(text: string): string {
-  const decoded = text
+  return text
     .replace(/_x000D__x000A_/gi, "\n")
     .replace(/_x000A_/gi, "\n")
     .replace(/_x000D_/gi, "")
     .replace(/_x0009_/gi, "\t")
     .replace(/_x001B_/gi, "\x1b");
-  // Strip ANSI CSI color/formatting sequences emitted by PowerShell error rendering
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI CSI escape stripping
-  return decoded.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 }
 
 /**
  * Unwraps PowerShell CLIXML stderr blocks (`#< CLIXML\n<Objs ...><S S="Error">...</S></Objs>`)
- * into clean, readable plain text. No-op when input does not contain CLIXML.
+ * into clean, readable plain text, and always strips ANSI escape sequences.
  */
 export function cleanPowerShellClixml(raw: string): string {
-  if (!raw.includes("#< CLIXML")) return raw;
+  if (!raw.includes("#< CLIXML")) return stripAnsiSequences(raw);
 
-  return raw
-    .replace(/#< CLIXML\r?\n?<Objs\b[\s\S]*?<\/Objs>/g, (block) => {
-      const parts: string[] = [];
-      const stringTagRe = /<S(?:\s+S="[^"]*")?>([\s\S]*?)<\/S>/g;
-      for (const match of block.matchAll(stringTagRe)) {
-        const inner = match[1] ?? "";
-        parts.push(decodeClixmlEscapes(decodeXmlEntities(inner)));
-      }
-      if (parts.length === 0) return "";
-      return parts.join("").trimEnd();
-    })
-    .replace(/#< CLIXML\r?\n?/g, "");
+  return stripAnsiSequences(
+    raw
+      .replace(/#< CLIXML\r?\n?<Objs\b[\s\S]*?<\/Objs>/g, (block) => {
+        const parts: string[] = [];
+        const stringTagRe = /<S(?:\s+S="[^"]*")?>([\s\S]*?)<\/S>/g;
+        for (const match of block.matchAll(stringTagRe)) {
+          const inner = match[1] ?? "";
+          parts.push(decodeClixmlEscapes(decodeXmlEntities(inner)));
+        }
+        if (parts.length === 0) return "";
+        return stripAnsiSequences(parts.join("")).trimEnd();
+      })
+      .replace(/#< CLIXML\r?\n?/g, ""),
+  );
 }
 
 function quoteWindowsCmdArg(arg: string): string {

@@ -327,7 +327,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
             const remaining = MAX_STREAMED_UPDATE_CHARS - streamedChars;
             const piece = text.length <= remaining ? text : text.slice(0, remaining);
             streamedChars += piece.length;
-            ctx.emitUpdate(piece);
+            ctx.emitUpdate(cleanPowerShellClixml(piece));
           }
         };
 

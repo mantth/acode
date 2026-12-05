@@ -35,14 +35,20 @@ export function buildMxcShellGuidance(shell: "pwsh" | "powershell" | "git-bash" 
 - Commands run inside the Windows MXC sandbox using **PowerShell** (\`pwsh.exe\` when installed, otherwise \`powershell.exe\`, via \`-EncodedCommand\`), NOT Linux bash.
 - Use PowerShell syntax (e.g. \`Get-ChildItem\`, \`Get-Content\`, \`$env:VAR\`, \`;\` to chain commands) instead of POSIX bash syntax (\`export\`, \`sed\`, \`awk\`, heredocs \`<<EOF\`).
 - When deleting files or directories inside the MXC sandbox, use \`[System.IO.File]::Delete("path")\` or \`[System.IO.Directory]::Delete("path", $true)\` instead of \`Remove-Item\`, because \`Remove-Item\` probes the drive root and may fail with \`Access to the path 'X:\\' is denied\`.
+- Do NOT pipe into POSIX utilities that do not exist in PowerShell (\`head\`, \`tail\`, \`wc\`, \`sed\`, \`awk\`). A closed pipe fails with "ResourceUnavailable / pipe is being closed". Use \`Select-Object -First N\` / \`-Last N\`, \`Measure-Object\`, \`Select-String\`, or tool-native limits like \`git --no-pager log -n 20\`.
 - For reading, searching, and editing files, ALWAYS prefer the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`).`;
   }
   return `## Windows MXC Sandbox Shell
 - Commands run inside the Windows MXC sandbox using **Windows PowerShell** (\`powershell.exe -EncodedCommand\`), NOT Linux bash.
 - Use PowerShell syntax (e.g. \`Get-ChildItem\`, \`Get-Content\`, \`$env:VAR\`, \`;\` to chain commands) instead of POSIX bash syntax (\`export\`, \`sed\`, \`awk\`, \`&&\` in Windows PowerShell 5.1, heredocs \`<<EOF\`).
 - When deleting files or directories inside the MXC sandbox, use \`[System.IO.File]::Delete("path")\` or \`[System.IO.Directory]::Delete("path", $true)\` instead of \`Remove-Item\`, because \`Remove-Item\` probes the drive root and may fail with \`Access to the path 'X:\\' is denied\`.
+- Do NOT pipe into POSIX utilities that do not exist in PowerShell (\`head\`, \`tail\`, \`wc\`, \`sed\`, \`awk\`). A closed pipe fails with "ResourceUnavailable / pipe is being closed". Use \`Select-Object -First N\` / \`-Last N\`, \`Measure-Object\`, \`Select-String\`, or tool-native limits like \`git --no-pager log -n 20\`.
 - For reading, searching, and editing files, ALWAYS prefer the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`).`;
 }
+
+export const WINDOWS_POWERSHELL_GUIDANCE = `## Windows Shell Notes
+- On Windows the \`bash\` tool runs PowerShell/cmd, not POSIX bash. Do NOT pipe into \`head\`, \`tail\`, \`wc\`, \`sed\`, or \`awk\`: they usually do not exist and a closed pipe fails with "ResourceUnavailable / pipe is being closed".
+- Use \`Select-Object -First N\` / \`-Last N\`, \`Measure-Object\`, \`Select-String\`, or tool-native limits such as \`git --no-pager log -n 20\`, and prefer built-in file tools (\`read\`, \`glob\`, \`grep\`) for file content.`;
 
 export interface BuiltContext {
   systemPrompt: string;
@@ -123,7 +129,11 @@ export class ContextBuilder {
           text: buildMxcShellGuidance(input.config.sandbox.mxcShell ?? "pwsh"),
           cacheable: true,
         });
+      } else if (process.platform === "win32") {
+        systemSegments.push({ text: WINDOWS_POWERSHELL_GUIDANCE, cacheable: true });
       }
+    } else if (process.platform === "win32") {
+      systemSegments.push({ text: WINDOWS_POWERSHELL_GUIDANCE, cacheable: true });
     }
 
     // 1. Cacheable workspace/global instructions (AGENTS.md / CLAUDE.md)
