@@ -118,7 +118,8 @@ body,
   color: var(--text-primary);
   font-family:
     "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei", sans-serif;
   font-size: 14px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
@@ -137,7 +138,7 @@ pre,
 .mono {
   font-family:
     "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC",
-    "Microsoft YaHei", monospace;
+    "Microsoft YaHei", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", monospace;
 }
 
 /* Workbench Shell */

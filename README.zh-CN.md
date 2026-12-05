@@ -69,6 +69,10 @@ pnpm test
 export OPENAI_API_KEY="sk-..."
 pnpm dev
 
+# 自动初始化生成 config.json（默认 .acode/config.json，加 --global 生成 ~/.acode/config.json）
+pnpm dev init
+pnpm dev init --global --provider deepseek --lang zh
+
 # 使用中文界面与指定权限模式启动
 pnpm dev --lang zh --permission-mode auto-edit
 

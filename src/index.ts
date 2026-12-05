@@ -1,5 +1,12 @@
 export { runCli } from "./cli.js";
 export {
+  buildDefaultConfigTemplate,
+  type InitConfigOptions,
+  type InitConfigResult,
+  initConfig,
+  resolveInitConfigPath,
+} from "./config/init.js";
+export {
   BUILTIN_PROVIDERS,
   type LoadConfigOptions,
   loadConfig,

@@ -1,0 +1,118 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import type { PermissionMode, ThinkingLevel } from "../core/types.js";
+import type { Locale } from "../i18n/index.js";
+import { BUILTIN_PROVIDERS, resolveHomeDir } from "./loader.js";
+import { AgentConfigSchema } from "./types.js";
+
+const DEFAULT_MODELS_BY_PROVIDER: Record<string, string> = {
+  openai: "gpt-4o",
+  "openai-compat": "gpt-4o",
+  "openai-responses": "gpt-5",
+  deepseek: "deepseek-chat",
+  openrouter: "openai/gpt-4o",
+  ollama: "qwen2.5-coder:14b",
+  anthropic: "claude-sonnet-4-20250514",
+  gemini: "gemini-2.5-pro",
+};
+
+export interface InitConfigOptions {
+  workspaceRoot?: string;
+  homeDir?: string;
+  configPath?: string;
+  global?: boolean;
+  force?: boolean;
+  provider?: string;
+  model?: string;
+  baseUrl?: string;
+  locale?: Locale;
+  permissionMode?: PermissionMode;
+  frontend?: string;
+  thinkingLevel?: ThinkingLevel;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface InitConfigResult {
+  filePath: string;
+  created: boolean;
+  overwritten: boolean;
+  config: Record<string, unknown>;
+}
+
+export function resolveInitConfigPath(options: InitConfigOptions = {}): string {
+  const env = options.env ?? process.env;
+  if (options.configPath) {
+    return resolve(options.configPath);
+  }
+  if (options.global) {
+    return join(resolveHomeDir(options.homeDir, env), "config.json");
+  }
+  const workspaceRoot = resolve(options.workspaceRoot ?? process.cwd());
+  return join(workspaceRoot, ".acode", "config.json");
+}
+
+export function buildDefaultConfigTemplate(
+  options: InitConfigOptions = {},
+): Record<string, unknown> {
+  const providerName = options.provider?.trim() || "openai";
+  const builtin = BUILTIN_PROVIDERS[providerName];
+  const defaultModel =
+    options.model?.trim() || DEFAULT_MODELS_BY_PROVIDER[providerName] || "gpt-4o";
+
+  const providerBlock: Record<string, unknown> = {
+    protocol: builtin?.protocol ?? "openai-compat",
+  };
+  if (builtin?.apiKeyEnv) {
+    providerBlock.apiKeyEnv = builtin.apiKeyEnv;
+  } else if (providerName !== "ollama") {
+    providerBlock.apiKeyEnv = "OPENAI_API_KEY";
+  }
+  const resolvedBaseUrl = options.baseUrl?.trim() || builtin?.baseUrl;
+  if (resolvedBaseUrl) {
+    providerBlock.baseUrl = resolvedBaseUrl;
+  }
+
+  const template: Record<string, unknown> = {
+    defaultProvider: providerName,
+    defaultModel,
+    frontend: options.frontend?.trim() || "tui",
+    locale: options.locale ?? "en",
+    permissionMode: options.permissionMode ?? "default",
+    thinkingLevel: options.thinkingLevel ?? "off",
+    providers: {
+      [providerName]: providerBlock,
+    },
+    mcpServers: {},
+    plugins: [],
+  };
+
+  // Validate against schema to guarantee the generated config is always loadable
+  AgentConfigSchema.parse(template);
+
+  return template;
+}
+
+export function initConfig(options: InitConfigOptions = {}): InitConfigResult {
+  const filePath = resolveInitConfigPath(options);
+  const template = buildDefaultConfigTemplate(options);
+  const alreadyExists = existsSync(filePath);
+
+  if (alreadyExists && !options.force) {
+    return {
+      filePath,
+      created: false,
+      overwritten: false,
+      config: template,
+    };
+  }
+
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(template, null, 2)}\n`, "utf8");
+
+  return {
+    filePath,
+    created: !alreadyExists,
+    overwritten: alreadyExists,
+    config: template,
+  };
+}

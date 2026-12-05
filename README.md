@@ -64,6 +64,10 @@ Configure an API key (or copy `.env.example`) and run the interactive TUI:
 export OPENAI_API_KEY="sk-..."
 pnpm dev
 
+# Initialize a starter config.json (.acode/config.json or ~/.acode/config.json with --global)
+pnpm dev init
+pnpm dev init --global --provider deepseek --lang zh
+
 # Launch with Chinese UI and auto-edit permission mode
 pnpm dev --lang zh --permission-mode auto-edit
 

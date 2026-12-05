@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { initConfig } from "./config/init.js";
 import { loadConfig } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
 import { createRuntimeContainer } from "./core/runtime-container.js";
@@ -18,6 +19,7 @@ import { createGuiPlugin } from "./ui/gui/gui-plugin.js";
 import { defaultTuiPlugin } from "./ui/tui/tui-plugin.js";
 
 interface CliArgs {
+  command?: "init";
   provider?: string;
   model?: string;
   thinking?: ThinkingLevel;
@@ -30,6 +32,8 @@ interface CliArgs {
   host?: string;
   port?: number;
   configPath?: string;
+  global?: boolean;
+  force?: boolean;
   plugins: string[];
   printPrompt?: string;
   autoApprove?: boolean;
@@ -102,8 +106,14 @@ function parseCliArgs(argv: string[]): CliArgs {
       if (spec) args.plugins.push(spec);
     } else if ((token === "--config" || token === "-c") && argv[i + 1]) {
       args.configPath = argv[++i];
+    } else if (token === "--global" || token === "-g") {
+      args.global = true;
+    } else if (token === "--force" || token === "-f") {
+      args.force = true;
     } else if ((token === "--print" || token === "-p") && argv[i + 1]) {
       args.printPrompt = argv[++i];
+    } else if (token === "init" && !args.command && !args.printPrompt) {
+      args.command = "init";
     } else if (!token.startsWith("-") && !args.printPrompt) {
       args.printPrompt = token;
     }
@@ -117,6 +127,7 @@ function printHelp(locale: Locale = "en"): void {
 
 用法:
   acode [选项] [提示词]
+  acode init [选项]            初始化生成 config.json（默认 .acode/config.json）
 
 选项:
   -p, --print <prompt>         以无头打印模式运行单次提示并退出
@@ -132,7 +143,9 @@ function printHelp(locale: Locale = "en"): void {
       --permission-mode <mode> 权限模式 (default | read-only | auto-edit | full-auto; 也可通过 ACODE_PERMISSION_MODE 设置)
       --host <host>            GUI 服务监听地址 (默认: 127.0.0.1)
       --port <port>            GUI 服务监听端口 (默认: 3789)
-  -c, --config <path>          额外配置文件 JSON 路径
+  -c, --config <path>          额外配置文件 JSON 路径（init 时作为输出路径）
+  -g, --global                 配合 init 使用，生成全局配置 ~/.acode/config.json
+  -f, --force                  配合 init 使用，覆盖已存在的 config.json
   -y, --auto-approve           等同于 --permission-mode full-auto，自动批准所有工具调用
   -v, --version                显示版本号
   -h, --help                   显示此帮助信息`);
@@ -143,6 +156,7 @@ function printHelp(locale: Locale = "en"): void {
 
 Usage:
   acode [options] [prompt]
+  acode init [options]         Initialize a starter config.json (default: .acode/config.json)
 
 Options:
   -p, --print <prompt>         Run a single prompt in headless print mode and exit
@@ -158,7 +172,9 @@ Options:
       --permission-mode <mode> Permission mode (default | read-only | auto-edit | full-auto; also via ACODE_PERMISSION_MODE)
       --host <host>            Bind host for GUI server (default: 127.0.0.1)
       --port <port>            Listen port for GUI server (default: 3789)
-  -c, --config <path>          Additional config JSON file path
+  -c, --config <path>          Additional config JSON file path (or output path for init)
+  -g, --global                 With init: create global config at ~/.acode/config.json
+  -f, --force                  With init: overwrite existing config.json
   -y, --auto-approve           Shorthand for --permission-mode full-auto (auto-approve all tool calls)
   -v, --version                Show version
   -h, --help                   Show this help message`);
@@ -176,6 +192,46 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
 
   if (parsed.version) {
     console.log("acode 0.1.0");
+    return;
+  }
+
+  if (parsed.command === "init") {
+    const cliLocale =
+      parsed.locale ?? normalizeLocale(process.env.ACODE_LANG ?? process.env.ACODE_LOCALE) ?? "en";
+    const result = initConfig({
+      workspaceRoot: parsed.cwd ?? process.cwd(),
+      configPath: parsed.configPath,
+      global: parsed.global,
+      force: parsed.force,
+      provider: parsed.provider,
+      model: parsed.model,
+      baseUrl: parsed.baseUrl,
+      locale: parsed.locale ?? cliLocale,
+      permissionMode: parsed.autoApprove ? "full-auto" : parsed.permissionMode,
+      frontend: parsed.frontend,
+      thinkingLevel: parsed.thinking,
+    });
+
+    if (!result.created && !result.overwritten) {
+      if (cliLocale === "zh") {
+        console.log(`配置文件已存在: ${result.filePath}`);
+        console.log("如需覆盖，请添加 --force (-f) 参数重新运行。");
+      } else {
+        console.log(`Config file already exists: ${result.filePath}`);
+        console.log("Re-run with --force (-f) to overwrite it.");
+      }
+      return;
+    }
+
+    if (cliLocale === "zh") {
+      console.log(
+        `${result.overwritten ? "已覆盖配置文件" : "已创建配置文件"}: ${result.filePath}`,
+      );
+    } else {
+      console.log(
+        `${result.overwritten ? "Overwrote config file" : "Created config file"}: ${result.filePath}`,
+      );
+    }
     return;
   }
 
