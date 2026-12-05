@@ -78,6 +78,7 @@ interface SidebarProps {
   onRestoreSession: (sessionId: string) => void;
   onRestoreHiddenSessions: () => void;
   onDeleteSession: (sessionId: string) => Promise<void>;
+  onDeleteProject: (workspaceId: string) => Promise<void>;
   onForkSession: () => void;
   onToggleSkill: (name: string, active: boolean) => void;
   onReloadSkills: () => void;
@@ -106,6 +107,7 @@ export function Sidebar({
   onRestoreSession,
   onRestoreHiddenSessions,
   onDeleteSession,
+  onDeleteProject,
   onForkSession,
   onToggleSkill,
   onReloadSkills,
@@ -117,6 +119,8 @@ export function Sidebar({
   const [showTrash, setShowTrash] = useState(false);
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>(readCollapsedProjects);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  const [pendingDeleteProject, setPendingDeleteProject] = useState<GuiProjectSummary | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState("");
   const [newMemContent, setNewMemContent] = useState("");
   const [newMemScope, setNewMemScope] = useState<MemoryScope>("workspace");
@@ -174,6 +178,18 @@ export function Sidebar({
       await onDeleteSession(session.sessionId);
     } finally {
       setDeletingSessionId(null);
+    }
+  };
+
+  const handleConfirmDeleteProject = async () => {
+    if (!pendingDeleteProject || deletingProjectId) return;
+    const targetId = pendingDeleteProject.workspaceId;
+    setDeletingProjectId(targetId);
+    try {
+      await onDeleteProject(targetId);
+      setPendingDeleteProject(null);
+    } finally {
+      setDeletingProjectId(null);
     }
   };
 
@@ -488,6 +504,28 @@ export function Sidebar({
                               <GitBranchIcon size={13} />
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="project-action-btn danger"
+                            title={
+                              effectiveProjects.length <= 1
+                                ? t.cannotDeleteLastProject
+                                : t.deleteProjectTitle(project.name)
+                            }
+                            aria-label={
+                              effectiveProjects.length <= 1
+                                ? t.cannotDeleteLastProject
+                                : t.deleteProjectTitle(project.name)
+                            }
+                            disabled={
+                              effectiveProjects.length <= 1 ||
+                              projectRunningCount > 0 ||
+                              deletingProjectId === project.workspaceId
+                            }
+                            onClick={() => setPendingDeleteProject(project)}
+                          >
+                            <TrashIcon size={13} />
+                          </button>
                         </div>
                       </div>
 
@@ -724,6 +762,68 @@ export function Sidebar({
           </>
         )}
       </div>
+
+      {pendingDeleteProject && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.confirmDeleteProjectTitle}
+        >
+          <button
+            type="button"
+            className="modal-backdrop-dismiss"
+            aria-label={t.cancelBtn}
+            disabled={Boolean(deletingProjectId)}
+            onClick={() => setPendingDeleteProject(null)}
+          />
+          <div className="modal-card confirm-modal-card">
+            <div className="modal-header">
+              <h3 className="modal-title">{t.confirmDeleteProjectTitle}</h3>
+              <button
+                type="button"
+                className="icon-btn compact-icon-btn"
+                title={t.cancelBtn}
+                aria-label={t.cancelBtn}
+                disabled={Boolean(deletingProjectId)}
+                onClick={() => setPendingDeleteProject(null)}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div className="modal-body confirm-modal-body">
+              <p className="confirm-modal-desc">
+                {t.confirmDeleteProjectBody(
+                  pendingDeleteProject.name,
+                  pendingDeleteProject.sessions.length,
+                )}
+              </p>
+              {pendingDeleteProject.workspaceRoot && (
+                <div className="confirm-modal-path mono">{pendingDeleteProject.workspaceRoot}</div>
+              )}
+              <p className="confirm-modal-note">{t.confirmDeleteProjectNote}</p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={Boolean(deletingProjectId)}
+                onClick={() => setPendingDeleteProject(null)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={Boolean(deletingProjectId)}
+                onClick={() => void handleConfirmDeleteProject()}
+              >
+                {deletingProjectId ? t.deleting : t.confirmDeleteBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

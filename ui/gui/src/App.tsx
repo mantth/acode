@@ -8,12 +8,15 @@ import {
   MoonIcon,
   PanelLeftIcon,
   PanelRightIcon,
+  SettingsIcon,
   SunIcon,
 } from "./components/Icons";
 import { Inspector } from "./components/Inspector";
 import { MessageList } from "./components/MessageList";
+import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
+import { WorkspaceTrustScreen } from "./components/WorkspaceTrustScreen";
 import { getGuiMessages, readStoredLocale, saveStoredLocale } from "./i18n";
 import type {
   AgentEvent,
@@ -82,6 +85,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [snapshot, setSnapshot] = useState<GuiStateSnapshot | null>(null);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
@@ -136,11 +140,13 @@ export function App() {
   const refreshState = useCallback(async () => {
     try {
       const next = await guiApi.getState();
-      activeSessionIdRef.current = next.session.sessionId;
+      const nextSid = next.session?.sessionId ?? "";
+      activeSessionIdRef.current = nextSid;
       setSnapshot((prev) => {
         // If staying on the same session and user already loaded older history, preserve the older prefix
         if (
-          prev &&
+          prev?.session &&
+          next.session &&
           prev.session.sessionId === next.session.sessionId &&
           prev.messages.length > next.messages.length
         ) {
@@ -162,9 +168,7 @@ export function App() {
       });
       setMemories(next.memories);
       setPendingApprovals(next.pendingApprovals);
-      setRunningSessionIds(
-        next.runningSessionIds ?? (next.isRunning ? [next.session.sessionId] : []),
-      );
+      setRunningSessionIds(next.runningSessionIds ?? (next.isRunning && nextSid ? [nextSid] : []));
 
       if (!initialLocaleSyncedRef.current) {
         initialLocaleSyncedRef.current = true;
@@ -181,8 +185,8 @@ export function App() {
 
       // Clean up live state for sessions that are no longer running
       const runningSet = new Set(next.runningSessionIds ?? []);
-      if (!next.isRunning && !runningSet.has(next.session.sessionId)) {
-        const sid = next.session.sessionId;
+      if (nextSid && !next.isRunning && !runningSet.has(nextSid)) {
+        const sid = nextSid;
         setDraftsBySession((prev) => {
           if (!(sid in prev)) return prev;
           const copy = { ...prev };
@@ -263,7 +267,7 @@ export function App() {
         case "agent_start":
           setRunningSessionIds((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
           setSnapshot((prev) =>
-            prev && prev.session.sessionId === sid ? { ...prev, isRunning: true } : prev,
+            prev?.session?.sessionId === sid ? { ...prev, isRunning: true } : prev,
           );
           if (activeSessionIdRef.current === sid) {
             setErrorBanner(null);
@@ -272,7 +276,7 @@ export function App() {
 
         case "turn_start":
           setSnapshot((prev) => {
-            if (!prev || prev.session.sessionId !== sid) return prev;
+            if (!prev?.session || prev.session.sessionId !== sid) return prev;
             if (prev.messages.some((m) => m.id === event.input.id)) return prev;
             return { ...prev, messages: [...prev.messages, event.input] };
           });
@@ -320,7 +324,7 @@ export function App() {
             return copy;
           });
           setSnapshot((prev) => {
-            if (!prev || prev.session.sessionId !== sid) return prev;
+            if (!prev?.session || prev.session.sessionId !== sid) return prev;
             if (prev.messages.some((m) => m.id === event.message.id)) return prev;
             return { ...prev, messages: [...prev.messages, event.message] };
           });
@@ -433,7 +437,7 @@ export function App() {
 
         case "todo_updated":
           setSnapshot((prev) =>
-            prev && prev.session.sessionId === sid ? { ...prev, todos: event.items } : prev,
+            prev?.session?.sessionId === sid ? { ...prev, todos: event.items } : prev,
           );
           break;
 
@@ -460,7 +464,7 @@ export function App() {
             return copy;
           });
           setSnapshot((prev) =>
-            prev && prev.session.sessionId === sid ? { ...prev, isRunning: false } : prev,
+            prev?.session?.sessionId === sid ? { ...prev, isRunning: false } : prev,
           );
           void refreshState();
           break;
@@ -501,7 +505,7 @@ export function App() {
     };
   }, [refreshState]);
 
-  const activeSessionId = snapshot?.session.sessionId ?? "";
+  const activeSessionId = snapshot?.session?.sessionId ?? "";
   const activeDraft = activeSessionId ? (draftsBySession[activeSessionId] ?? null) : null;
   const activeLiveTools = activeSessionId ? (liveToolsBySession[activeSessionId] ?? []) : [];
   const activeLiveSubAgents = activeSessionId
@@ -722,7 +726,8 @@ export function App() {
   const handleLoadMoreHistory = useCallback(async () => {
     if (loadingHistoryRef.current) return;
     if (!snapshot?.hasMoreHistory || snapshot.messages.length === 0) return;
-    const sid = snapshot.session.sessionId;
+    const sid = snapshot.session?.sessionId;
+    if (!sid) return;
     const oldestId = snapshot.messages[0]?.id;
     if (!oldestId) return;
 
@@ -731,7 +736,7 @@ export function App() {
     try {
       const res = await guiApi.getOlderMessages(sid, oldestId, 40);
       setSnapshot((prev) => {
-        if (!prev || prev.session.sessionId !== sid) return prev;
+        if (!prev?.session || prev.session.sessionId !== sid) return prev;
         const existingIds = new Set(prev.messages.map((m) => m.id));
         const freshOlder = res.messages.filter((m) => !existingIds.has(m.id));
         return {
@@ -835,7 +840,7 @@ export function App() {
             <span>acode</span>
           </div>
 
-          {snapshot && (
+          {snapshot?.workspaceReady && snapshot.session && (
             <WorkspaceSwitcher
               messages={uiMessages}
               workspaceRoot={snapshot.workspaceRoot}
@@ -917,6 +922,16 @@ export function App() {
 
           <button
             type="button"
+            className={`icon-btn${settingsOpen ? " active" : ""}`}
+            title={uiMessages.topbar.openSettings}
+            aria-label={uiMessages.topbar.openSettings}
+            onClick={() => setSettingsOpen(true)}
+          >
+            <SettingsIcon size={16} />
+          </button>
+
+          <button
+            type="button"
             className={`icon-btn${inspectorOpen ? " active" : ""}`}
             title={uiMessages.topbar.toggleInspector}
             onClick={() => setInspectorOpen((v) => !v)}
@@ -926,152 +941,191 @@ export function App() {
         </div>
       </header>
 
-      <div className="workbench">
-        {sidebarOpen && snapshot && (
-          <Sidebar
-            messages={uiMessages}
-            activeSessionId={snapshot.session.sessionId}
-            activeWorkspaceId={snapshot.session.workspaceId}
-            projects={snapshot.projects ?? []}
-            sessions={snapshot.sessions}
-            runningSessionIds={runningSessionIds}
-            pendingApprovals={pendingApprovals}
-            canAddProject={snapshot.canSwitchWorkspace}
-            hiddenSessionIds={hiddenSessionIds}
-            skills={snapshot.skills}
-            memories={memories}
-            mcpServers={snapshot.mcpServers}
-            onOpenAddProject={() => setProjectModalOpen(true)}
-            onCreateSession={(opts) => void handleCreateSession(opts)}
-            onSwitchSession={(id, wsId) => void handleSwitchSession(id, wsId)}
-            onHideSession={(id) => {
-              const nextHidden = hiddenSessionIds.includes(id)
-                ? hiddenSessionIds
-                : [...hiddenSessionIds, id];
-              setHiddenSessionIds(nextHidden);
-              saveHiddenSessions(nextHidden);
-              if (id === snapshot.session.sessionId) {
-                const hiddenSet = new Set(nextHidden);
-                const fallback = snapshot.sessions.find((s) => !hiddenSet.has(s.sessionId));
-                if (fallback) {
-                  void handleSwitchSession(fallback.sessionId, fallback.workspaceId);
+      {snapshot && !snapshot.workspaceReady ? (
+        <WorkspaceTrustScreen
+          locale={locale}
+          workspaces={snapshot.workspaces}
+          onTrustedWorkspace={async () => {
+            setNotices([]);
+            await refreshState();
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      ) : (
+        <div className="workbench">
+          {sidebarOpen && snapshot && snapshot.session && (
+            <Sidebar
+              messages={uiMessages}
+              activeSessionId={snapshot.session.sessionId}
+              activeWorkspaceId={snapshot.session.workspaceId}
+              projects={snapshot.projects ?? []}
+              sessions={snapshot.sessions}
+              runningSessionIds={runningSessionIds}
+              pendingApprovals={pendingApprovals}
+              canAddProject={snapshot.canSwitchWorkspace}
+              hiddenSessionIds={hiddenSessionIds}
+              skills={snapshot.skills}
+              memories={memories}
+              mcpServers={snapshot.mcpServers}
+              onOpenAddProject={() => setProjectModalOpen(true)}
+              onCreateSession={(opts) => void handleCreateSession(opts)}
+              onSwitchSession={(id, wsId) => void handleSwitchSession(id, wsId)}
+              onHideSession={(id) => {
+                const nextHidden = hiddenSessionIds.includes(id)
+                  ? hiddenSessionIds
+                  : [...hiddenSessionIds, id];
+                setHiddenSessionIds(nextHidden);
+                saveHiddenSessions(nextHidden);
+                if (id === snapshot.session?.sessionId) {
+                  const hiddenSet = new Set(nextHidden);
+                  const fallback = snapshot.sessions.find((s) => !hiddenSet.has(s.sessionId));
+                  if (fallback) {
+                    void handleSwitchSession(fallback.sessionId, fallback.workspaceId);
+                  }
                 }
-              }
-            }}
-            onRestoreSession={(id) => {
-              const nextHidden = hiddenSessionIds.filter((item) => item !== id);
-              setHiddenSessionIds(nextHidden);
-              saveHiddenSessions(nextHidden);
-            }}
-            onRestoreHiddenSessions={() => {
-              const allIds = new Set(
-                (snapshot.projects ?? []).flatMap((p) => p.sessions.map((s) => s.sessionId)),
-              );
-              const nextHidden = hiddenSessionIds.filter((id) => !allIds.has(id));
-              setHiddenSessionIds(nextHidden);
-              saveHiddenSessions(nextHidden);
-            }}
-            onDeleteSession={async (id) => {
-              try {
-                await guiApi.deleteSession(id);
+              }}
+              onRestoreSession={(id) => {
                 const nextHidden = hiddenSessionIds.filter((item) => item !== id);
                 setHiddenSessionIds(nextHidden);
                 saveHiddenSessions(nextHidden);
-                await refreshState();
-              } catch (err) {
-                setErrorBanner(err instanceof Error ? err.message : String(err));
-              }
-            }}
-            onForkSession={() => void handleForkSession()}
-            onToggleSkill={(name, active) => void handleToggleSkill(name, active)}
-            onReloadSkills={() => void handleReloadSkills()}
-            onSearchMemories={(q) => void handleSearchMemories(q)}
-            onSaveMemory={handleSaveMemory}
-            onDeleteMemory={(id) => void handleDeleteMemory(id)}
-          />
-        )}
-
-        <main className="canvas-pane">
-          <MessageList
-            uiMessages={uiMessages}
-            sessionId={activeSessionId}
-            messages={snapshot?.messages ?? []}
-            draft={activeDraft}
-            liveTools={activeLiveTools}
-            liveSubAgents={activeLiveSubAgents}
-            pendingApprovals={activePendingApprovals}
-            notices={notices}
-            isRunning={activeIsRunning}
-            hasMoreHistory={Boolean(snapshot?.hasMoreHistory)}
-            loadingHistory={loadingHistory}
-            onLoadMoreHistory={() => void handleLoadMoreHistory()}
-            onStarterPrompt={(prompt) => void handleSend(prompt)}
-            onResolveApproval={(id, dec, wl) => void handleResolveApproval(id, dec, wl)}
-            onInspectSubAgent={(id) => void handleSwitchSession(id)}
-          />
-
-          {errorBanner && (
-            <div className="error-toast" role="alert">
-              <span>{errorBanner}</span>
-              <button
-                type="button"
-                className="icon-btn compact-icon-btn"
-                title={uiMessages.common.dismiss}
-                aria-label={uiMessages.common.dismiss}
-                onClick={() => setErrorBanner(null)}
-              >
-                <CloseIcon size={13} />
-              </button>
-            </div>
-          )}
-
-          {snapshot && (
-            <Composer
-              locale={locale}
-              messages={uiMessages}
-              value={composerValue}
-              onChange={setComposerValue}
-              isRunning={activeIsRunning}
-              provider={snapshot.session.provider}
-              model={snapshot.session.model}
-              models={snapshot.models}
-              thinkingLevel={snapshot.thinkingLevel}
-              permissionMode={snapshot.permissionMode}
-              refreshingModels={refreshingModels}
-              onSend={(text, images) => void handleSend(text, images)}
-              onSteer={(text) => void handleSteer(text)}
-              onFollowUp={(text) => void handleFollowUp(text)}
-              onAbort={() => void handleAbort()}
-              onSelectModel={(prov, mod) => void handleSelectModel(prov, mod)}
-              onRefreshRemoteModels={() => void refreshRemoteModels()}
-              onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
-              onSelectPermissionMode={(mode) => void handleSelectPermissionMode(mode)}
+              }}
+              onRestoreHiddenSessions={() => {
+                const allIds = new Set(
+                  (snapshot.projects ?? []).flatMap((p) => p.sessions.map((s) => s.sessionId)),
+                );
+                const nextHidden = hiddenSessionIds.filter((id) => !allIds.has(id));
+                setHiddenSessionIds(nextHidden);
+                saveHiddenSessions(nextHidden);
+              }}
+              onDeleteSession={async (id) => {
+                try {
+                  await guiApi.deleteSession(id);
+                  const nextHidden = hiddenSessionIds.filter((item) => item !== id);
+                  setHiddenSessionIds(nextHidden);
+                  saveHiddenSessions(nextHidden);
+                  await refreshState();
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onDeleteProject={async (workspaceId) => {
+                try {
+                  const res = await guiApi.deleteWorkspace(workspaceId);
+                  if (res.deletedSessionIds.length > 0) {
+                    const deletedSet = new Set(res.deletedSessionIds);
+                    const nextHidden = hiddenSessionIds.filter((item) => !deletedSet.has(item));
+                    setHiddenSessionIds(nextHidden);
+                    saveHiddenSessions(nextHidden);
+                  }
+                  await refreshState();
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onForkSession={() => void handleForkSession()}
+              onToggleSkill={(name, active) => void handleToggleSkill(name, active)}
+              onReloadSkills={() => void handleReloadSkills()}
+              onSearchMemories={(q) => void handleSearchMemories(q)}
+              onSaveMemory={handleSaveMemory}
+              onDeleteMemory={(id) => void handleDeleteMemory(id)}
             />
           )}
-        </main>
 
-        {inspectorOpen && snapshot && (
-          <Inspector
-            messages={uiMessages}
-            conversationMessages={snapshot.messages}
-            session={snapshot.session}
-            providerDisplayName={snapshot.providerDisplayName}
-            todos={snapshot.todos ?? []}
-            subagents={snapshot.subagents}
-            tools={snapshot.tools}
-            activeWorktree={snapshot.activeWorktree ?? null}
-            temporaryExternalPaths={snapshot.temporaryExternalPaths ?? []}
-            isRunning={activeIsRunning}
-            compacting={compacting}
-            onCompact={() => void handleCompact()}
-            onSwitchSession={(id) => void handleSwitchSession(id)}
-            onMergeWorktree={handleMergeWorktree}
-            onRemoveWorktree={handleRemoveWorktree}
-            onAddExternalPath={handleAddExternalPath}
-            onRemoveExternalPath={handleRemoveExternalPath}
-          />
-        )}
-      </div>
+          <main className="canvas-pane">
+            <MessageList
+              uiMessages={uiMessages}
+              sessionId={activeSessionId}
+              messages={snapshot?.messages ?? []}
+              draft={activeDraft}
+              liveTools={activeLiveTools}
+              liveSubAgents={activeLiveSubAgents}
+              pendingApprovals={activePendingApprovals}
+              notices={notices}
+              isRunning={activeIsRunning}
+              hasMoreHistory={Boolean(snapshot?.hasMoreHistory)}
+              loadingHistory={loadingHistory}
+              onLoadMoreHistory={() => void handleLoadMoreHistory()}
+              onStarterPrompt={(prompt) => void handleSend(prompt)}
+              onResolveApproval={(id, dec, wl) => void handleResolveApproval(id, dec, wl)}
+              onInspectSubAgent={(id) => void handleSwitchSession(id)}
+            />
+
+            {errorBanner && (
+              <div className="error-toast" role="alert">
+                <span>{errorBanner}</span>
+                <button
+                  type="button"
+                  className="icon-btn compact-icon-btn"
+                  title={uiMessages.common.dismiss}
+                  aria-label={uiMessages.common.dismiss}
+                  onClick={() => setErrorBanner(null)}
+                >
+                  <CloseIcon size={13} />
+                </button>
+              </div>
+            )}
+
+            {snapshot && snapshot.session && (
+              <Composer
+                locale={locale}
+                messages={uiMessages}
+                value={composerValue}
+                onChange={setComposerValue}
+                isRunning={activeIsRunning}
+                provider={snapshot.session.provider}
+                model={snapshot.session.model}
+                models={snapshot.models}
+                thinkingLevel={snapshot.thinkingLevel}
+                permissionMode={snapshot.permissionMode}
+                refreshingModels={refreshingModels}
+                onSend={(text, images) => void handleSend(text, images)}
+                onSteer={(text) => void handleSteer(text)}
+                onFollowUp={(text) => void handleFollowUp(text)}
+                onAbort={() => void handleAbort()}
+                onSelectModel={(prov, mod) => void handleSelectModel(prov, mod)}
+                onRefreshRemoteModels={() => void refreshRemoteModels()}
+                onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
+                onSelectPermissionMode={(mode) => void handleSelectPermissionMode(mode)}
+              />
+            )}
+          </main>
+
+          {inspectorOpen && snapshot && snapshot.session && (
+            <Inspector
+              messages={uiMessages}
+              conversationMessages={snapshot.messages}
+              session={snapshot.session}
+              providerDisplayName={snapshot.providerDisplayName}
+              todos={snapshot.todos ?? []}
+              subagents={snapshot.subagents}
+              tools={snapshot.tools}
+              activeWorktree={snapshot.activeWorktree ?? null}
+              temporaryExternalPaths={snapshot.temporaryExternalPaths ?? []}
+              isRunning={activeIsRunning}
+              compacting={compacting}
+              onCompact={() => void handleCompact()}
+              onSwitchSession={(id) => void handleSwitchSession(id)}
+              onMergeWorktree={handleMergeWorktree}
+              onRemoveWorktree={handleRemoveWorktree}
+              onAddExternalPath={handleAddExternalPath}
+              onRemoveExternalPath={handleRemoveExternalPath}
+            />
+          )}
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        locale={locale}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={async (nextLocale) => {
+          if (nextLocale && nextLocale !== locale) {
+            setLocale(nextLocale);
+            saveStoredLocale(nextLocale);
+          }
+          await refreshState();
+        }}
+      />
     </div>
   );
 }

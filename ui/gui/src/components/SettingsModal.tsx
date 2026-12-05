@@ -1,0 +1,1063 @@
+import { useCallback, useEffect, useState } from "react";
+import { guiApi } from "../api/client";
+import type { GuiSettingsResponse, GuiSettingsScope, Locale } from "../types";
+import { CloseIcon, EyeIcon, PlusIcon, SaveIcon, TrashIcon } from "./Icons";
+
+type SettingsTab = "general" | "providers" | "security" | "context" | "subagents" | "json";
+
+interface SettingsModalProps {
+  open: boolean;
+  locale: Locale;
+  onClose: () => void;
+  onSaved: (nextLocale?: Locale) => Promise<void> | void;
+}
+
+const PERMISSION_POLICIES = ["allow", "ask", "deny"] as const;
+const PERMISSION_MODES = ["default", "read-only", "auto-edit", "full-auto"] as const;
+const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
+const PROVIDER_PROTOCOLS = ["openai-compat", "openai-responses", "anthropic", "gemini"] as const;
+const SANDBOX_MODES = ["off", "auto", "bwrap", "seatbelt", "docker"] as const;
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+function asString(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function asNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function getNested(
+  draft: Record<string, unknown>,
+  effective: Record<string, unknown>,
+  section: string,
+): Record<string, unknown> {
+  return {
+    ...asRecord(effective[section]),
+    ...asRecord(draft[section]),
+  };
+}
+
+export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalProps) {
+  const isZh = locale === "zh";
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [data, setData] = useState<GuiSettingsResponse | null>(null);
+
+  const [scope, setScope] = useState<GuiSettingsScope>("global");
+  const [tab, setTab] = useState<SettingsTab>("general");
+  const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [jsonText, setJsonText] = useState("{}");
+  const [selectedProvider, setSelectedProvider] = useState("openai");
+  const [newProviderName, setNewProviderName] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
+
+  const syncDraftFromData = useCallback(
+    (resp: GuiSettingsResponse, targetScope: GuiSettingsScope) => {
+      const raw = targetScope === "project" ? resp.projectConfig : resp.globalConfig;
+      const cloned = cloneJson(raw ?? {});
+      setDraft(cloned);
+      setJsonText(JSON.stringify(cloned, null, 2));
+      const effectiveDefault = asString(
+        cloned.defaultProvider ?? resp.effectiveConfig.defaultProvider,
+        "openai",
+      );
+      setSelectedProvider(effectiveDefault || "openai");
+    },
+    [],
+  );
+
+  const loadSettings = useCallback(
+    async (keepScope?: GuiSettingsScope) => {
+      setLoading(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const resp = await guiApi.getSettings();
+        setData(resp);
+        const nextScope = keepScope ?? (resp.projectExists ? "project" : "global");
+        setScope(nextScope);
+        syncDraftFromData(resp, nextScope);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [syncDraftFromData],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    void loadSettings();
+  }, [open, loadSettings]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const effective = data?.effectiveConfig ?? {};
+
+  const updateDraft = (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => {
+    setDraft((prev) => {
+      const next = updater(cloneJson(prev));
+      setJsonText(JSON.stringify(next, null, 2));
+      return next;
+    });
+    setNotice(null);
+    setError(null);
+  };
+
+  const setTopField = (key: string, value: unknown) => {
+    updateDraft((next) => {
+      if (value === undefined || value === "") {
+        delete next[key];
+      } else {
+        next[key] = value;
+      }
+      return next;
+    });
+  };
+
+  const setSectionField = (section: string, key: string, value: unknown) => {
+    updateDraft((next) => {
+      const sec = asRecord(next[section]);
+      if (value === undefined || value === "") {
+        delete sec[key];
+      } else {
+        sec[key] = value;
+      }
+      if (Object.keys(sec).length === 0) {
+        delete next[section];
+      } else {
+        next[section] = sec;
+      }
+      return next;
+    });
+  };
+
+  const setProviderField = (providerName: string, key: string, value: unknown) => {
+    updateDraft((next) => {
+      const providers = asRecord(next.providers);
+      const current = asRecord(providers[providerName]);
+      if (value === undefined || value === "") {
+        delete current[key];
+      } else {
+        current[key] = value;
+      }
+      providers[providerName] = current;
+      next.providers = providers;
+      return next;
+    });
+  };
+
+  const handleSwitchScope = (nextScope: GuiSettingsScope) => {
+    if (!data || nextScope === scope) return;
+    setScope(nextScope);
+    setError(null);
+    setNotice(null);
+    syncDraftFromData(data, nextScope);
+  };
+
+  const handleAddProvider = () => {
+    const trimmed = newProviderName.trim();
+    if (!trimmed) return;
+    updateDraft((next) => {
+      const providers = asRecord(next.providers);
+      if (!providers[trimmed]) {
+        providers[trimmed] = {
+          protocol: "openai-compat",
+          baseUrl: "",
+          apiKeyEnv: `${trimmed.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`,
+        };
+      }
+      next.providers = providers;
+      return next;
+    });
+    setSelectedProvider(trimmed);
+    setNewProviderName("");
+  };
+
+  const handleRemoveProvider = (providerName: string) => {
+    updateDraft((next) => {
+      const providers = asRecord(next.providers);
+      delete providers[providerName];
+      if (Object.keys(providers).length === 0) {
+        delete next.providers;
+      } else {
+        next.providers = providers;
+      }
+      return next;
+    });
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let payload = draft;
+      if (tab === "json") {
+        const parsed: unknown = JSON.parse(jsonText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error(isZh ? "JSON 根节点必须是一个对象" : "Root JSON must be an object");
+        }
+        payload = parsed as Record<string, unknown>;
+        setDraft(payload);
+      }
+
+      const res = await guiApi.saveSettings(scope, payload);
+      setNotice(isZh ? `已保存到 ${res.filePath}` : `Saved to ${res.filePath}`);
+      const refreshed = await guiApi.getSettings();
+      setData(refreshed);
+      syncDraftFromData(refreshed, scope);
+      const nextLocale =
+        payload.locale === "zh" || payload.locale === "en" ? (payload.locale as Locale) : undefined;
+      await onSaved(nextLocale);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const allProviderNames = Array.from(
+    new Set([
+      ...(data?.builtinProviders ?? []),
+      ...Object.keys(asRecord(effective.providers)),
+      ...Object.keys(asRecord(draft.providers)),
+    ]),
+  );
+
+  const activeProviderEff = asRecord(asRecord(effective.providers)[selectedProvider]);
+  const activeProviderDraft = asRecord(asRecord(draft.providers)[selectedProvider]);
+  const activeProviderMerged = { ...activeProviderEff, ...activeProviderDraft };
+  const isCustomProvider = !(data?.builtinProviders ?? []).includes(selectedProvider);
+
+  const permissionsMerged = getNested(draft, effective, "permissions");
+  const sandboxMerged = getNested(draft, effective, "sandbox");
+  const contextMerged = getNested(draft, effective, "context");
+  const memoryMerged = getNested(draft, effective, "memory");
+  const subAgentsMerged = getNested(draft, effective, "subAgents");
+
+  const activeFilePath =
+    scope === "project" ? (data?.projectConfigPath ?? "") : (data?.globalConfigPath ?? "");
+  const activeFileExists =
+    scope === "project" ? Boolean(data?.projectExists) : Boolean(data?.globalExists);
+
+  const tabs: Array<{ id: SettingsTab; label: string }> = [
+    { id: "general", label: isZh ? "常规" : "General" },
+    { id: "providers", label: isZh ? "模型提供商" : "Providers" },
+    { id: "security", label: isZh ? "权限与沙箱" : "Security" },
+    { id: "context", label: isZh ? "上下文与记忆" : "Context & Memory" },
+    { id: "subagents", label: isZh ? "子智能体" : "Sub-Agents" },
+    { id: "json", label: "JSON" },
+  ];
+
+  const permissionFields: Array<{ key: string; label: string }> = [
+    { key: "read", label: isZh ? "工作区读取 (read)" : "Workspace Read (read)" },
+    { key: "memory", label: isZh ? "记忆读写 (memory)" : "Memory (memory)" },
+    { key: "write", label: isZh ? "文件写入/编辑 (write)" : "File Write (write)" },
+    { key: "execute", label: isZh ? "命令执行 (execute)" : "Shell Execute (execute)" },
+    {
+      key: "executeReadOnly",
+      label: isZh ? "只读命令 (executeReadOnly)" : "Read-Only Shell (executeReadOnly)",
+    },
+    { key: "network", label: isZh ? "网络访问 (network)" : "Network (network)" },
+    { key: "mcp", label: isZh ? "MCP 工具 (mcp)" : "MCP Tools (mcp)" },
+    {
+      key: "outsideWorkspaceRead",
+      label: isZh ? "工作区外读取" : "Outside Workspace Read",
+    },
+    {
+      key: "outsideWorkspaceWrite",
+      label: isZh ? "工作区外写入" : "Outside Workspace Write",
+    },
+  ];
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isZh ? "设置" : "Settings"}
+    >
+      <button
+        type="button"
+        className="modal-backdrop-dismiss"
+        aria-label={isZh ? "关闭" : "Close"}
+        onClick={onClose}
+      />
+      <div className="modal-card settings-modal-card">
+        <div className="modal-header">
+          <div className="settings-header-title">
+            <h3 className="modal-title">{isZh ? "设置" : "Settings"}</h3>
+            <div className="settings-scope-switch" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === "global"}
+                className={`settings-scope-btn${scope === "global" ? " active" : ""}`}
+                onClick={() => handleSwitchScope("global")}
+              >
+                {isZh ? "全局配置" : "Global"}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === "project"}
+                className={`settings-scope-btn${scope === "project" ? " active" : ""}`}
+                onClick={() => handleSwitchScope("project")}
+              >
+                {isZh ? "当前项目" : "Project"}
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="icon-btn compact-icon-btn"
+            title={isZh ? "关闭" : "Close"}
+            aria-label={isZh ? "关闭" : "Close"}
+            onClick={onClose}
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+
+        <div className="settings-path-bar">
+          <span className="mono settings-path-text" title={activeFilePath}>
+            {activeFilePath || "..."}
+          </span>
+          <span className={`pill ${activeFileExists ? "success" : ""}`}>
+            {activeFileExists
+              ? isZh
+                ? "已存在"
+                : "Exists"
+              : isZh
+                ? "保存时自动创建"
+                : "Will create on save"}
+          </span>
+        </div>
+
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label={isZh ? "设置分类" : "Settings sections"}>
+            {tabs.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-nav-btn${tab === item.id ? " active" : ""}`}
+                onClick={() => {
+                  if (tab === "json" && item.id !== "json") {
+                    try {
+                      const parsed: unknown = JSON.parse(jsonText);
+                      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                        setDraft(parsed as Record<string, unknown>);
+                        setError(null);
+                      }
+                    } catch {
+                      // keep existing draft if JSON is mid-edit
+                    }
+                  }
+                  setTab(item.id);
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="settings-content">
+            {loading ? (
+              <div className="empty-hint">{isZh ? "正在加载配置..." : "Loading settings..."}</div>
+            ) : (
+              <>
+                {tab === "general" && (
+                  <div className="settings-grid">
+                    <label className="settings-field">
+                      <span>{isZh ? "默认提供商 (defaultProvider)" : "Default Provider"}</span>
+                      <select
+                        value={asString(
+                          draft.defaultProvider ?? effective.defaultProvider,
+                          "openai",
+                        )}
+                        onChange={(e) => setTopField("defaultProvider", e.target.value)}
+                      >
+                        {allProviderNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-field">
+                      <span>{isZh ? "默认模型 (defaultModel)" : "Default Model"}</span>
+                      <input
+                        type="text"
+                        value={asString(draft.defaultModel ?? effective.defaultModel, "")}
+                        placeholder="gpt-4o / deepseek-chat"
+                        onChange={(e) => setTopField("defaultModel", e.target.value)}
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>{isZh ? "界面语言 (locale)" : "Language (locale)"}</span>
+                      <select
+                        value={asString(draft.locale ?? effective.locale, "en")}
+                        onChange={(e) => setTopField("locale", e.target.value)}
+                      >
+                        <option value="en">English (en)</option>
+                        <option value="zh">简体中文 (zh)</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-field">
+                      <span>{isZh ? "权限模式 (permissionMode)" : "Permission Mode"}</span>
+                      <select
+                        value={asString(
+                          draft.permissionMode ?? effective.permissionMode,
+                          "default",
+                        )}
+                        onChange={(e) => setTopField("permissionMode", e.target.value)}
+                      >
+                        {PERMISSION_MODES.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-field">
+                      <span>{isZh ? "默认思考强度 (thinkingLevel)" : "Thinking Level"}</span>
+                      <select
+                        value={asString(draft.thinkingLevel ?? effective.thinkingLevel, "off")}
+                        onChange={(e) => setTopField("thinkingLevel", e.target.value)}
+                      >
+                        {THINKING_LEVELS.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="settings-field">
+                      <span>{isZh ? "默认前端 (frontend)" : "Default Frontend"}</span>
+                      <select
+                        value={asString(draft.frontend ?? effective.frontend, "tui")}
+                        onChange={(e) => setTopField("frontend", e.target.value)}
+                      >
+                        <option value="tui">tui</option>
+                        <option value="gui">gui</option>
+                      </select>
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "单轮最大步数 (maxInnerSteps, 0=不限)"
+                          : "Max Inner Steps (0=unlimited)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        value={asNumber(draft.maxInnerSteps ?? effective.maxInnerSteps, 0)}
+                        onChange={(e) => setTopField("maxInnerSteps", Number(e.target.value) || 0)}
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "单轮最大工具调用数 (maxToolCallsPerTurn, 0=不限)"
+                          : "Max Tool Calls / Turn (0=unlimited)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={asNumber(
+                          draft.maxToolCallsPerTurn ?? effective.maxToolCallsPerTurn,
+                          0,
+                        )}
+                        onChange={(e) =>
+                          setTopField("maxToolCallsPerTurn", Number(e.target.value) || 0)
+                        }
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {tab === "providers" && (
+                  <div className="settings-providers">
+                    <div className="settings-provider-bar">
+                      <select
+                        value={selectedProvider}
+                        onChange={(e) => {
+                          setSelectedProvider(e.target.value);
+                          setShowApiKey(false);
+                        }}
+                      >
+                        {allProviderNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={newProviderName}
+                        placeholder={isZh ? "新增自定义提供商名..." : "New provider name..."}
+                        onChange={(e) => setNewProviderName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleAddProvider();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={isZh ? "添加提供商" : "Add provider"}
+                        aria-label={isZh ? "添加提供商" : "Add provider"}
+                        disabled={!newProviderName.trim()}
+                        onClick={handleAddProvider}
+                      >
+                        <PlusIcon size={14} />
+                      </button>
+                      {isCustomProvider && (
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title={isZh ? "删除自定义提供商" : "Remove custom provider"}
+                          aria-label={isZh ? "删除自定义提供商" : "Remove custom provider"}
+                          onClick={() => {
+                            handleRemoveProvider(selectedProvider);
+                            setSelectedProvider("openai");
+                          }}
+                        >
+                          <TrashIcon size={14} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="settings-grid">
+                      <label className="settings-field">
+                        <span>{isZh ? "协议类型 (protocol)" : "Protocol"}</span>
+                        <select
+                          value={asString(activeProviderMerged.protocol, "openai-compat")}
+                          onChange={(e) =>
+                            setProviderField(selectedProvider, "protocol", e.target.value)
+                          }
+                        >
+                          {PROVIDER_PROTOCOLS.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="settings-field">
+                        <span>{isZh ? "API Base URL" : "API Base URL"}</span>
+                        <input
+                          type="text"
+                          value={asString(activeProviderMerged.baseUrl, "")}
+                          placeholder="https://api.openai.com/v1"
+                          onChange={(e) =>
+                            setProviderField(selectedProvider, "baseUrl", e.target.value)
+                          }
+                        />
+                      </label>
+
+                      <label className="settings-field">
+                        <span>{isZh ? "API Key 环境变量名 (apiKeyEnv)" : "API Key Env Var"}</span>
+                        <input
+                          type="text"
+                          value={asString(activeProviderMerged.apiKeyEnv, "")}
+                          placeholder="OPENAI_API_KEY"
+                          onChange={(e) =>
+                            setProviderField(selectedProvider, "apiKeyEnv", e.target.value)
+                          }
+                        />
+                      </label>
+
+                      <label className="settings-field">
+                        <span>
+                          {isZh ? "API Key（可选，留空则读环境变量）" : "API Key (optional)"}
+                        </span>
+                        <div className="settings-password-wrap">
+                          <input
+                            type={showApiKey ? "text" : "password"}
+                            value={asString(
+                              activeProviderDraft.apiKey ?? activeProviderEff.apiKey,
+                              "",
+                            )}
+                            placeholder={isZh ? "推荐使用环境变量，不落盘" : "Prefer env var"}
+                            onChange={(e) =>
+                              setProviderField(selectedProvider, "apiKey", e.target.value)
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="icon-btn compact-icon-btn"
+                            title={showApiKey ? (isZh ? "隐藏" : "Hide") : isZh ? "显示" : "Show"}
+                            aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                            onClick={() => setShowApiKey((v) => !v)}
+                          >
+                            <EyeIcon size={13} />
+                          </button>
+                        </div>
+                      </label>
+
+                      <label className="settings-field">
+                        <span>
+                          {isZh ? "提供商默认模型 (defaultModel)" : "Provider Default Model"}
+                        </span>
+                        <input
+                          type="text"
+                          value={asString(activeProviderMerged.defaultModel, "")}
+                          placeholder="gpt-4o"
+                          onChange={(e) =>
+                            setProviderField(selectedProvider, "defaultModel", e.target.value)
+                          }
+                        />
+                      </label>
+
+                      <label className="settings-field">
+                        <span>{isZh ? "上下文窗口 (contextWindow)" : "Context Window"}</span>
+                        <input
+                          type="number"
+                          min={1024}
+                          value={asNumber(activeProviderMerged.contextWindow, 128000)}
+                          onChange={(e) =>
+                            setProviderField(
+                              selectedProvider,
+                              "contextWindow",
+                              Number(e.target.value) || undefined,
+                            )
+                          }
+                        />
+                      </label>
+
+                      <label className="settings-field">
+                        <span>
+                          {isZh ? "最大输出 Token (maxOutputTokens)" : "Max Output Tokens"}
+                        </span>
+                        <input
+                          type="number"
+                          min={256}
+                          value={asNumber(activeProviderMerged.maxOutputTokens, 8192)}
+                          onChange={(e) =>
+                            setProviderField(
+                              selectedProvider,
+                              "maxOutputTokens",
+                              Number(e.target.value) || undefined,
+                            )
+                          }
+                        />
+                      </label>
+
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(activeProviderMerged.preferRemoteModels, false)}
+                          onChange={(e) =>
+                            setProviderField(
+                              selectedProvider,
+                              "preferRemoteModels",
+                              e.target.checked,
+                            )
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "优先从远端 /models 接口拉取模型列表"
+                            : "Prefer fetching remote /models list"}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {tab === "security" && (
+                  <div className="settings-stack">
+                    <h4 className="settings-section-title">
+                      {isZh ? "工具权限策略 (permissions)" : "Permission Policies"}
+                    </h4>
+                    <div className="settings-grid">
+                      {permissionFields.map((pf) => (
+                        <label key={pf.key} className="settings-field">
+                          <span>{pf.label}</span>
+                          <select
+                            value={asString(permissionsMerged[pf.key], "ask")}
+                            onChange={(e) => setSectionField("permissions", pf.key, e.target.value)}
+                          >
+                            {PERMISSION_POLICIES.map((pol) => (
+                              <option key={pol} value={pol}>
+                                {pol}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+
+                    <label className="settings-field full">
+                      <span>
+                        {isZh
+                          ? "信任的工作区外目录 (allowedExternalRoots，每行一个路径)"
+                          : "Allowed External Roots (one path per line)"}
+                      </span>
+                      <textarea
+                        rows={3}
+                        className="mono"
+                        value={
+                          Array.isArray(permissionsMerged.allowedExternalRoots)
+                            ? (permissionsMerged.allowedExternalRoots as string[]).join("\n")
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const lines = e.target.value
+                            .split(/\r?\n/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          setSectionField("permissions", "allowedExternalRoots", lines);
+                        }}
+                      />
+                    </label>
+
+                    <h4 className="settings-section-title">
+                      {isZh ? "OS 沙箱配置 (sandbox)" : "OS Sandbox"}
+                    </h4>
+                    <div className="settings-grid">
+                      <label className="settings-field">
+                        <span>{isZh ? "沙箱模式 (mode)" : "Sandbox Mode"}</span>
+                        <select
+                          value={asString(sandboxMerged.mode, "off")}
+                          onChange={(e) => setSectionField("sandbox", "mode", e.target.value)}
+                        >
+                          {SANDBOX_MODES.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="settings-field">
+                        <span>{isZh ? "Docker 镜像 (dockerImage)" : "Docker Image"}</span>
+                        <input
+                          type="text"
+                          value={asString(sandboxMerged.dockerImage, "node:22-slim")}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "dockerImage", e.target.value)
+                          }
+                        />
+                      </label>
+
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(sandboxMerged.allowNetwork, false)}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "allowNetwork", e.target.checked)
+                          }
+                        />
+                        <span>{isZh ? "允许沙箱内访问网络 (allowNetwork)" : "Allow Network"}</span>
+                      </label>
+
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(sandboxMerged.failClosed, true)}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "failClosed", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "沙箱不可用时拒绝降级执行 (failClosed)"
+                            : "Fail closed if sandbox unavailable"}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {tab === "context" && (
+                  <div className="settings-stack">
+                    <h4 className="settings-section-title">
+                      {isZh ? "上下文管理 (context)" : "Context Management"}
+                    </h4>
+                    <div className="settings-grid">
+                      <label className="settings-field">
+                        <span>{isZh ? "上下文窗口 (contextWindow)" : "Context Window"}</span>
+                        <input
+                          type="number"
+                          min={4096}
+                          value={asNumber(contextMerged.contextWindow, 128000)}
+                          onChange={(e) =>
+                            setSectionField(
+                              "context",
+                              "contextWindow",
+                              Number(e.target.value) || 128000,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="settings-field">
+                        <span>
+                          {isZh ? "最大输出 Token (maxOutputTokens)" : "Max Output Tokens"}
+                        </span>
+                        <input
+                          type="number"
+                          min={256}
+                          value={asNumber(contextMerged.maxOutputTokens, 8192)}
+                          onChange={(e) =>
+                            setSectionField(
+                              "context",
+                              "maxOutputTokens",
+                              Number(e.target.value) || 8192,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="settings-field">
+                        <span>
+                          {isZh ? "自动压缩阈值比例 (0.3-0.95)" : "Compaction Threshold (0.3-0.95)"}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min={0.3}
+                          max={0.95}
+                          value={asNumber(contextMerged.compactionThresholdRatio, 0.78)}
+                          onChange={(e) =>
+                            setSectionField(
+                              "context",
+                              "compactionThresholdRatio",
+                              Number(e.target.value) || 0.78,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "工具输出截断字节数 (toolOutputMaxBytes)"
+                            : "Tool Output Max Bytes"}
+                        </span>
+                        <input
+                          type="number"
+                          min={512}
+                          value={asNumber(contextMerged.toolOutputMaxBytes, 8192)}
+                          onChange={(e) =>
+                            setSectionField(
+                              "context",
+                              "toolOutputMaxBytes",
+                              Number(e.target.value) || 8192,
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <h4 className="settings-section-title">
+                      {isZh ? "多层记忆 (memory)" : "Multi-Layer Memory"}
+                    </h4>
+                    <div className="settings-grid">
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(memoryMerged.enabled, true)}
+                          onChange={(e) => setSectionField("memory", "enabled", e.target.checked)}
+                        />
+                        <span>{isZh ? "启用记忆系统 (enabled)" : "Enable Memory"}</span>
+                      </label>
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(memoryMerged.autoRecall, true)}
+                          onChange={(e) =>
+                            setSectionField("memory", "autoRecall", e.target.checked)
+                          }
+                        />
+                        <span>{isZh ? "自动 FTS5 召回 (autoRecall)" : "Auto Recall"}</span>
+                      </label>
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(memoryMerged.autoConsolidate, true)}
+                          onChange={(e) =>
+                            setSectionField("memory", "autoConsolidate", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh ? "压缩时自动沉淀长期记忆" : "Auto Consolidate on Compact"}
+                        </span>
+                      </label>
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(memoryMerged.loadWorkspaceInstructions, true)}
+                          onChange={(e) =>
+                            setSectionField("memory", "loadWorkspaceInstructions", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh ? "加载 AGENTS.md / CLAUDE.md" : "Load AGENTS.md / CLAUDE.md"}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {tab === "subagents" && (
+                  <div className="settings-grid">
+                    <label className="settings-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={asBoolean(subAgentsMerged.enabled, true)}
+                        onChange={(e) => setSectionField("subAgents", "enabled", e.target.checked)}
+                      />
+                      <span>{isZh ? "启用子智能体派生 (enabled)" : "Enable Sub-Agents"}</span>
+                    </label>
+                    <label className="settings-field">
+                      <span>{isZh ? "最大嵌套深度 (maxDepth)" : "Max Depth"}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={5}
+                        value={asNumber(subAgentsMerged.maxDepth, 2)}
+                        onChange={(e) =>
+                          setSectionField("subAgents", "maxDepth", Number(e.target.value) || 0)
+                        }
+                      />
+                    </label>
+                    <label className="settings-field">
+                      <span>{isZh ? "最大并发数 (maxConcurrent)" : "Max Concurrent"}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={16}
+                        value={asNumber(subAgentsMerged.maxConcurrent, 4)}
+                        onChange={(e) =>
+                          setSectionField("subAgents", "maxConcurrent", Number(e.target.value) || 1)
+                        }
+                      />
+                    </label>
+                    <label className="settings-field">
+                      <span>{isZh ? "默认提供商 (defaultProvider)" : "Default Provider"}</span>
+                      <input
+                        type="text"
+                        value={asString(subAgentsMerged.defaultProvider, "")}
+                        placeholder={isZh ? "留空继承主会话" : "Inherit parent session"}
+                        onChange={(e) =>
+                          setSectionField("subAgents", "defaultProvider", e.target.value)
+                        }
+                      />
+                    </label>
+                    <label className="settings-field">
+                      <span>{isZh ? "默认模型 (defaultModel)" : "Default Model"}</span>
+                      <input
+                        type="text"
+                        value={asString(subAgentsMerged.defaultModel, "")}
+                        placeholder={isZh ? "留空继承主会话" : "Inherit parent session"}
+                        onChange={(e) =>
+                          setSectionField("subAgents", "defaultModel", e.target.value)
+                        }
+                      />
+                    </label>
+                    <label className="settings-field">
+                      <span>
+                        {isZh ? "默认思考强度 (defaultThinkingLevel)" : "Default Thinking"}
+                      </span>
+                      <select
+                        value={asString(subAgentsMerged.defaultThinkingLevel, "")}
+                        onChange={(e) =>
+                          setSectionField("subAgents", "defaultThinkingLevel", e.target.value)
+                        }
+                      >
+                        <option value="">{isZh ? "继承主会话" : "Inherit"}</option>
+                        {THINKING_LEVELS.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {tab === "json" && (
+                  <div className="settings-json-wrap">
+                    <p className="settings-hint">
+                      {isZh
+                        ? "可直接编辑完整 JSON（含 mcpServers、plugins、skills.dirs、subAgents.roles 等所有配置项）。"
+                        : "Edit raw config.json directly (including mcpServers, plugins, skills.dirs, subAgents.roles)."}
+                    </p>
+                    <textarea
+                      className="settings-json-editor mono"
+                      value={jsonText}
+                      spellCheck={false}
+                      onChange={(e) => {
+                        setJsonText(e.target.value);
+                        setError(null);
+                        setNotice(null);
+                      }}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {(error || notice) && (
+          <div className={`settings-feedback ${error ? "error" : "success"}`}>
+            {error ?? notice}
+          </div>
+        )}
+
+        <div className="modal-footer">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            {isZh ? "关闭" : "Close"}
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={loading || saving}
+            onClick={() => void handleSave()}
+          >
+            <SaveIcon size={14} />
+            <span>{saving ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存配置" : "Save"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

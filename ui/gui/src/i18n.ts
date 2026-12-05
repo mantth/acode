@@ -35,6 +35,7 @@ export interface GuiMessages {
     noSubfolders: string;
     switchingWorkspace: string;
     cannotSwitchWhileRunning: string;
+    openSettings: string;
   };
   common: {
     dismiss: string;
@@ -81,6 +82,14 @@ export interface GuiMessages {
     restoreAllSessions: string;
     deleteSessionTitle: string;
     confirmDeleteSession: (title: string) => string;
+    deleteProjectTitle: (name: string) => string;
+    cannotDeleteLastProject: string;
+    confirmDeleteProjectTitle: string;
+    confirmDeleteProjectBody: (name: string, sessionCount: number) => string;
+    confirmDeleteProjectNote: string;
+    confirmDeleteBtn: string;
+    cancelBtn: string;
+    deleting: string;
     skillsDiscovered: (n: number) => string;
     reload: string;
     noSkills: string;
@@ -247,6 +256,7 @@ const EN_MESSAGES: GuiMessages = {
     noSubfolders: "No subdirectories.",
     switchingWorkspace: "Switching...",
     cannotSwitchWhileRunning: "Stop the running task before switching projects.",
+    openSettings: "Settings",
   },
   common: {
     dismiss: "Dismiss",
@@ -298,6 +308,16 @@ const EN_MESSAGES: GuiMessages = {
     deleteSessionTitle: "Permanently delete session",
     confirmDeleteSession: (title) =>
       `Permanently delete session "${title}"? This removes its logs and cannot be undone.`,
+    deleteProjectTitle: (name) => `Delete project "${name}" and its sessions`,
+    cannotDeleteLastProject: "Cannot delete the only active project",
+    confirmDeleteProjectTitle: "Delete Project",
+    confirmDeleteProjectBody: (name, sessionCount) =>
+      `Delete project "${name}" and cascade-delete all ${sessionCount} session(s) under it?`,
+    confirmDeleteProjectNote:
+      "This removes acode's project record, session logs, and project memories. Your source code files on disk will NOT be deleted.",
+    confirmDeleteBtn: "Delete Project & Sessions",
+    cancelBtn: "Cancel",
+    deleting: "Deleting...",
     skillsDiscovered: (n) => `${n} discovered`,
     reload: "Reload",
     noSkills: "No skills found in workspace or global skill directories.",
@@ -509,6 +529,7 @@ const ZH_MESSAGES: GuiMessages = {
     noSubfolders: "当前目录下没有子文件夹。",
     switchingWorkspace: "切换中...",
     cannotSwitchWhileRunning: "请先等待或停止当前任务，再切换项目。",
+    openSettings: "设置",
   },
   common: {
     dismiss: "关闭",
@@ -560,6 +581,16 @@ const ZH_MESSAGES: GuiMessages = {
     deleteSessionTitle: "物理删除会话（不可恢复）",
     confirmDeleteSession: (title) =>
       `确定要物理删除会话「${title}」吗？该操作将清除日志与记录且无法恢复。`,
+    deleteProjectTitle: (name) => `删除项目「${name}」及其全部会话`,
+    cannotDeleteLastProject: "无法删除唯一打开的项目",
+    confirmDeleteProjectTitle: "确认删除项目",
+    confirmDeleteProjectBody: (name, sessionCount) =>
+      `确定要删除项目「${name}」吗？将默认级联删除其下的全部 ${sessionCount} 个会话及日志记录。`,
+    confirmDeleteProjectNote:
+      "仅清除 acode 中的项目记录、会话日志与项目记忆，不会删除你本地磁盘上的源代码文件。",
+    confirmDeleteBtn: "确认删除项目与会话",
+    cancelBtn: "取消",
+    deleting: "删除中...",
     skillsDiscovered: (n) => `已发现 ${n} 个`,
     reload: "重载",
     noSkills: "工作区或全局技能目录中未发现技能。",

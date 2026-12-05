@@ -127,6 +127,7 @@ export class BackgroundProcessManager {
         stdio:
           seccompFd !== undefined ? ["pipe", "pipe", "pipe", seccompFd] : ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
+        windowsHide: true,
       }) as ChildProcessWithoutNullStreams;
     } finally {
       closeFdSafely(seccompFd);

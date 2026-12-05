@@ -1,11 +1,21 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILTIN_PROVIDERS, loadConfig, resolveHomeDir } from "../../config/loader.js";
+import { type AgentConfig, AgentConfigSchema } from "../../config/types.js";
 import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
 import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../../core/sandbox.js";
 import { SessionRuntime } from "../../core/session-runtime.js";
@@ -56,13 +66,20 @@ export interface GuiServerOptions {
   authToken?: string;
   /** Require bearer token on /api/* endpoints (default: true) */
   requireAuth?: boolean;
+  /** Base config used when starting in deferred-workspace (welcome/trust) mode without an initial controller */
+  baseConfig?: AgentConfig;
+  /** Optional SQLite store for listing previously trusted workspaces before a workspace is opened */
+  sharedSqlite?: SqliteStore;
   /** Preferred factory to create a RuntimeContainer for an additional project workspace */
   createWorkspaceContainer?: (
     workspaceRoot: string,
-    current: AgentController,
+    current: AgentController | null,
   ) => Promise<RuntimeContainer>;
   /** Legacy factory to create an AgentController when opening/switching workspaces in the GUI */
-  onSwitchWorkspace?: (workspaceRoot: string, current: AgentController) => Promise<AgentController>;
+  onSwitchWorkspace?: (
+    workspaceRoot: string,
+    current: AgentController | null,
+  ) => Promise<AgentController>;
 }
 
 export interface PendingApprovalItem {
@@ -97,7 +114,8 @@ export interface GuiProjectSummary {
 }
 
 export interface GuiStateSnapshot {
-  session: SessionRecord;
+  workspaceReady: boolean;
+  session: SessionRecord | null;
   workspaceRoot: string;
   workspaces: WorkspaceRecord[];
   projects: GuiProjectSummary[];
@@ -267,12 +285,15 @@ export class GuiServer {
   private readonly requireAuth: boolean;
   private readonly createWorkspaceContainer?: (
     workspaceRoot: string,
-    current: AgentController,
+    current: AgentController | null,
   ) => Promise<RuntimeContainer>;
   private readonly onSwitchWorkspace?: (
     workspaceRoot: string,
-    current: AgentController,
+    current: AgentController | null,
   ) => Promise<AgentController>;
+  private baseConfig: AgentConfig | null;
+  private readonly sharedSqlite: SqliteStore | null;
+  private pendingLocale: Locale;
 
   private server: Server | null = null;
   private boundPort: number | null = null;
@@ -290,7 +311,7 @@ export class GuiServer {
   private readonly sharedTemporaryExternalPaths = new Set<string>();
 
   constructor(
-    private readonly initialController: AgentController,
+    private readonly initialController: AgentController | null,
     options: GuiServerOptions = {},
   ) {
     this.host = options.host ?? "127.0.0.1";
@@ -300,10 +321,18 @@ export class GuiServer {
     this.requireAuth = options.requireAuth ?? true;
     this.createWorkspaceContainer = options.createWorkspaceContainer;
     this.onSwitchWorkspace = options.onSwitchWorkspace;
+    this.baseConfig = options.baseConfig ?? initialController?.config ?? null;
+    this.sharedSqlite = options.sharedSqlite ?? null;
+    this.pendingLocale = initialController?.getLocale() ?? options.baseConfig?.locale ?? "en";
 
-    const initialSession = initialController.getSessionInfo();
-    this.activeWorkspaceId = initialSession.workspaceId;
-    this.activeSessionId = initialSession.sessionId;
+    if (initialController) {
+      const initialSession = initialController.getSessionInfo();
+      this.activeWorkspaceId = initialSession.workspaceId;
+      this.activeSessionId = initialSession.sessionId;
+    } else {
+      this.activeWorkspaceId = "";
+      this.activeSessionId = "";
+    }
   }
 
   get token(): string {
@@ -330,18 +359,33 @@ export class GuiServer {
     throw new HttpError(500, "No active session runtime available");
   }
 
-  private getActiveController(): AgentController {
+  private getActiveControllerOrNull(): AgentController | null {
     return this.sessionSlots.get(this.activeSessionId)?.controller ?? this.initialController;
+  }
+
+  private hasActiveWorkspace(): boolean {
+    return this.getActiveControllerOrNull() !== null;
+  }
+
+  private getActiveController(): AgentController {
+    const controller = this.getActiveControllerOrNull();
+    if (!controller) {
+      throw new HttpError(
+        400,
+        "No workspace initialized. Please trust and open a workspace directory first.",
+      );
+    }
+    return controller;
   }
 
   private getSharedSqlite(): SqliteStore | null {
     for (const entry of this.workspaceEntries.values()) {
       if (entry.container) return entry.container.sqlite;
     }
-    if (isSessionRuntime(this.initialController)) {
+    if (this.initialController && isSessionRuntime(this.initialController)) {
       return this.initialController.sqlite;
     }
-    return null;
+    return this.sharedSqlite;
   }
 
   private canOpenWorkspaces(): boolean {
@@ -415,19 +459,25 @@ export class GuiServer {
       return { url: this.url, host: this.host, port: this.port };
     }
 
-    const initialInfo = this.initialController.getSessionInfo();
-    const initialRoot = resolve(this.initialController.getWorkspaceRoot());
-    const initialEntry: WorkspaceHostEntry = {
-      workspaceId: initialInfo.workspaceId,
-      workspaceRoot: initialRoot,
-      container: isSessionRuntime(this.initialController) ? this.initialController.container : null,
-      fallbackController: isSessionRuntime(this.initialController) ? null : this.initialController,
-      owned: false,
-    };
-    this.workspaceEntries.set(initialInfo.workspaceId, initialEntry);
-    this.registerSessionSlot(this.initialController, false);
-    this.activeWorkspaceId = initialInfo.workspaceId;
-    this.activeSessionId = initialInfo.sessionId;
+    if (this.initialController) {
+      const initialInfo = this.initialController.getSessionInfo();
+      const initialRoot = resolve(this.initialController.getWorkspaceRoot());
+      const initialEntry: WorkspaceHostEntry = {
+        workspaceId: initialInfo.workspaceId,
+        workspaceRoot: initialRoot,
+        container: isSessionRuntime(this.initialController)
+          ? this.initialController.container
+          : null,
+        fallbackController: isSessionRuntime(this.initialController)
+          ? null
+          : this.initialController,
+        owned: false,
+      };
+      this.workspaceEntries.set(initialInfo.workspaceId, initialEntry);
+      this.registerSessionSlot(this.initialController, false);
+      this.activeWorkspaceId = initialInfo.workspaceId;
+      this.activeSessionId = initialInfo.sessionId;
+    }
 
     const server = createServer((req, res) => {
       void this.handleRequest(req, res).catch((err) => {
@@ -694,8 +744,10 @@ export class GuiServer {
   }
 
   private listAvailableWorkspaces(): WorkspaceRecord[] {
-    const controller = this.getActiveController();
-    const fromDb = controller.listWorkspaces(50);
+    const controller = this.getActiveControllerOrNull();
+    const fromDb = controller
+      ? controller.listWorkspaces(50)
+      : (this.getSharedSqlite()?.listWorkspaces(50) ?? []);
     const byId = new Map<string, WorkspaceRecord>();
     for (const ws of fromDb) {
       try {
@@ -769,7 +821,7 @@ export class GuiServer {
       throw new HttpError(501, "Multi-workspace opening is not enabled in this server instance");
     }
 
-    const current = this.getActiveController();
+    const current = this.getActiveControllerOrNull();
     if (this.createWorkspaceContainer) {
       const container = await this.createWorkspaceContainer(targetDir, current);
       const entry: WorkspaceHostEntry = {
@@ -891,6 +943,40 @@ export class GuiServer {
   }
 
   private async buildStateSnapshot(targetSessionId?: string | null): Promise<GuiStateSnapshot> {
+    if (!this.hasActiveWorkspace()) {
+      const workspaces = this.listAvailableWorkspaces();
+      const projects = this.buildProjectsSummary(workspaces);
+      return {
+        workspaceReady: false,
+        session: null,
+        workspaceRoot: "",
+        workspaces,
+        projects,
+        canSwitchWorkspace: this.canOpenWorkspaces(),
+        locale: this.pendingLocale,
+        messages: [],
+        totalMessages: 0,
+        hasMoreHistory: false,
+        sessions: [],
+        subagents: [],
+        thinkingLevel: this.baseConfig?.thinkingLevel ?? "off",
+        permissionMode: this.baseConfig?.permissionMode ?? "default",
+        providerDisplayName: "",
+        providers: Object.keys(this.baseConfig?.providers ?? BUILTIN_PROVIDERS),
+        models: [],
+        skills: [],
+        memories: [],
+        mcpServers: [],
+        tools: [],
+        todos: [],
+        pendingApprovals: [],
+        isRunning: false,
+        runningSessionIds: [],
+        activeWorktree: null,
+        temporaryExternalPaths: [],
+      };
+    }
+
     const slot = await this.resolveTargetSlot(targetSessionId);
     const controller = slot.controller;
     const session = controller.getSessionInfo();
@@ -933,6 +1019,7 @@ export class GuiServer {
     const messages = allMessages.slice(initialStart);
 
     return {
+      workspaceReady: true,
       session,
       workspaceRoot: controller.getWorkspaceRoot(),
       workspaces,
@@ -1042,7 +1129,8 @@ export class GuiServer {
     if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
       return join(homedir(), trimmed.slice(2));
     }
-    return resolve(this.getActiveController().getWorkspaceRoot(), trimmed);
+    const baseRoot = this.getActiveControllerOrNull()?.getWorkspaceRoot() ?? homedir();
+    return resolve(baseRoot, trimmed);
   }
 
   private async openOrSwitchWorkspace(
@@ -1055,7 +1143,7 @@ export class GuiServer {
     switched: boolean;
   }> {
     const targetDir = this.expandUserPath(rawPath);
-    const alreadyActiveRoot = this.getActiveController().getWorkspaceRoot();
+    const alreadyActiveRoot = this.getActiveControllerOrNull()?.getWorkspaceRoot() ?? "";
     const entry = await this.ensureWorkspaceEntry(targetDir);
 
     // Pick an existing slot in this workspace, or latest main session, or create a new one
@@ -1072,15 +1160,19 @@ export class GuiServer {
         const latest = entry.container.repo
           .listSessions(50)
           .find((s) => s.depth === 0 && s.role === "main");
-        const active = this.getActiveController();
+        const active = this.getActiveControllerOrNull();
         const runtime = await SessionRuntime.fromContainer(entry.container, {
           sessionId: latest?.sessionId,
           reuseLatestSession: !latest,
           ownsContainer: false,
         });
-        runtime.setLocale(active.getLocale());
-        runtime.setPermissionMode(active.getPermissionMode());
-        runtime.setThinkingLevel(active.getThinkingLevel());
+        runtime.setLocale(active?.getLocale() ?? this.pendingLocale);
+        runtime.setPermissionMode(
+          active?.getPermissionMode() ?? this.baseConfig?.permissionMode ?? "default",
+        );
+        runtime.setThinkingLevel(
+          active?.getThinkingLevel() ?? this.baseConfig?.thinkingLevel ?? "off",
+        );
         targetSlot = this.registerSessionSlot(runtime, true);
       } else if (entry.fallbackController) {
         targetSlot = this.registerSessionSlot(entry.fallbackController, false);
@@ -1162,6 +1254,7 @@ export class GuiServer {
             seccompFd !== undefined
               ? ["ignore", "pipe", "pipe", seccompFd]
               : ["ignore", "pipe", "pipe"],
+          windowsHide: true,
         });
       } finally {
         closeFdSafely(seccompFd);
@@ -1324,6 +1417,238 @@ export class GuiServer {
       const switchTo = body.switchTo !== false;
       const result = await this.openOrSwitchWorkspace(workspaceRoot, switchTo);
       sendJson(res, 200, result);
+      return;
+    }
+
+    const workspaceDeleteMatch = pathname.match(/^\/api\/(?:workspaces|projects)\/([^/]+)$/);
+    if (workspaceDeleteMatch?.[1] && method === "DELETE") {
+      const targetWorkspaceId = decodeURIComponent(workspaceDeleteMatch[1]);
+      for (const slot of this.sessionSlots.values()) {
+        if (slot.workspaceId === targetWorkspaceId && this.isSlotRunning(slot)) {
+          throw new HttpError(
+            409,
+            "Cannot delete a project while one of its sessions is currently running",
+          );
+        }
+      }
+
+      const available = this.listAvailableWorkspaces();
+      const targetRecord = available.find((w) => w.workspaceId === targetWorkspaceId);
+      const existingEntry = this.workspaceEntries.get(targetWorkspaceId);
+      if (!targetRecord && !existingEntry) {
+        throw new HttpError(404, `Project "${targetWorkspaceId}" not found`);
+      }
+
+      const remainingWorkspaces = available.filter((w) => w.workspaceId !== targetWorkspaceId);
+      if (remainingWorkspaces.length === 0) {
+        throw new HttpError(400, "Cannot delete the only remaining project");
+      }
+
+      // Dispose all loaded session slots belonging to this workspace
+      const slotsToDispose = [...this.sessionSlots.entries()]
+        .filter(([, slot]) => slot.workspaceId === targetWorkspaceId)
+        .map(([sid]) => sid);
+      for (const sid of slotsToDispose) {
+        await this.disposeSessionSlot(sid);
+      }
+
+      // Grab sqlite handle before disposing workspace entry
+      const sqlite = this.getSharedSqlite();
+      const targetWorkspaceRoot = targetRecord?.workspaceRoot ?? existingEntry?.workspaceRoot ?? "";
+
+      if (existingEntry) {
+        this.workspaceEntries.delete(targetWorkspaceId);
+        if (existingEntry.owned && existingEntry.container) {
+          await disposeRuntimeContainer(existingEntry.container);
+        }
+      }
+
+      let deletedSessions: SessionRecord[] = [];
+      if (sqlite) {
+        const resDel = sqlite.deleteWorkspace(targetWorkspaceId);
+        deletedSessions = resDel.deletedSessions;
+      }
+
+      for (const sess of deletedSessions) {
+        if (sess.jsonlPath && existsSync(sess.jsonlPath)) {
+          try {
+            rmSync(sess.jsonlPath, { force: true });
+          } catch {
+            // ignore file deletion errors
+          }
+        }
+        if (sess.worktreePath && targetWorkspaceRoot) {
+          try {
+            removeGitWorktree(targetWorkspaceRoot, sess.worktreePath, {
+              branch: sess.worktreeBranch,
+              deleteBranch: false,
+            });
+          } catch {
+            // ignore worktree cleanup errors
+          }
+        }
+      }
+
+      if (this.activeWorkspaceId === targetWorkspaceId) {
+        const fallback = remainingWorkspaces[0];
+        if (fallback) {
+          await this.openOrSwitchWorkspace(fallback.workspaceRoot, true);
+        }
+      }
+
+      const deletedSessionIds = deletedSessions.map((s) => s.sessionId);
+      this.broadcastSse("state_changed", {
+        reason: "workspace_deleted",
+        workspaceId: targetWorkspaceId,
+        deletedSessionIds,
+      });
+      sendJson(res, 200, {
+        deleted: true,
+        workspaceId: targetWorkspaceId,
+        deletedSessionCount: deletedSessionIds.length,
+        deletedSessionIds,
+        activeWorkspaceId: this.activeWorkspaceId,
+        activeSessionId: this.activeSessionId,
+      });
+      return;
+    }
+
+    if (pathname === "/api/settings" && method === "GET") {
+      const controller = this.getActiveControllerOrNull();
+      const workspaceRoot = controller?.getWorkspaceRoot() ?? "";
+      const homeDir = resolveHomeDir(controller?.config.homeDir ?? this.baseConfig?.homeDir);
+      const globalConfigPath = join(homeDir, "config.json");
+      const projectConfigPath = workspaceRoot ? join(workspaceRoot, ".acode", "config.json") : "";
+
+      const readRawConfig = (
+        filePath: string,
+      ): { exists: boolean; config: Record<string, unknown> } => {
+        if (!filePath || !existsSync(filePath)) return { exists: false, config: {} };
+        try {
+          const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            return { exists: true, config: parsed as Record<string, unknown> };
+          }
+        } catch {
+          // fall back to empty object if malformed
+        }
+        return { exists: true, config: {} };
+      };
+
+      const globalFile = readRawConfig(globalConfigPath);
+      const projectFile = readRawConfig(projectConfigPath);
+
+      sendJson(res, 200, {
+        workspaceRoot,
+        globalConfigPath,
+        projectConfigPath,
+        globalExists: globalFile.exists,
+        projectExists: projectFile.exists,
+        globalConfig: globalFile.config,
+        projectConfig: projectFile.config,
+        effectiveConfig: controller?.config ?? this.baseConfig ?? loadConfig({ homeDir }),
+        builtinProviders: Object.keys(BUILTIN_PROVIDERS),
+      });
+      return;
+    }
+
+    if (pathname === "/api/settings" && method === "PUT") {
+      const body = await readJsonBody(req);
+      const scope = body.scope === "project" ? "project" : "global";
+      const rawConfig = body.config;
+      if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
+        throw new HttpError(400, "Missing or invalid 'config' JSON object");
+      }
+
+      const controller = this.getActiveControllerOrNull();
+      const workspaceRoot = controller?.getWorkspaceRoot() ?? "";
+      if (scope === "project" && !workspaceRoot) {
+        throw new HttpError(400, "No active project workspace. Save to Global settings instead.");
+      }
+      const homeDir = resolveHomeDir(controller?.config.homeDir ?? this.baseConfig?.homeDir);
+      const targetPath =
+        scope === "project"
+          ? join(workspaceRoot, ".acode", "config.json")
+          : join(homeDir, "config.json");
+
+      // Validate the candidate config against AgentConfigSchema before writing
+      try {
+        AgentConfigSchema.parse({
+          homeDir,
+          providers: BUILTIN_PROVIDERS,
+          ...(rawConfig as Record<string, unknown>),
+        });
+      } catch (err) {
+        throw new HttpError(
+          400,
+          `Invalid configuration: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8");
+
+      // Reload merged config and apply live updates to the active workspace
+      const reloaded = loadConfig({ workspaceRoot: workspaceRoot || homedir(), homeDir });
+      this.baseConfig = reloaded;
+      if (controller) {
+        Object.assign(controller.config, reloaded);
+        const activeEntry = this.workspaceEntries.get(this.activeWorkspaceId);
+        if (activeEntry?.container) {
+          Object.assign(activeEntry.container.config, reloaded);
+        }
+      }
+
+      // Apply live session-level preferences when present in the saved scope
+      const savedObj = rawConfig as Record<string, unknown>;
+      if (typeof savedObj.locale === "string") {
+        const nextLocale = normalizeLocale(savedObj.locale);
+        if (nextLocale) {
+          this.pendingLocale = nextLocale;
+          for (const slot of this.sessionSlots.values()) {
+            slot.controller.setLocale(nextLocale);
+          }
+        }
+      }
+      if (controller) {
+        if (typeof savedObj.permissionMode === "string") {
+          const nextMode = normalizePermissionMode(savedObj.permissionMode);
+          if (nextMode) {
+            controller.setPermissionMode(nextMode);
+          }
+        }
+        if (
+          typeof savedObj.thinkingLevel === "string" &&
+          THINKING_LEVELS.includes(savedObj.thinkingLevel as ThinkingLevel)
+        ) {
+          controller.setThinkingLevel(savedObj.thinkingLevel as ThinkingLevel);
+        }
+        if (
+          (typeof savedObj.defaultProvider === "string" ||
+            typeof savedObj.defaultModel === "string") &&
+          reloaded.defaultProvider &&
+          reloaded.defaultModel
+        ) {
+          try {
+            controller.setModel(reloaded.defaultProvider, reloaded.defaultModel);
+          } catch {
+            // ignore if custom provider requires restart
+          }
+        }
+      }
+
+      this.broadcastSse("state_changed", {
+        reason: "settings_updated",
+        scope,
+        filePath: targetPath,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        scope,
+        filePath: targetPath,
+        effectiveConfig: reloaded,
+      });
       return;
     }
 
@@ -1532,7 +1857,9 @@ export class GuiServer {
 
     if (pathname === "/api/fs/dirs" && method === "GET") {
       const rawPath =
-        url.searchParams.get("path")?.trim() || this.getActiveController().getWorkspaceRoot();
+        url.searchParams.get("path")?.trim() ||
+        this.getActiveControllerOrNull()?.getWorkspaceRoot() ||
+        homedir();
       const showHidden = url.searchParams.get("hidden") === "true";
       const targetDir = this.expandUserPath(rawPath);
       if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
@@ -2087,6 +2414,7 @@ export class GuiServer {
       if (!locale) {
         throw new HttpError(400, `Invalid locale "${raw}". Expected one of: ${LOCALES.join(", ")}`);
       }
+      this.pendingLocale = locale;
       for (const slot of this.sessionSlots.values()) {
         slot.controller.setLocale(locale);
       }
@@ -2310,7 +2638,7 @@ export class GuiServer {
 }
 
 export function createGuiServer(
-  controller: AgentController,
+  controller: AgentController | null,
   options?: GuiServerOptions,
 ): GuiServer {
   return new GuiServer(controller, options);

@@ -153,7 +153,7 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       const state = (await stateRes.json()) as GuiStateSnapshot;
       expect(state.workspaceRoot).toBe(wsRoot);
       expect(state.locale).toBe("en");
-      expect(state.session.model).toBe("mock-model-1");
+      expect(state.session?.model).toBe("mock-model-1");
       expect(state.skills.some((s) => s.name === "demo-skill")).toBe(true);
 
       // 4. Slash command hints endpoint & locale switching
@@ -408,7 +408,7 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       const stateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
       expect(stateRes.status).toBe(200);
       const state = (await stateRes.json()) as GuiStateSnapshot;
-      expect(state.session.model).toBe("remote-only-a");
+      expect(state.session?.model).toBe("remote-only-a");
       expect(state.models.map((m) => m.id)).toEqual(["remote-only-a", "remote-only-b"]);
       expect(state.models.every((m) => m.source === "remote")).toBe(true);
     } finally {

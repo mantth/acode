@@ -272,6 +272,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
               seccompFd !== undefined
                 ? ["ignore", "pipe", "pipe", seccompFd]
                 : ["ignore", "pipe", "pipe"],
+            windowsHide: true,
           });
         } finally {
           closeFdSafely(seccompFd);

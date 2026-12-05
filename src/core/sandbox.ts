@@ -67,9 +67,18 @@ export interface SandboxProbeEnv {
   platform?: NodeJS.Platform;
   arch?: string;
   hasBinary?: (name: string) => boolean;
+  fileExists?: (filePath: string) => boolean;
   hasSystemdUserScope?: () => boolean;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
+}
+
+export type HostShellKind = "bash" | "git-bash" | "powershell" | "cmd";
+
+export interface HostShellSpec {
+  file: string;
+  args: string[];
+  kind: HostShellKind;
 }
 
 const SAFE_SANDBOX_ENV_KEYS = [
@@ -112,7 +121,8 @@ let systemdUserScopeCache: boolean | undefined;
 function defaultHasBinary(name: string): boolean {
   const cached = binaryCache.get(name);
   if (cached !== undefined) return cached;
-  const check = spawnSync("which", [name], { stdio: "ignore" });
+  const cmd = process.platform === "win32" ? "where" : "which";
+  const check = spawnSync(cmd, [name], { stdio: "ignore", windowsHide: true });
   const available = check.status === 0;
   binaryCache.set(name, available);
   return available;
@@ -385,9 +395,131 @@ export function buildSeatbeltProfile(workspaceRoot: string, config?: SandboxConf
   return rules.join("\n");
 }
 
+function isWindowsWslBashPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\//g, "\\").toLowerCase();
+  return (
+    normalized.includes("\\windows\\system32\\bash.exe") ||
+    normalized.includes("\\windows\\sysnative\\bash.exe") ||
+    normalized.includes("\\windowsapps\\")
+  );
+}
+
+function findWindowsGitBash(
+  env: NodeJS.ProcessEnv,
+  fileExists: (filePath: string) => boolean,
+): string | undefined {
+  const candidates: string[] = [];
+  const programFiles = env.ProgramFiles ?? env.PROGRAMFILES ?? "C:\\Program Files";
+  const programFilesX86 = env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+  const localAppData = env.LOCALAPPDATA;
+
+  candidates.push(
+    `${programFiles}\\Git\\bin\\bash.exe`,
+    `${programFiles}\\Git\\usr\\bin\\bash.exe`,
+    `${programFilesX86}\\Git\\bin\\bash.exe`,
+    `${programFilesX86}\\Git\\usr\\bin\\bash.exe`,
+  );
+  if (localAppData) {
+    candidates.push(
+      `${localAppData}\\Programs\\Git\\bin\\bash.exe`,
+      `${localAppData}\\Programs\\Git\\usr\\bin\\bash.exe`,
+    );
+  }
+
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  for (const rawDir of pathEnv.split(";")) {
+    const dir = rawDir.trim().replace(/^"|"$/g, "");
+    if (!dir) continue;
+    const cleaned = dir.replace(/[\\/]+$/, "");
+    const candidate = `${cleaned}\\bash.exe`;
+    if (!isWindowsWslBashPath(candidate)) {
+      candidates.push(candidate);
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (!isWindowsWslBashPath(candidate) && fileExists(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the native host shell for running commands without an OS sandbox.
+ * On Windows, avoids bare `bash` (which launches WSL's System32\bash.exe) and instead
+ * prefers Git Bash (native Windows POSIX shell) or falls back to PowerShell.
+ */
+export function resolveHostShell(command: string, probe: SandboxProbeEnv = {}): HostShellSpec {
+  const platform = probe.platform ?? process.platform;
+  const env = probe.env ?? process.env;
+  const hasBinary = probe.hasBinary ?? defaultHasBinary;
+  const fileExists = probe.fileExists ?? existsSync;
+
+  const explicitShell = env.ACODE_SHELL?.trim();
+  if (explicitShell) {
+    const lower = explicitShell.toLowerCase();
+    if (
+      lower.endsWith("pwsh") ||
+      lower.endsWith("pwsh.exe") ||
+      lower.endsWith("powershell") ||
+      lower.endsWith("powershell.exe")
+    ) {
+      return {
+        file: explicitShell,
+        args: ["-NoLogo", "-NoProfile", "-Command", command],
+        kind: "powershell",
+      };
+    }
+    if (lower.endsWith("cmd") || lower.endsWith("cmd.exe")) {
+      return {
+        file: explicitShell,
+        args: ["/d", "/s", "/c", command],
+        kind: "cmd",
+      };
+    }
+    return {
+      file: explicitShell,
+      args: [platform === "win32" ? "-c" : "-lc", command],
+      kind: platform === "win32" ? "git-bash" : "bash",
+    };
+  }
+
+  if (platform !== "win32") {
+    return {
+      file: "bash",
+      args: ["-lc", command],
+      kind: "bash",
+    };
+  }
+
+  const gitBash = findWindowsGitBash(env, fileExists);
+  if (gitBash) {
+    return {
+      file: gitBash,
+      args: ["-c", command],
+      kind: "git-bash",
+    };
+  }
+
+  if (hasBinary("pwsh")) {
+    return {
+      file: "pwsh",
+      args: ["-NoLogo", "-NoProfile", "-Command", command],
+      kind: "powershell",
+    };
+  }
+
+  return {
+    file: "powershell.exe",
+    args: ["-NoLogo", "-NoProfile", "-Command", command],
+    kind: "powershell",
+  };
+}
+
 /**
  * Wraps a shell command string in the configured OS-level sandbox (bwrap / seatbelt / docker)
- * or returns plain `bash -lc <command>` when sandbox is disabled.
+ * or returns the native host shell when sandbox is disabled.
  */
 export function wrapCommandWithSandbox(
   command: string,
@@ -399,9 +531,10 @@ export function wrapCommandWithSandbox(
   const absWorkspace = resolve(workspaceRoot);
 
   if (backend === "none") {
+    const shell = resolveHostShell(command, probe);
     return {
-      file: "bash",
-      args: ["-lc", command],
+      file: shell.file,
+      args: shell.args,
       backend: "none",
     };
   }

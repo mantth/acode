@@ -153,7 +153,7 @@ describe("Multi-Workspace, Multi-Session Concurrency & Git Worktree Collaboratio
       const midStateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
       expect(midStateRes.status).toBe(200);
       const midState = (await midStateRes.json()) as GuiStateSnapshot;
-      expect(midState.session.sessionId).toBe(sessionB.sessionId);
+      expect(midState.session?.sessionId).toBe(sessionB.sessionId);
       expect(midState.isRunning).toBe(false);
       expect(midState.runningSessionIds).toContain(sessionAId);
 

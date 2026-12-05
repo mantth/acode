@@ -228,6 +228,38 @@ export const guiApi = {
     });
   },
 
+  deleteWorkspace(workspaceId: string): Promise<{
+    deleted: boolean;
+    workspaceId: string;
+    deletedSessionCount: number;
+    deletedSessionIds: string[];
+    activeWorkspaceId: string;
+    activeSessionId: string;
+  }> {
+    return apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  getSettings(): Promise<import("../types").GuiSettingsResponse> {
+    return apiFetch("/api/settings");
+  },
+
+  saveSettings(
+    scope: "global" | "project",
+    config: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    scope: "global" | "project";
+    filePath: string;
+    effectiveConfig: Record<string, unknown>;
+  }> {
+    return apiFetch("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ scope, config }),
+    });
+  },
+
   mergeWorktree(
     sessionId: string,
     options?: { removeAfterMerge?: boolean; deleteBranch?: boolean },

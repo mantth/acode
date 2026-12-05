@@ -262,6 +262,30 @@ export class SqliteStore {
     }));
   }
 
+  deleteWorkspace(workspaceId: string): { deleted: boolean; deletedSessions: SessionRecord[] } {
+    const exists = this.db
+      .prepare(`SELECT workspace_id FROM workspaces WHERE workspace_id = ?`)
+      .get(workspaceId) as Record<string, unknown> | undefined;
+    const deletedSessions = this.listSessions(workspaceId, 10_000);
+    if (!exists && deletedSessions.length === 0) {
+      return { deleted: false, deletedSessions: [] };
+    }
+
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare(`DELETE FROM messages_index WHERE workspace_id = ?`).run(workspaceId);
+      this.db.prepare(`DELETE FROM memories WHERE workspace_id = ?`).run(workspaceId);
+      this.db.prepare(`DELETE FROM usage_ledger WHERE workspace_id = ?`).run(workspaceId);
+      this.db.prepare(`DELETE FROM sessions WHERE workspace_id = ?`).run(workspaceId);
+      this.db.prepare(`DELETE FROM workspaces WHERE workspace_id = ?`).run(workspaceId);
+      this.db.exec("COMMIT");
+      return { deleted: true, deletedSessions };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   createSession(
     record: Omit<SessionRecord, "messageCount" | "totalInputTokens" | "totalOutputTokens">,
   ): void {

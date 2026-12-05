@@ -196,6 +196,20 @@ export interface GuiProjectSummary {
   runningSessionIds: string[];
 }
 
+export type GuiSettingsScope = "global" | "project";
+
+export interface GuiSettingsResponse {
+  workspaceRoot: string;
+  globalConfigPath: string;
+  projectConfigPath: string;
+  globalExists: boolean;
+  projectExists: boolean;
+  globalConfig: Record<string, unknown>;
+  projectConfig: Record<string, unknown>;
+  effectiveConfig: Record<string, unknown>;
+  builtinProviders: string[];
+}
+
 export interface WorktreeStatusSummary {
   path: string;
   branch: string | null;
@@ -259,7 +273,8 @@ export interface TerminalExecResponse {
 }
 
 export interface GuiStateSnapshot {
-  session: SessionRecord;
+  workspaceReady: boolean;
+  session: SessionRecord | null;
   workspaceRoot: string;
   workspaces: WorkspaceRecord[];
   projects: GuiProjectSummary[];

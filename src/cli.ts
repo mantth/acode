@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { initConfig } from "./config/init.js";
-import { loadConfig } from "./config/loader.js";
+import { loadConfig, resolveHomeDir } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
 import { createRuntimeContainer } from "./core/runtime-container.js";
 import { SessionRuntime } from "./core/session-runtime.js";
@@ -13,9 +14,11 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "./core/types.js";
-import { LOCALES, type Locale, normalizeLocale } from "./i18n/index.js";
+import { LOCALES, type Locale, normalizeLocale, pickText } from "./i18n/index.js";
 import { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
+import { SqliteStore } from "./storage/sqlite-store.js";
 import { createGuiPlugin } from "./ui/gui/gui-plugin.js";
+import { createGuiServer } from "./ui/gui/server.js";
 import { defaultTuiPlugin } from "./ui/tui/tui-plugin.js";
 
 interface CliArgs {
@@ -286,9 +289,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     port: parsed.port,
     createWorkspaceContainer: async (nextWorkspaceRoot, current) => {
       const nextConfig = buildConfigForWorkspace(nextWorkspaceRoot, {
-        locale: current.getLocale(),
-        permissionMode: current.getPermissionMode(),
-        thinkingLevel: current.getThinkingLevel(),
+        locale: current?.getLocale() ?? config.locale,
+        permissionMode: current?.getPermissionMode() ?? config.permissionMode,
+        thinkingLevel: current?.getThinkingLevel() ?? config.thinkingLevel,
       });
       return await createRuntimeContainer({
         workspaceRoot: nextWorkspaceRoot,
@@ -297,6 +300,68 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
       });
     },
   });
+
+  // In GUI mode without an explicit --cwd or --session, do not auto-register process.cwd()
+  // as a workspace; wait for the user to manually trust & open a directory in the UI.
+  if (config.frontend === "gui" && !parsed.printPrompt && !parsed.cwd && !parsed.sessionId) {
+    const sharedSqlite = new SqliteStore(join(resolveHomeDir(config.homeDir), "acode.db"));
+    const server = createGuiServer(null, {
+      host: parsed.host,
+      port: parsed.port,
+      baseConfig: config,
+      sharedSqlite,
+      createWorkspaceContainer: async (nextWorkspaceRoot, current) => {
+        const nextConfig = buildConfigForWorkspace(nextWorkspaceRoot, {
+          locale: current?.getLocale() ?? config.locale,
+          permissionMode: current?.getPermissionMode() ?? config.permissionMode,
+          thinkingLevel: current?.getThinkingLevel() ?? config.thinkingLevel,
+        });
+        return await createRuntimeContainer({
+          workspaceRoot: nextWorkspaceRoot,
+          config: nextConfig,
+          plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
+        });
+      },
+    });
+
+    try {
+      const info = await server.start();
+      console.log("");
+      console.log(
+        pickText(
+          config.locale,
+          "  acode — A Lightweight Coding Agent (GUI)",
+          "  acode — 轻量编码智能体 (GUI)",
+        ),
+      );
+      console.log(`  ${pickText(config.locale, "Local URL :", "本地地址 :")} ${info.url}`);
+      console.log(
+        `  ${pickText(config.locale, "Workspace :", "工作区   :")} ${pickText(config.locale, "(waiting for user to trust & open a directory)", "（等待用户手动信任并选择目录）")}`,
+      );
+      console.log(
+        pickText(
+          config.locale,
+          "  Press Ctrl+C to stop the GUI server.",
+          "  按 Ctrl+C 停止 GUI 服务。",
+        ),
+      );
+      console.log("");
+
+      await new Promise<void>((resolveStop) => {
+        const onSignal = () => {
+          process.off("SIGINT", onSignal);
+          process.off("SIGTERM", onSignal);
+          resolveStop();
+        };
+        process.on("SIGINT", onSignal);
+        process.on("SIGTERM", onSignal);
+      });
+    } finally {
+      await server.stop();
+      sharedSqlite.close();
+    }
+    return;
+  }
 
   const reuseLatestSession = !parsed.sessionId && !parsed.printPrompt && config.frontend === "gui";
 
