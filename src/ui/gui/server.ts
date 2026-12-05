@@ -178,7 +178,9 @@ const IGNORED_TREE_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
 function resolveDefaultStaticDir(): string {
   const here = fileURLToPath(new URL(".", import.meta.url));
   const candidates = [
+    ...(process.env.ACODE_GUI_STATIC_DIR ? [resolve(process.env.ACODE_GUI_STATIC_DIR)] : []),
     resolve(here, "public"),
+    resolve(here, "ui/gui/public"),
     resolve(here, "../../../dist/ui/gui/public"),
     resolve(process.cwd(), "dist/ui/gui/public"),
   ];

@@ -1,10 +1,10 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent, Url};
@@ -14,6 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct BackendState {
     child: Mutex<Option<Child>>,
+    stderr_log: Arc<Mutex<String>>,
     url: String,
 }
 
@@ -55,49 +56,54 @@ fn resolve_cli_entry(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         }
     }
 
-    let manifest_candidate =
-        normalize_node_path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("dist").join("cli.js"));
-    let cwd_candidate = std::env::current_dir()
+    let manifest_dist = normalize_node_path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("dist"));
+    let cwd_dist = std::env::current_dir()
         .ok()
-        .map(|cwd| normalize_node_path(cwd.join("dist").join("cli.js")));
-    let bundled_candidate = app
+        .map(|cwd| normalize_node_path(cwd.join("dist")));
+    let bundled_dist = app
         .path()
         .resource_dir()
         .ok()
-        .map(|res_dir| normalize_node_path(res_dir.join("dist").join("cli.js")));
+        .map(|res_dir| normalize_node_path(res_dir.join("dist")));
 
-    // In dev builds prefer the fresh workspace dist/cli.js; in release builds prefer bundled resources.
-    let candidates: Vec<PathBuf> = if cfg!(debug_assertions) {
-        let mut list = vec![manifest_candidate];
-        if let Some(p) = cwd_candidate {
-            list.push(p);
+    // In dev builds prefer the fresh workspace dist/; in release builds prefer bundled resources.
+    // Within each dist/ directory, prefer the self-contained desktop-backend.mjs bundle over cli.js.
+    let mut dist_dirs: Vec<PathBuf> = Vec::new();
+    if cfg!(debug_assertions) {
+        dist_dirs.push(manifest_dist);
+        if let Some(p) = cwd_dist {
+            dist_dirs.push(p);
         }
-        if let Some(p) = bundled_candidate {
-            list.push(p);
+        if let Some(p) = bundled_dist {
+            dist_dirs.push(p);
         }
-        list
     } else {
-        let mut list = Vec::new();
-        if let Some(p) = bundled_candidate {
-            list.push(p);
+        if let Some(p) = bundled_dist {
+            dist_dirs.push(p);
         }
-        list.push(manifest_candidate);
-        if let Some(p) = cwd_candidate {
-            list.push(p);
-        }
-        list
-    };
-
-    for candidate in candidates {
-        if candidate.exists() {
-            return Ok(candidate);
+        dist_dirs.push(manifest_dist);
+        if let Some(p) = cwd_dist {
+            dist_dirs.push(p);
         }
     }
 
-    Err("Could not locate dist/cli.js. Run `pnpm build` first.".to_string())
+    for dir in dist_dirs {
+        for filename in ["desktop-backend.mjs", "cli.js"] {
+            let candidate = dir.join(filename);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err("Could not locate dist/desktop-backend.mjs or dist/cli.js. Run `pnpm build` first.".to_string())
 }
 
-fn spawn_acode_backend(app: &tauri::AppHandle, port: u16) -> Result<Child, String> {
+fn spawn_acode_backend(
+    app: &tauri::AppHandle,
+    port: u16,
+    stderr_log: Arc<Mutex<String>>,
+) -> Result<Child, String> {
     let cli_entry = resolve_cli_entry(app)?;
     let node_bin = std::env::var("ACODE_NODE_BIN").unwrap_or_else(|_| "node".to_string());
 
@@ -112,7 +118,7 @@ fn spawn_acode_backend(app: &tauri::AppHandle, port: u16) -> Result<Child, Strin
         .env("ACODE_DESKTOP", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -125,8 +131,37 @@ fn spawn_acode_backend(app: &tauri::AppHandle, port: u16) -> Result<Child, Strin
         }
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("Failed to launch acode backend via `{node_bin}`: {e}"))
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch acode backend via `{node_bin}`: {e}"))?;
+
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                eprintln!("[acode-backend] {line}");
+                if let Ok(mut buf) = stderr_log.lock() {
+                    if buf.len() < 4096 {
+                        if !buf.is_empty() {
+                            buf.push('\n');
+                        }
+                        buf.push_str(&line);
+                    }
+                }
+            }
+        });
+    }
+
+    Ok(child)
+}
+
+fn read_recent_stderr(app: &tauri::AppHandle) -> String {
+    if let Some(state) = app.try_state::<BackendState>() {
+        if let Ok(buf) = state.stderr_log.lock() {
+            return buf.trim().to_string();
+        }
+    }
+    String::new()
 }
 
 fn wait_for_health(app: &tauri::AppHandle, port: u16, timeout: Duration) -> Result<(), String> {
@@ -137,9 +172,18 @@ fn wait_for_health(app: &tauri::AppHandle, port: u16, timeout: Duration) -> Resu
             if let Ok(mut guard) = state.child.lock() {
                 if let Some(child) = guard.as_mut() {
                     if let Ok(Some(status)) = child.try_wait() {
-                        return Err(format!(
-                            "acode backend exited unexpectedly with status {status}."
-                        ));
+                        // Give stderr reader thread a brief moment to flush remaining lines
+                        thread::sleep(Duration::from_millis(80));
+                        let details = read_recent_stderr(app);
+                        return if details.is_empty() {
+                            Err(format!(
+                                "acode backend exited unexpectedly with status {status}."
+                            ))
+                        } else {
+                            Err(format!(
+                                "acode backend exited unexpectedly with status {status}:\n{details}"
+                            ))
+                        };
                     }
                 }
             }
@@ -162,9 +206,17 @@ fn wait_for_health(app: &tauri::AppHandle, port: u16, timeout: Duration) -> Resu
         }
         thread::sleep(Duration::from_millis(120));
     }
-    Err(format!(
-        "Timed out waiting for local acode backend at http://{addr}/api/health."
-    ))
+
+    let details = read_recent_stderr(app);
+    if details.is_empty() {
+        Err(format!(
+            "Timed out waiting for local acode backend at http://{addr}/api/health."
+        ))
+    } else {
+        Err(format!(
+            "Timed out waiting for local acode backend at http://{addr}/api/health:\n{details}"
+        ))
+    }
 }
 
 fn navigate_main_window(handle: &tauri::AppHandle, target_url: String) {
@@ -181,7 +233,8 @@ fn navigate_main_window(handle: &tauri::AppHandle, target_url: String) {
 fn show_startup_error(handle: &tauri::AppHandle, message: String) {
     eprintln!("[acode-desktop] {message}");
     let err_handle = handle.clone();
-    let encoded = serde_json::to_string(&message).unwrap_or_else(|_| "\"Startup failed\"".to_string());
+    let encoded =
+        serde_json::to_string(&message).unwrap_or_else(|_| "\"Startup failed\"".to_string());
     let script = format!("window.__acodeShowError && window.__acodeShowError({encoded});");
     let _ = handle.run_on_main_thread(move || {
         if let Some(win) = err_handle.get_webview_window("main") {
@@ -212,6 +265,7 @@ pub fn run() {
                 if !trimmed.is_empty() {
                     app.manage(BackendState {
                         child: Mutex::new(None),
+                        stderr_log: Arc::new(Mutex::new(String::new())),
                         url: trimmed.clone(),
                     });
                     navigate_main_window(&handle, trimmed);
@@ -224,6 +278,7 @@ pub fn run() {
                 Err(err) => {
                     app.manage(BackendState {
                         child: Mutex::new(None),
+                        stderr_log: Arc::new(Mutex::new(String::new())),
                         url: String::new(),
                     });
                     let err_handle = handle.clone();
@@ -236,11 +291,13 @@ pub fn run() {
             };
 
             let target_url = format!("http://127.0.0.1:{port}/");
-            let child = match spawn_acode_backend(&handle, port) {
+            let stderr_log = Arc::new(Mutex::new(String::new()));
+            let child = match spawn_acode_backend(&handle, port, Arc::clone(&stderr_log)) {
                 Ok(c) => c,
                 Err(err) => {
                     app.manage(BackendState {
                         child: Mutex::new(None),
+                        stderr_log,
                         url: target_url,
                     });
                     let err_handle = handle.clone();
@@ -254,14 +311,17 @@ pub fn run() {
 
             app.manage(BackendState {
                 child: Mutex::new(Some(child)),
+                stderr_log,
                 url: target_url.clone(),
             });
 
             // Wait for local HTTP gateway on a background thread, then navigate on the main thread
             let nav_handle = handle.clone();
-            thread::spawn(move || match wait_for_health(&nav_handle, port, Duration::from_secs(20)) {
-                Ok(()) => navigate_main_window(&nav_handle, target_url),
-                Err(err) => show_startup_error(&nav_handle, err),
+            thread::spawn(move || {
+                match wait_for_health(&nav_handle, port, Duration::from_secs(20)) {
+                    Ok(()) => navigate_main_window(&nav_handle, target_url),
+                    Err(err) => show_startup_error(&nav_handle, err),
+                }
             });
 
             Ok(())
