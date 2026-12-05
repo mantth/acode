@@ -855,6 +855,25 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
 
                       <label className="settings-field">
                         <span>
+                          {isZh ? "MXC 内部 Shell (mxcShell)" : "MXC Inner Shell (mxcShell)"}
+                        </span>
+                        <select
+                          value={asString(sandboxMerged.mxcShell, "pwsh")}
+                          onChange={(e) => setSectionField("sandbox", "mxcShell", e.target.value)}
+                        >
+                          <option value="pwsh">
+                            {isZh
+                              ? "pwsh（优先 PowerShell 7，无则回退）"
+                              : "pwsh (default, auto-fallback)"}
+                          </option>
+                          <option value="powershell">powershell (Windows PowerShell)</option>
+                          <option value="git-bash">git-bash</option>
+                          <option value="cmd">cmd</option>
+                        </select>
+                      </label>
+
+                      <label className="settings-field">
+                        <span>
                           {isZh
                             ? "MXC 执行器路径 (mxcExecPath)"
                             : "MXC Executor Path (mxcExecPath)"}

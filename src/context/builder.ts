@@ -20,6 +20,28 @@ export const SANDBOX_RUNTIME_GUIDANCE = `## OS Sandbox External Access Policy
 - The OS sandbox is currently active for shell execution (\`bash\`, \`bash_bg_start\`). Shell commands cannot read or access files outside the workspace root and will be intercepted/blocked.
 - To read, list, search, or edit files/directories outside the workspace, ALWAYS use the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`) directly with the target path rather than \`bash\` commands (\`cat\`, \`ls\`, \`find\`, \`rg\`, etc.).`;
 
+export function buildMxcShellGuidance(shell: "pwsh" | "powershell" | "git-bash" | "cmd"): string {
+  if (shell === "git-bash") {
+    return `## Windows MXC Sandbox Shell
+- Commands run inside the Windows MXC sandbox using Git Bash (\`bash -c\`). If MSYS2/Cygwin subprocesses hit sandbox restrictions, prefer built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`) or switch \`sandbox.mxcShell\` to \`"pwsh"\`.`;
+  }
+  if (shell === "cmd") {
+    return `## Windows MXC Sandbox Shell
+- Commands run inside the Windows MXC sandbox using Windows \`cmd.exe\` (\`cmd /c\`), NOT Linux bash.
+- Use Windows cmd syntax (\`dir\`, \`type\`, \`where\`, \`%VAR%\`) rather than POSIX commands (\`ls\`, \`grep\`, \`sed\`, \`export\`), and prefer built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`) for file operations.`;
+  }
+  if (shell === "pwsh") {
+    return `## Windows MXC Sandbox Shell
+- Commands run inside the Windows MXC sandbox using **PowerShell** (\`pwsh.exe\` when installed, otherwise \`powershell.exe\`, via \`-EncodedCommand\`), NOT Linux bash.
+- Use PowerShell syntax (e.g. \`Get-ChildItem\`, \`Get-Content\`, \`$env:VAR\`, \`;\` to chain commands) instead of POSIX bash syntax (\`export\`, \`sed\`, \`awk\`, heredocs \`<<EOF\`).
+- For reading, searching, and editing files, ALWAYS prefer the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`).`;
+  }
+  return `## Windows MXC Sandbox Shell
+- Commands run inside the Windows MXC sandbox using **Windows PowerShell** (\`powershell.exe -EncodedCommand\`), NOT Linux bash.
+- Use PowerShell syntax (e.g. \`Get-ChildItem\`, \`Get-Content\`, \`$env:VAR\`, \`;\` to chain commands) instead of POSIX bash syntax (\`export\`, \`sed\`, \`awk\`, \`&&\` in Windows PowerShell 5.1, heredocs \`<<EOF\`).
+- For reading, searching, and editing files, ALWAYS prefer the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`).`;
+}
+
 export interface BuiltContext {
   systemPrompt: string;
   systemSegments: Array<{ text: string; cacheable?: boolean }>;
@@ -91,6 +113,15 @@ export class ContextBuilder {
     // 0. Explicit OS sandbox external-access guidance when sandbox is active
     if (input.config.sandbox && input.config.sandbox.mode !== "off") {
       systemSegments.push({ text: SANDBOX_RUNTIME_GUIDANCE, cacheable: true });
+      if (
+        input.config.sandbox.mode === "mxc" ||
+        (process.platform === "win32" && input.config.sandbox.mode === "auto")
+      ) {
+        systemSegments.push({
+          text: buildMxcShellGuidance(input.config.sandbox.mxcShell ?? "pwsh"),
+          cacheable: true,
+        });
+      }
     }
 
     // 1. Cacheable workspace/global instructions (AGENTS.md / CLAUDE.md)

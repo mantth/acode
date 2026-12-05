@@ -423,6 +423,9 @@ export const MXC_INSTALL_HINT =
 
 /** Converts a Windows path to the form the MXC policy expects (absolute, backslash-normalized). */
 export function toMxcPath(target: string): string {
+  if (/^[a-zA-Z]:[\\/]/.test(target)) {
+    return target.replace(/\//g, "\\");
+  }
   return resolve(target).replace(/\//g, "\\");
 }
 
@@ -431,6 +434,78 @@ export interface MxcPolicyInput {
   workspaceRoot: string;
   config?: SandboxConfig;
   limits?: SandboxLimitsConfig;
+  probe?: SandboxProbeEnv;
+}
+
+/**
+ * Encodes a PowerShell script as UTF-16LE Base64 for `-EncodedCommand`, prepending UTF-8 console
+ * encoding setup so non-ASCII / CJK output never gets mojibaked on Windows.
+ */
+export function encodePowerShellCommand(command: string): string {
+  const utf8Header =
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n";
+  return Buffer.from(`${utf8Header}${command}`, "utf16le").toString("base64");
+}
+
+function quoteWindowsCmdArg(arg: string): string {
+  if (arg.length > 0 && !/[\s"&|<>^()]/.test(arg)) {
+    return arg;
+  }
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
+function inferGitInstallRoot(bashExePath: string): string | undefined {
+  const normalized = bashExePath.replace(/\//g, "\\");
+  const lower = normalized.toLowerCase();
+  if (lower.endsWith("\\usr\\bin\\bash.exe")) {
+    return normalized.slice(0, -"\\usr\\bin\\bash.exe".length);
+  }
+  if (lower.endsWith("\\bin\\bash.exe")) {
+    return normalized.slice(0, -"\\bin\\bash.exe".length);
+  }
+  const idx = normalized.lastIndexOf("\\");
+  return idx > 2 ? normalized.slice(0, idx) : undefined;
+}
+
+function inferWindowsExeDir(exePath: string): string | undefined {
+  const normalized = exePath.replace(/\//g, "\\");
+  const idx = normalized.lastIndexOf("\\");
+  return idx > 2 ? normalized.slice(0, idx) : undefined;
+}
+
+export function findWindowsPwsh(
+  env: NodeJS.ProcessEnv,
+  fileExists: (filePath: string) => boolean,
+): string | undefined {
+  const candidates: string[] = [];
+  const programFiles = env.ProgramFiles ?? env.PROGRAMFILES ?? "C:\\Program Files";
+  const programFilesX86 = env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+  const localAppData = env.LOCALAPPDATA;
+
+  candidates.push(
+    `${programFiles}\\PowerShell\\7\\pwsh.exe`,
+    `${programFiles}\\PowerShell\\7-preview\\pwsh.exe`,
+    `${programFilesX86}\\PowerShell\\7\\pwsh.exe`,
+  );
+  if (localAppData) {
+    candidates.push(`${localAppData}\\Microsoft\\powershell\\pwsh.exe`);
+  }
+
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  for (const rawDir of pathEnv.split(";")) {
+    const dir = rawDir.trim().replace(/^"|"$/g, "");
+    if (!dir) continue;
+    const cleaned = dir.replace(/[\\/]+$/, "");
+    candidates.push(`${cleaned}\\pwsh.exe`);
+  }
+
+  for (const candidate of candidates) {
+    if (fileExists(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -439,37 +514,87 @@ export interface MxcPolicyInput {
  * Deliberate choices:
  * - `process.container` is one-shot: there is no provision/start/exec lifecycle for it, so the
  *   policy is produced per command.
- * - The command is wrapped in `cmd /c` because MXC launches it via CreateProcessW with no
- *   implicit shell — redirection and `&&` would otherwise fail at the OS layer.
+ * - Defaults to `mxcShell: "pwsh"` (prefers PowerShell 7 `pwsh.exe` and auto-grants its install
+ *   directory read-only, falling back to `powershell.exe` when `pwsh` is absent), encoded via
+ *   UTF-16LE Base64 `-EncodedCommand` so CreateProcessW quoting and UTF-8 output never break.
+ *   Also supports `mxcShell: "powershell"`, `mxcShell: "git-bash"` (auto-granting Git's install
+ *   root read-only), and `mxcShell: "cmd"`.
  * - Only the workspace is writable; the rest of the filesystem is denied by omission, which is
  *   the inverse of the bwrap "bind / read-only" approach and strictly tighter.
  */
 export function buildMxcPolicy(input: MxcPolicyInput): Record<string, unknown> {
   const limits = input.limits ?? resolveSandboxLimits(input.config?.limits);
   const workspaceRoot = toMxcPath(input.workspaceRoot);
+  const env = input.probe?.env ?? process.env;
+  const fileExists = input.probe?.fileExists ?? existsSync;
+  const hasBinary = input.probe?.hasBinary ?? defaultHasBinary;
+  const mxcShell = input.config?.mxcShell ?? "pwsh";
+
   const writable = [
     workspaceRoot,
     ...(input.config?.extraWritablePaths ?? []).map((p) =>
       toMxcPath(resolve(input.workspaceRoot, p)),
     ),
   ];
+  const writableSet = new Set(writable.map((p) => p.toLowerCase()));
+
   // The workspace goes in `readwritePaths` only: listing a path as readonly AND readwrite makes
   // the deny rule win, which silently turns every write in the sandbox into "access denied".
-  const readOnly = (input.config?.extraReadOnlyPaths ?? []).map((p) =>
+  const readOnlyRaw = (input.config?.extraReadOnlyPaths ?? []).map((p) =>
     toMxcPath(resolve(input.workspaceRoot, p)),
   );
+
+  const buildPwshOrPowerShellCommand = (preferPwsh: boolean): string => {
+    const encoded = encodePowerShellCommand(input.command);
+    if (preferPwsh) {
+      const pwshPath = findWindowsPwsh(env, fileExists);
+      if (pwshPath) {
+        const pwshDir = inferWindowsExeDir(pwshPath);
+        if (pwshDir) {
+          readOnlyRaw.push(pwshDir);
+        }
+        return `${quoteWindowsCmdArg(pwshPath)} -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+      }
+      if (hasBinary("pwsh")) {
+        return `pwsh.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+      }
+    }
+    return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+  };
+
+  let commandLine: string;
+  if (mxcShell === "cmd") {
+    commandLine = `cmd /c ${input.command}`;
+  } else if (mxcShell === "git-bash") {
+    const gitBash = findWindowsGitBash(env, fileExists);
+    if (gitBash) {
+      const gitRoot = inferGitInstallRoot(gitBash);
+      if (gitRoot) {
+        readOnlyRaw.push(gitRoot);
+      }
+      commandLine = `${quoteWindowsCmdArg(gitBash)} -c ${quoteWindowsCmdArg(input.command)}`;
+    } else {
+      commandLine = buildPwshOrPowerShellCommand(true);
+    }
+  } else if (mxcShell === "powershell") {
+    commandLine = buildPwshOrPowerShellCommand(false);
+  } else {
+    commandLine = buildPwshOrPowerShellCommand(true);
+  }
+
+  const readOnly = [...new Set(readOnlyRaw)].filter((p) => !writableSet.has(p.toLowerCase()));
 
   const policy: Record<string, unknown> = {
     version: "1.0.0",
     containment: input.config?.mxcContainment ?? "process",
     process: {
-      commandLine: `cmd /c ${input.command}`,
+      commandLine,
       // MXC requires a wall-clock bound inside `process` (a top-level timeoutMs is rejected as
       // an unknown field); reuse the CPU budget as the ceiling.
       ...(limits.cpuSeconds > 0 ? { timeout: limits.cpuSeconds * 1000 } : {}),
     },
     filesystem: {
-      ...(readOnly.length > 0 ? { readonlyPaths: [...new Set(readOnly)] } : {}),
+      ...(readOnly.length > 0 ? { readonlyPaths: readOnly } : {}),
       readwritePaths: [...new Set(writable)],
     },
     network: {
@@ -700,6 +825,15 @@ export function resolveHostShell(command: string, probe: SandboxProbeEnv = {}): 
     };
   }
 
+  const pwshPath = findWindowsPwsh(env, fileExists);
+  if (pwshPath) {
+    return {
+      file: pwshPath,
+      args: ["-NoLogo", "-NoProfile", "-Command", command],
+      kind: "powershell",
+    };
+  }
+
   if (hasBinary("pwsh")) {
     return {
       file: "pwsh",
@@ -857,16 +991,20 @@ export function wrapCommandWithSandbox(
       // resolveSandboxBackend already validated this; guard anyway for direct callers.
       throw new Error("MXC sandbox selected but wxc-exec.exe could not be located.");
     }
-    const policy = buildMxcPolicy({ command, workspaceRoot: absWorkspace, config, limits });
+    const policy = buildMxcPolicy({ command, workspaceRoot: absWorkspace, config, limits, probe });
     // Pass the policy inline so no temp file has to be created, secured, or cleaned up.
     const encoded = Buffer.from(JSON.stringify(policy), "utf8").toString("base64");
+    const mxcEnv = buildMxcEnv(probe.env ?? process.env);
+    if (config?.mxcShell === "git-bash") {
+      mxcEnv.CHERE_INVOKING = "1";
+    }
     return {
       file: execPath,
       // One-shot containment runs take the config alone; lifecycle operations (provision /
       // start / exec / stop) are a separate path and are not used here.
       args: ["--config-base64", encoded],
       backend: "mxc",
-      env: buildMxcEnv(probe.env ?? process.env),
+      env: mxcEnv,
     };
   }
 

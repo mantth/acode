@@ -6,6 +6,7 @@ import { type SandboxConfig, SandboxConfigSchema } from "../src/config/types.js"
 import {
   buildMxcEnv,
   buildMxcPolicy,
+  encodePowerShellCommand,
   MXC_EXEC_FILENAME,
   mxcExecCandidates,
   resolveMxcExecForConfig,
@@ -129,12 +130,84 @@ describe("Windows MXC sandbox backend", () => {
   });
 
   describe("policy construction", () => {
-    it("wraps the command in cmd.exe because MXC has no implicit shell", () => {
+    it("defaults to pwsh (with readonly install dir) when available, and falls back to powershell.exe", () => {
       const ws = makeTempDir("acode-mxc-pol-");
-      const policy = buildMxcPolicy({ command: "echo hi > out.txt", workspaceRoot: ws });
-      const proc = policy.process as { commandLine: string; timeout?: number };
-      expect(proc.commandLine).toBe("cmd /c echo hi > out.txt");
+      const pwshExe = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+
+      // When pwsh.exe is installed, MXC uses it and auto-grants its directory read-only
+      const policyWithPwsh = buildMxcPolicy({
+        command: "Get-ChildItem",
+        workspaceRoot: ws,
+        probe: {
+          platform: "win32",
+          env: { ProgramFiles: "C:\\Program Files" },
+          fileExists: (p) => p === pwshExe,
+          hasBinary: () => false,
+        },
+      });
+      expect((policyWithPwsh.process as { commandLine: string }).commandLine).toBe(
+        `"${pwshExe}" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("Get-ChildItem")}`,
+      );
+      expect((policyWithPwsh.filesystem as { readonlyPaths?: string[] }).readonlyPaths).toContain(
+        "C:\\Program Files\\PowerShell\\7",
+      );
+
+      // When pwsh is absent, falls back cleanly to system powershell.exe
+      const policyFallback = buildMxcPolicy({
+        command: "echo hi > out.txt",
+        workspaceRoot: ws,
+        probe: { fileExists: () => false, hasBinary: () => false },
+      });
+      const proc = policyFallback.process as { commandLine: string; timeout?: number };
+      expect(proc.commandLine).toBe(
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("echo hi > out.txt")}`,
+      );
       expect(proc.timeout).toBeGreaterThan(0);
+
+      // Explicit mxcShell: "powershell" always uses powershell.exe even if pwsh exists
+      const policyExplicitPs = buildMxcPolicy({
+        command: "echo hi",
+        workspaceRoot: ws,
+        config: SandboxConfigSchema.parse({ mode: "mxc", mxcShell: "powershell" }),
+        probe: { fileExists: (p) => p === pwshExe, hasBinary: () => true },
+      });
+      expect((policyExplicitPs.process as { commandLine: string }).commandLine).toBe(
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("echo hi")}`,
+      );
+    });
+
+    it("supports mxcShell: 'cmd' for legacy cmd.exe execution", () => {
+      const ws = makeTempDir("acode-mxc-cmd-");
+      const policy = buildMxcPolicy({
+        command: "echo hi > out.txt",
+        workspaceRoot: ws,
+        config: SandboxConfigSchema.parse({ mode: "mxc", mxcShell: "cmd" }),
+      });
+      const proc = policy.process as { commandLine: string };
+      expect(proc.commandLine).toBe("cmd /c echo hi > out.txt");
+    });
+
+    it("supports mxcShell: 'git-bash' and auto-grants Git install root read-only", () => {
+      const ws = makeTempDir("acode-mxc-gitbash-");
+      const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
+      const policy = buildMxcPolicy({
+        command: "git status && ls -la",
+        workspaceRoot: ws,
+        config: SandboxConfigSchema.parse({ mode: "mxc", mxcShell: "git-bash" }),
+        probe: {
+          platform: "win32",
+          env: { ProgramFiles: "C:\\Program Files" },
+          fileExists: (p) => p === gitBash,
+          hasBinary: () => false,
+        },
+      });
+      const proc = policy.process as { commandLine: string };
+      const fsPolicy = policy.filesystem as {
+        readonlyPaths?: string[];
+        readwritePaths: string[];
+      };
+      expect(proc.commandLine).toBe(`"${gitBash}" -c "git status && ls -la"`);
+      expect(fsPolicy.readonlyPaths).toContain("C:\\Program Files\\Git");
     });
 
     it("grants the workspace write access without also marking it readonly", () => {
@@ -198,7 +271,8 @@ describe("Windows MXC sandbox backend", () => {
 
       const spec = wrapCommandWithSandbox("echo hi", ws, mxcConfig(exe), {
         platform: "win32",
-        fileExists: () => true,
+        fileExists: (p) => p === exe,
+        hasBinary: () => false,
       });
 
       expect(spec.backend).toBe("mxc");
@@ -217,7 +291,9 @@ describe("Windows MXC sandbox backend", () => {
       };
       expect(decoded.version).toBe("1.0.0");
       expect(decoded.containment).toBe("process");
-      expect(decoded.process.commandLine).toBe("cmd /c echo hi");
+      expect(decoded.process.commandLine).toBe(
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("echo hi")}`,
+      );
     });
 
     it("keeps the Windows loader environment while dropping secrets", () => {
