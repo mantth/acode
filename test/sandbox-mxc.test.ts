@@ -151,6 +151,7 @@ describe("Windows MXC sandbox backend", () => {
       expect((policyWithPwsh.filesystem as { readonlyPaths?: string[] }).readonlyPaths).toContain(
         "C:\\Program Files\\PowerShell\\7",
       );
+      expect((policyWithPwsh.ui as { disable: boolean }).disable).toBe(false);
 
       // When pwsh is absent, falls back cleanly to system powershell.exe
       const policyFallback = buildMxcPolicy({

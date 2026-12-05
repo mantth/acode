@@ -600,6 +600,11 @@ export function buildMxcPolicy(input: MxcPolicyInput): Record<string, unknown> {
     network: {
       egress: { default: input.config?.allowNetwork ? "allow" : "deny" },
     },
+    // PowerShell (pwsh.exe / powershell.exe) and many Windows CLI tools link user32.dll and
+    // require Win32k syscalls during DLL init; otherwise MXC exits with STATUS_DLL_INIT_FAILED.
+    ui: {
+      disable: false,
+    },
   };
 
   return policy;
