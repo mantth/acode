@@ -82,7 +82,21 @@ pnpm dev -p "总结当前仓库的目录结构与核心模块"
 # 启动跨平台 Web GUI 工作台（支持浅色 / 深色 / 跟随系统主题）
 pnpm build
 pnpm dev --frontend gui --port 3789
+
+# 启动 / 打包跨平台桌面端（Tauri v2）
+pnpm dev:desktop
+pnpm build:desktop
 ```
+
+### 桌面端（Tauri v2）
+
+`src-tauri/` 将本地 `acode` GUI 工作台封装为跨平台原生桌面应用。启动时 Rust 宿主会自动在本地空闲端口拉起 `node dist/cli.js --frontend gui`，轮询 `/api/health` 就绪后加载到原生 WebView，退出时自动回收子进程。
+
+- **构建前提**：需要安装 [Rust 工具链](https://rustup.rs/)（`rustc`/`cargo`）及 [Tauri v2 系统依赖](https://v2.tauri.app/start/prerequisites/)（Debian/Ubuntu 需安装 `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`）。
+- **常用环境变量**：
+  - `ACODE_GUI_URL`：直接连接到已运行的本地 GUI 服务地址，不再重复拉起子进程。
+  - `ACODE_WORKSPACE`：指定启动时的初始工作区目录。
+  - `ACODE_NODE_BIN` / `ACODE_CLI_ENTRY`：自定义 Node.js 可执行文件或 `dist/cli.js` 入口路径。
 
 ## 常用交互命令与快捷键
 
