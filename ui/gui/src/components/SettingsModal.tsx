@@ -16,7 +16,8 @@ const PERMISSION_POLICIES = ["allow", "ask", "deny"] as const;
 const PERMISSION_MODES = ["default", "read-only", "auto-edit", "full-auto"] as const;
 const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
 const PROVIDER_PROTOCOLS = ["openai-compat", "openai-responses", "anthropic", "gemini"] as const;
-const SANDBOX_MODES = ["off", "auto", "bwrap", "seatbelt", "docker"] as const;
+const SANDBOX_MODES = ["off", "auto", "bwrap", "seatbelt", "mxc", "docker"] as const;
+const MXC_CONTAINMENTS = ["process", "isolation_session"] as const;
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -753,6 +754,33 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                     <h4 className="settings-section-title">
                       {isZh ? "OS 沙箱配置 (sandbox)" : "OS Sandbox"}
                     </h4>
+                    {data?.sandboxStatus && (
+                      <p className="settings-hint">
+                        {isZh ? "当前生效后端：" : "Effective backend: "}
+                        <strong>{data.sandboxStatus.backend}</strong>
+                        {data.sandboxStatus.platform === "win32" && (
+                          <>
+                            {" · MXC "}
+                            <strong>
+                              {data.sandboxStatus.mxcAvailable
+                                ? isZh
+                                  ? "已安装"
+                                  : "installed"
+                                : isZh
+                                  ? "未安装（可选）"
+                                  : "not installed (optional)"}
+                            </strong>
+                          </>
+                        )}
+                        {data.sandboxStatus.error && (
+                          <>
+                            {" · "}
+                            <span className="settings-hint-error">{data.sandboxStatus.error}</span>
+                          </>
+                        )}
+                      </p>
+                    )}
+
                     <div className="settings-grid">
                       <label className="settings-field">
                         <span>{isZh ? "沙箱模式 (mode)" : "Sandbox Mode"}</span>
@@ -804,7 +832,117 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                             : "Fail closed if sandbox unavailable"}
                         </span>
                       </label>
+
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "Windows 隔离层级 (mxcContainment)"
+                            : "Windows Containment (mxcContainment)"}
+                        </span>
+                        <select
+                          value={asString(sandboxMerged.mxcContainment, "process")}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "mxcContainment", e.target.value)
+                          }
+                        >
+                          {MXC_CONTAINMENTS.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "MXC 执行器路径 (mxcExecPath)"
+                            : "MXC Executor Path (mxcExecPath)"}
+                        </span>
+                        <input
+                          type="text"
+                          placeholder="wxc-exec.exe"
+                          value={asString(sandboxMerged.mxcExecPath, "")}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "mxcExecPath", e.target.value)
+                          }
+                        />
+                      </label>
                     </div>
+
+                    <details className="settings-hint">
+                      <summary>
+                        {isZh
+                          ? "Windows 沙箱 (MXC) 是可选安装 —— 如何启用？"
+                          : "Windows sandbox (MXC) is an optional install — how do I enable it?"}
+                      </summary>
+                      <div className="settings-hint-body">
+                        {isZh ? (
+                          <>
+                            <p>
+                              Windows 上的 <code>mxc</code> 后端使用 Microsoft Execution
+                              Containers，在智能体进程之外强制执行策略，因此智能体无法通过修改配置放宽自身边界。
+                              仅工作区可写，网络默认禁止。
+                            </p>
+                            <p>
+                              <strong>它需要 Node 24.21+ 与可选的 MXC SDK</strong>
+                              （约 119&nbsp;MB Windows 二进制），所以默认不安装。任选其一：
+                            </p>
+                            <ol>
+                              <li>
+                                在项目内安装：<code>pnpm add -D @microsoft/mxc-sdk</code>
+                              </li>
+                              <li>
+                                把 <code>wxc-exec.exe</code> 放到
+                                <code>&lt;ACODE_HOME&gt;/bin/</code>（默认{" "}
+                                <code>~/.acode/bin/</code>）
+                              </li>
+                              <li>
+                                在上面的 <code>mxcExecPath</code> 填入已有的
+                                <code>wxc-exec.exe</code> 绝对路径
+                              </li>
+                            </ol>
+                            <p>
+                              <code>auto</code> 模式会按 bubblewrap → seatbelt → MXC → Docker
+                              的顺序挑选可用后端；MXC 已安装时优先于
+                              Docker，因为无需虚拟机或容器运行时。
+                              未安装时自动跳过，不影响其他后端。
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p>
+                              The <code>mxc</code> backend on Windows uses Microsoft Execution
+                              Containers, which enforce the policy outside the agent process — so
+                              the agent cannot widen its own boundary by editing config. Only the
+                              workspace is writable and network egress is denied by default.
+                            </p>
+                            <p>
+                              <strong>It requires Node 24.21+ and the optional MXC SDK</strong>{" "}
+                              (~119&nbsp;MB of Windows binaries), so it is not installed by default.
+                              Pick one:
+                            </p>
+                            <ol>
+                              <li>
+                                Install it in the project:{" "}
+                                <code>pnpm add -D @microsoft/mxc-sdk</code>
+                              </li>
+                              <li>
+                                Drop <code>wxc-exec.exe</code> into{" "}
+                                <code>&lt;ACODE_HOME&gt;/bin/</code> (usually{" "}
+                                <code>~/.acode/bin/</code>)
+                              </li>
+                            </ol>
+                            <p>
+                              The <code>auto</code> mode probes bubblewrap → seatbelt → MXC →
+                              Docker. MXC is preferred over Docker when present because it needs no
+                              VM or container runtime; when absent it is skipped without affecting
+                              the other backends.
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </details>
                   </div>
                 )}
 

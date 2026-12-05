@@ -1,0 +1,312 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { type SandboxConfig, SandboxConfigSchema } from "../src/config/types.js";
+import {
+  buildMxcEnv,
+  buildMxcPolicy,
+  MXC_EXEC_FILENAME,
+  mxcExecCandidates,
+  resolveMxcExecForConfig,
+  resolveMxcExecPath,
+  resolveSandboxBackend,
+  toMxcPath,
+  wrapCommandWithSandbox,
+} from "../src/core/sandbox.js";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Windows may hold handles briefly.
+    }
+  }
+});
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/** A config whose MXC executor points at a file we control, so discovery stays testable. */
+function mxcConfig(execPath: string, overrides: Record<string, unknown> = {}): SandboxConfig {
+  return SandboxConfigSchema.parse({ mode: "mxc", mxcExecPath: execPath, ...overrides });
+}
+
+describe("Windows MXC sandbox backend", () => {
+  describe("executor discovery", () => {
+    it("prefers an explicit mxcExecPath over discovery", () => {
+      const fake = join(makeTempDir("acode-mxc-bin-"), "wxc-exec.exe");
+      writeFileSync(fake, "", "utf8");
+      expect(resolveMxcExecForConfig(mxcConfig(fake))).toBe(fake);
+    });
+
+    it("ignores an explicit path that does not exist", () => {
+      const missing = join(makeTempDir("acode-mxc-miss-"), "nope.exe");
+      expect(resolveMxcExecForConfig(mxcConfig(missing))).toBeUndefined();
+    });
+
+    it("reads ACODE_MXC_EXEC and searches node_modules for the SDK layout", () => {
+      const dir = makeTempDir("acode-mxc-env-");
+      const sdkBin = join(dir, "node_modules", "@microsoft", "mxc-sdk", "bin", "x64");
+      const { mkdirSync } = require("node:fs") as typeof import("node:fs");
+      mkdirSync(sdkBin, { recursive: true });
+      const exe = join(sdkBin, "wxc-exec.exe");
+      writeFileSync(exe, "", "utf8");
+
+      // Explicit env override wins.
+      expect(resolveMxcExecPath({ platform: "win32", env: { ACODE_MXC_EXEC: exe } })).toBe(exe);
+
+      // Discovery via injected fileExists (the real search roots are machine-specific).
+      expect(
+        resolveMxcExecPath({
+          platform: "win32",
+          arch: "x64",
+          env: {},
+          fileExists: (candidate) => candidate.endsWith(join("bin", "x64", "wxc-exec.exe")),
+        }),
+      ).toContain(join("bin", "x64", "wxc-exec.exe"));
+    });
+
+    it("never resolves outside Windows", () => {
+      expect(resolveMxcExecPath({ platform: "linux", env: {} })).toBeUndefined();
+      expect(resolveMxcExecPath({ platform: "darwin", env: {} })).toBeUndefined();
+    });
+  });
+
+  describe("backend selection", () => {
+    const exe = "C:\\fake\\wxc-exec.exe";
+
+    it("selects mxc in auto mode on Windows when the executor exists", () => {
+      const config = SandboxConfigSchema.parse({ mode: "auto" });
+      const backend = resolveSandboxBackend(
+        { ...config, mxcExecPath: exe },
+        { platform: "win32", fileExists: (p) => p === exe, hasBinary: () => true },
+      );
+      expect(backend).toBe("mxc");
+    });
+
+    it("prefers mxc over docker in auto mode", () => {
+      const config = SandboxConfigSchema.parse({ mode: "auto" });
+      const backend = resolveSandboxBackend(
+        { ...config, mxcExecPath: exe },
+        {
+          platform: "win32",
+          fileExists: (p) => p === exe,
+          // docker is present, yet MXC should still win.
+          hasBinary: (name) => name === "docker",
+        },
+      );
+      expect(backend).toBe("mxc");
+    });
+
+    it("falls through to docker when MXC is not installed", () => {
+      const config = SandboxConfigSchema.parse({ mode: "auto" });
+      const backend = resolveSandboxBackend(config, {
+        platform: "win32",
+        fileExists: () => false,
+        hasBinary: (name) => name === "docker",
+      });
+      expect(backend).toBe("docker");
+    });
+
+    it("fails closed when mode is mxc but the executor is missing", () => {
+      const config = SandboxConfigSchema.parse({ mode: "mxc" });
+      expect(() =>
+        resolveSandboxBackend(config, { platform: "win32", fileExists: () => false }),
+      ).toThrow(/requires Windows and the MXC SDK/);
+      // failClosed: false degrades instead of throwing.
+      const relaxed = SandboxConfigSchema.parse({ mode: "mxc", failClosed: false });
+      expect(resolveSandboxBackend(relaxed, { platform: "win32", fileExists: () => false })).toBe(
+        "none",
+      );
+    });
+  });
+
+  describe("policy construction", () => {
+    it("wraps the command in cmd.exe because MXC has no implicit shell", () => {
+      const ws = makeTempDir("acode-mxc-pol-");
+      const policy = buildMxcPolicy({ command: "echo hi > out.txt", workspaceRoot: ws });
+      const proc = policy.process as { commandLine: string; timeout?: number };
+      expect(proc.commandLine).toBe("cmd /c echo hi > out.txt");
+      expect(proc.timeout).toBeGreaterThan(0);
+    });
+
+    it("grants the workspace write access without also marking it readonly", () => {
+      const ws = makeTempDir("acode-mxc-pol2-");
+      const policy = buildMxcPolicy({ command: "x", workspaceRoot: ws });
+      const fsPolicy = policy.filesystem as {
+        readonlyPaths?: string[];
+        readwritePaths: string[];
+      };
+      // A path listed in both is treated as readonly and silently breaks every write.
+      expect(fsPolicy.readwritePaths).toHaveLength(1);
+      expect(fsPolicy.readonlyPaths).toBeUndefined();
+    });
+
+    it("includes extra writable and readonly roots", () => {
+      const ws = makeTempDir("acode-mxc-pol3-");
+      const out = makeTempDir("acode-mxc-out-");
+      const ro = makeTempDir("acode-mxc-ro-");
+      const policy = buildMxcPolicy({
+        command: "x",
+        workspaceRoot: ws,
+        config: SandboxConfigSchema.parse({
+          mode: "mxc",
+          extraWritablePaths: [out],
+          extraReadOnlyPaths: [ro],
+        }),
+      });
+      const fsPolicy = policy.filesystem as {
+        readonlyPaths?: string[];
+        readwritePaths: string[];
+      };
+      expect(
+        fsPolicy.readwritePaths.some((p) => p.endsWith(out.split(/[\\/]/).pop() as string)),
+      ).toBe(true);
+      expect(fsPolicy.readonlyPaths?.[0]).toContain(ro.split(/[\\/]/).pop() as string);
+    });
+
+    it("denies network egress by default and allows it only when configured", () => {
+      const ws = makeTempDir("acode-mxc-net-");
+      const denied = buildMxcPolicy({ command: "x", workspaceRoot: ws });
+      expect((denied.network as { egress: { default: string } }).egress.default).toBe("deny");
+
+      const allowed = buildMxcPolicy({
+        command: "x",
+        workspaceRoot: ws,
+        config: SandboxConfigSchema.parse({ mode: "mxc", allowNetwork: true }),
+      });
+      expect((allowed.network as { egress: { default: string } }).egress.default).toBe("allow");
+    });
+
+    it("normalizes paths for the policy document", () => {
+      expect(toMxcPath("C:/Users/x/project")).toBe("C:\\Users\\x\\project");
+    });
+  });
+
+  describe("spawn spec", () => {
+    it("passes the policy inline as base64 and takes no lifecycle flags", () => {
+      const ws = makeTempDir("acode-mxc-spec-");
+      const exe = join(makeTempDir("acode-mxc-spec-bin-"), "wxc-exec.exe");
+      writeFileSync(exe, "", "utf8");
+
+      const spec = wrapCommandWithSandbox("echo hi", ws, mxcConfig(exe), {
+        platform: "win32",
+        fileExists: () => true,
+      });
+
+      expect(spec.backend).toBe("mxc");
+      expect(spec.file).toBe(exe);
+      // A one-shot containment run takes the config and nothing else; `--operation exec`
+      // belongs to the lifecycle path and is rejected for `containment: "process"`.
+      expect(spec.args).toEqual(["--config-base64", expect.any(String)]);
+      expect(spec.args.join(" ")).not.toContain("--operation");
+
+      const decoded = JSON.parse(
+        Buffer.from(spec.args[1] as string, "base64").toString("utf8"),
+      ) as {
+        version: string;
+        containment: string;
+        process: { commandLine: string };
+      };
+      expect(decoded.version).toBe("1.0.0");
+      expect(decoded.containment).toBe("process");
+      expect(decoded.process.commandLine).toBe("cmd /c echo hi");
+    });
+
+    it("keeps the Windows loader environment while dropping secrets", () => {
+      const env = buildMxcEnv({
+        SystemRoot: "C:\\Windows",
+        ComSpec: "C:\\Windows\\system32\\cmd.exe",
+        LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local",
+        PATH: "C:\\Windows\\system32",
+        OPENAI_API_KEY: "sk-should-not-leak",
+        AWS_SECRET_ACCESS_KEY: "also-secret",
+      });
+
+      // cmd.exe cannot start without these.
+      expect(env.SystemRoot).toBe("C:\\Windows");
+      expect(env.ComSpec).toContain("cmd.exe");
+      expect(env.LOCALAPPDATA).toBeTruthy();
+      // Credentials never reach the contained process.
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(JSON.stringify(env)).not.toContain("sk-should-not-leak");
+    });
+  });
+});
+
+describe("MXC optional-install discovery", () => {
+  it("searches a predictable manual drop location under ACODE_HOME", () => {
+    const home = makeTempDir("acode-mxc-home-");
+    const candidates = mxcExecCandidates({
+      platform: "win32",
+      arch: "x64",
+      homeDir: home,
+      env: {},
+    });
+    expect(candidates).toContain(join(home, "bin", MXC_EXEC_FILENAME));
+  });
+
+  it("honours ACODE_MXC_EXEC first and de-duplicates candidates", () => {
+    const home = makeTempDir("acode-mxc-home2-");
+    const explicit = join(home, MXC_EXEC_FILENAME);
+    const candidates = mxcExecCandidates({
+      platform: "win32",
+      arch: "x64",
+      homeDir: home,
+      env: { ACODE_MXC_EXEC: explicit },
+    });
+    expect(candidates[0]).toBe(explicit);
+    expect(new Set(candidates).size).toBe(candidates.length);
+  });
+
+  it("picks the arm64 binary on arm64 hosts", () => {
+    const home = makeTempDir("acode-mxc-arm-");
+    const candidates = mxcExecCandidates({
+      platform: "win32",
+      arch: "arm64",
+      homeDir: home,
+      env: {},
+    });
+    expect(candidates.some((c) => c.includes(join("bin", "arm64", MXC_EXEC_FILENAME)))).toBe(true);
+  });
+
+  it("returns no candidates on non-Windows platforms", () => {
+    expect(mxcExecCandidates({ platform: "linux" })).toEqual([]);
+    expect(mxcExecCandidates({ platform: "darwin" })).toEqual([]);
+  });
+
+  it("explains how to install MXC when the backend is requested but missing", () => {
+    const config = SandboxConfigSchema.parse({ mode: "mxc" });
+    try {
+      resolveSandboxBackend(config, { platform: "win32", fileExists: () => false });
+      throw new Error("expected resolveSandboxBackend to throw");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      // The guidance must be actionable, not just "missing".
+      expect(message).toContain("@microsoft/mxc-sdk");
+      expect(message).toContain("mxcExecPath");
+      expect(message).toContain(MXC_EXEC_FILENAME);
+    }
+  });
+
+  it("keeps MXC out of the declared dependencies (it is opt-in)", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+    // Declaring it anywhere would make resolvers pull ~119 MB of Windows binaries (plus the
+    // koffi/node-pty native deps) into every platform's install.
+    expect(pkg.dependencies?.["@microsoft/mxc-sdk"]).toBeUndefined();
+    expect(pkg.peerDependencies?.["@microsoft/mxc-sdk"]).toBeUndefined();
+    expect(pkg.optionalDependencies?.["@microsoft/mxc-sdk"]).toBeUndefined();
+  });
+});

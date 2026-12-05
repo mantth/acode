@@ -18,7 +18,13 @@ import { BUILTIN_PROVIDERS, loadConfig, resolveHomeDir } from "../../config/load
 import { type AgentConfig, AgentConfigSchema } from "../../config/types.js";
 import { runEvalGate } from "../../core/eval.js";
 import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
-import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../../core/sandbox.js";
+import {
+  closeFdSafely,
+  openSeccompFilterFd,
+  resolveMxcExecForConfig,
+  resolveSandboxBackend,
+  wrapCommandWithSandbox,
+} from "../../core/sandbox.js";
 import { formatSelfCheckReport, runSelfCheck } from "../../core/selfcheck.js";
 import { SessionRuntime } from "../../core/session-runtime.js";
 import {
@@ -1592,6 +1598,29 @@ export class GuiServer {
       const globalFile = readRawConfig(globalConfigPath);
       const projectFile = readRawConfig(projectConfigPath);
 
+      const effectiveConfig = controller?.config ?? this.baseConfig ?? loadConfig({ homeDir });
+
+      // Report what the OS sandbox actually resolves to, so the settings UI can tell the user
+      // whether a chosen backend (notably the optional Windows MXC) is really available
+      // instead of silently degrading.
+      const sandboxStatus = (() => {
+        try {
+          const backend = resolveSandboxBackend(effectiveConfig.sandbox, { homeDir });
+          return {
+            backend,
+            mxcAvailable: Boolean(resolveMxcExecForConfig(effectiveConfig.sandbox, { homeDir })),
+            platform: process.platform,
+          };
+        } catch (err) {
+          return {
+            backend: "none" as const,
+            mxcAvailable: Boolean(resolveMxcExecForConfig(effectiveConfig.sandbox, { homeDir })),
+            platform: process.platform,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      })();
+
       sendJson(res, 200, {
         workspaceRoot,
         globalConfigPath,
@@ -1600,8 +1629,9 @@ export class GuiServer {
         projectExists: projectFile.exists,
         globalConfig: globalFile.config,
         projectConfig: projectFile.config,
-        effectiveConfig: controller?.config ?? this.baseConfig ?? loadConfig({ homeDir }),
+        effectiveConfig,
         builtinProviders: Object.keys(BUILTIN_PROVIDERS),
+        sandboxStatus,
       });
       return;
     }

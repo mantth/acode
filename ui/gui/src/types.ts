@@ -208,6 +208,13 @@ export interface GuiSettingsResponse {
   projectConfig: Record<string, unknown>;
   effectiveConfig: Record<string, unknown>;
   builtinProviders: string[];
+  /** What the OS sandbox actually resolves to on this host */
+  sandboxStatus?: {
+    backend: "none" | "bwrap" | "seatbelt" | "docker" | "mxc";
+    mxcAvailable: boolean;
+    platform: string;
+    error?: string;
+  };
 }
 
 export interface WorktreeStatusSummary {

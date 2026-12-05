@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { SandboxConfig, SandboxLimitsConfig } from "../config/types.js";
 
 export const DEFAULT_SANDBOX_LIMITS: SandboxLimitsConfig = {
@@ -51,7 +51,7 @@ export function buildUlimitPrefix(limits?: Partial<SandboxLimitsConfig>): string
   return `${lines.join("\n")}\n`;
 }
 
-export type ResolvedSandboxBackend = "none" | "bwrap" | "seatbelt" | "docker";
+export type ResolvedSandboxBackend = "none" | "bwrap" | "seatbelt" | "docker" | "mxc";
 
 export interface SandboxedSpawnSpec {
   file: string;
@@ -71,6 +71,8 @@ export interface SandboxProbeEnv {
   hasSystemdUserScope?: () => boolean;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
+  /** Resolves the Windows `wxc-exec.exe` shipped by @microsoft/mxc-sdk (MXC backend) */
+  resolveMxcExec?: () => string | undefined;
 }
 
 export type HostShellKind = "bash" | "git-bash" | "powershell" | "cmd";
@@ -296,6 +298,189 @@ export function closeFdSafely(fd: number | undefined): void {
 }
 
 /**
+ * Locates `wxc-exec.exe`, the CLI shipped inside `@microsoft/mxc-sdk`.
+ *
+ * MXC is an execution-boundary service rather than a shell wrapper: the policy JSON is handed to
+ * a dedicated executor that enforces it, so the agent cannot widen its own boundary by editing
+ * config at runtime.
+ */
+/**
+ * Environment allowlist for an MXC-contained command.
+ *
+ * Deliberately not `buildSanitizedSandboxEnv`: the Windows loader needs `SystemRoot` and
+ * `ComSpec` to start `cmd.exe`, and the profile locations for `LOCALAPPDATA`/`APPDATA` are what
+ * let bundled tooling resolve its caches. Secrets are still filtered by the shared deny patterns,
+ * and MXC itself denies everything outside the workspace regardless of what the env says.
+ */
+export function buildMxcEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const allowed = [
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "LANG",
+    "TZ",
+    "CI",
+    "NO_COLOR",
+    "TERM",
+  ];
+
+  const out: Record<string, string> = {};
+  for (const key of allowed) {
+    const value = env[key];
+    if (typeof value === "string") out[key] = value;
+  }
+
+  return out;
+}
+
+/**
+ * Resolves the MXC executor, honouring an explicit `sandbox.mxcExecPath` before discovery.
+ * Callers that already have a SandboxConfig should prefer this over bare discovery.
+ */
+export function resolveMxcExecForConfig(
+  config?: SandboxConfig,
+  probe: SandboxProbeEnv = {},
+): string | undefined {
+  const explicit = config?.mxcExecPath?.trim();
+  if (explicit) {
+    const fileExists = probe.fileExists ?? existsSync;
+    return fileExists(explicit) ? explicit : undefined;
+  }
+  return resolveMxcExecPath(probe);
+}
+
+/**
+ * Filename of the MXC executor inside the SDK's `bin/<arch>/` directory.
+ */
+export const MXC_EXEC_FILENAME = "wxc-exec.exe";
+
+/**
+ * Every location searched for `wxc-exec.exe`, in priority order.
+ *
+ * The SDK is an *optional* peer dependency: it ships ~119 MB of Windows binaries plus native
+ * modules, so it is only installed by Windows users who want this backend. That makes a
+ * predictable manual drop location (`<homeDir>/bin`) worth supporting alongside node_modules.
+ */
+export function mxcExecCandidates(probe: SandboxProbeEnv = {}): string[] {
+  if ((probe.platform ?? process.platform) !== "win32") return [];
+  const archDir = (probe.arch ?? process.arch) === "arm64" ? "arm64" : "x64";
+  const env = probe.env ?? process.env;
+  const candidates: string[] = [];
+
+  // 0. Explicit override: env var, for operators pointing at a side-by-side install.
+  const fromEnv = env.ACODE_MXC_EXEC?.trim();
+  if (fromEnv) candidates.push(fromEnv);
+
+  const sdkRelative = ["node_modules", "@microsoft", "mxc-sdk", "bin", archDir, MXC_EXEC_FILENAME];
+
+  // 1. Manual drop location that does not require touching the project's dependencies.
+  const homeDir = probe.homeDir ?? env.ACODE_HOME ?? join(homedir(), ".acode");
+  candidates.push(join(homeDir, "bin", MXC_EXEC_FILENAME));
+
+  // 2. Package layout next to the running executable (packaged desktop app, or `node dist/…`)
+  const execDir = dirname(process.execPath);
+  candidates.push(
+    join(execDir, ...sdkRelative),
+    join(resolve(execDir, ".."), ...sdkRelative),
+    join(resolve(execDir, "..", ".."), ...sdkRelative),
+  );
+
+  // 3. Project-local install (the common case for `acode` run from a checkout)
+  candidates.push(
+    join(process.cwd(), ...sdkRelative),
+    join(resolve(process.cwd(), ".."), ...sdkRelative),
+  );
+
+  return [...new Set(candidates)];
+}
+
+export function resolveMxcExecPath(probe: SandboxProbeEnv = {}): string | undefined {
+  if (probe.resolveMxcExec) return probe.resolveMxcExec();
+  const fileExists = probe.fileExists ?? existsSync;
+  return mxcExecCandidates(probe).find((candidate) => fileExists(candidate));
+}
+
+/** Guidance shown when `sandbox.mode` asks for MXC but no executor can be found. */
+export const MXC_INSTALL_HINT =
+  "MXC is an optional dependency. Install it with `pnpm add -D @microsoft/mxc-sdk` (Windows only, ~119 MB), " +
+  `or place ${MXC_EXEC_FILENAME} at <ACODE_HOME>/bin/, or point sandbox.mxcExecPath at an existing copy.`;
+
+/** Converts a Windows path to the form the MXC policy expects (absolute, backslash-normalized). */
+export function toMxcPath(target: string): string {
+  return resolve(target).replace(/\//g, "\\");
+}
+
+export interface MxcPolicyInput {
+  command: string;
+  workspaceRoot: string;
+  config?: SandboxConfig;
+  limits?: SandboxLimitsConfig;
+}
+
+/**
+ * Builds the MXC policy document for a single `containment: "process"` run.
+ *
+ * Deliberate choices:
+ * - `process.container` is one-shot: there is no provision/start/exec lifecycle for it, so the
+ *   policy is produced per command.
+ * - The command is wrapped in `cmd /c` because MXC launches it via CreateProcessW with no
+ *   implicit shell — redirection and `&&` would otherwise fail at the OS layer.
+ * - Only the workspace is writable; the rest of the filesystem is denied by omission, which is
+ *   the inverse of the bwrap "bind / read-only" approach and strictly tighter.
+ */
+export function buildMxcPolicy(input: MxcPolicyInput): Record<string, unknown> {
+  const limits = input.limits ?? resolveSandboxLimits(input.config?.limits);
+  const workspaceRoot = toMxcPath(input.workspaceRoot);
+  const writable = [
+    workspaceRoot,
+    ...(input.config?.extraWritablePaths ?? []).map((p) =>
+      toMxcPath(resolve(input.workspaceRoot, p)),
+    ),
+  ];
+  // The workspace goes in `readwritePaths` only: listing a path as readonly AND readwrite makes
+  // the deny rule win, which silently turns every write in the sandbox into "access denied".
+  const readOnly = (input.config?.extraReadOnlyPaths ?? []).map((p) =>
+    toMxcPath(resolve(input.workspaceRoot, p)),
+  );
+
+  const policy: Record<string, unknown> = {
+    version: "1.0.0",
+    containment: input.config?.mxcContainment ?? "process",
+    process: {
+      commandLine: `cmd /c ${input.command}`,
+      // MXC requires a wall-clock bound inside `process` (a top-level timeoutMs is rejected as
+      // an unknown field); reuse the CPU budget as the ceiling.
+      ...(limits.cpuSeconds > 0 ? { timeout: limits.cpuSeconds * 1000 } : {}),
+    },
+    filesystem: {
+      ...(readOnly.length > 0 ? { readonlyPaths: [...new Set(readOnly)] } : {}),
+      readwritePaths: [...new Set(writable)],
+    },
+    network: {
+      egress: { default: input.config?.allowNetwork ? "allow" : "deny" },
+    },
+  };
+
+  return policy;
+}
+
+/**
  * Resolves the effective OS sandbox backend for the current platform and configuration.
  */
 export function resolveSandboxBackend(
@@ -311,6 +496,9 @@ export function resolveSandboxBackend(
   if (mode === "auto") {
     if (platform === "linux" && hasBinary("bwrap")) return "bwrap";
     if (platform === "darwin" && hasBinary("sandbox-exec")) return "seatbelt";
+    // MXC is a native Windows boundary with no VM or container runtime behind it, so it beats
+    // docker (a whole Desktop VM) whenever the SDK is installed.
+    if (platform === "win32" && resolveMxcExecForConfig(config, probe)) return "mxc";
     if (hasBinary("docker")) return "docker";
     if (config?.failClosed) {
       throw new Error(
@@ -340,6 +528,16 @@ export function resolveSandboxBackend(
       return "none";
     }
     return "seatbelt";
+  }
+
+  if (mode === "mxc") {
+    if (platform !== "win32" || !resolveMxcExecForConfig(config, probe)) {
+      if (config?.failClosed !== false) {
+        throw new Error(`Sandbox mode "mxc" requires Windows and the MXC SDK. ${MXC_INSTALL_HINT}`);
+      }
+      return "none";
+    }
+    return "mxc";
   }
 
   if (mode === "docker") {
@@ -650,6 +848,25 @@ export function wrapCommandWithSandbox(
       args: ["-p", profile, "bash", "-lc", guardedCommand],
       backend: "seatbelt",
       env: sanitizedEnv,
+    };
+  }
+
+  if (backend === "mxc") {
+    const execPath = resolveMxcExecForConfig(config, probe);
+    if (!execPath) {
+      // resolveSandboxBackend already validated this; guard anyway for direct callers.
+      throw new Error("MXC sandbox selected but wxc-exec.exe could not be located.");
+    }
+    const policy = buildMxcPolicy({ command, workspaceRoot: absWorkspace, config, limits });
+    // Pass the policy inline so no temp file has to be created, secured, or cleaned up.
+    const encoded = Buffer.from(JSON.stringify(policy), "utf8").toString("base64");
+    return {
+      file: execPath,
+      // One-shot containment runs take the config alone; lifecycle operations (provision /
+      // start / exec / stop) are a separate path and are not used here.
+      args: ["--config-base64", encoded],
+      backend: "mxc",
+      env: buildMxcEnv(probe.env ?? process.env),
     };
   }
 

@@ -106,6 +106,15 @@ export function buildDefaultConfigTemplate(
     storage: {
       dbScope: "shared",
     },
+    // "auto" picks the cheapest enforced boundary: mxc (Windows), bwrap (Linux),
+    // seatbelt (macOS), docker as a last resort.
+    sandbox: {
+      mode: "off",
+      allowNetwork: false,
+      failClosed: true,
+      // Windows: "mxc" needs the optional @microsoft/mxc-sdk (or place wxc-exec.exe in
+      // <ACODE_HOME>/bin/, or set mxcExecPath). "auto" skips it when it is not installed.
+    },
   };
 
   // Validate against schema to guarantee the generated config is always loadable

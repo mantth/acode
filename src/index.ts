@@ -125,11 +125,16 @@ export {
   type RuntimeContainer,
 } from "./core/runtime-container.js";
 export {
+  buildMxcEnv,
+  buildMxcPolicy,
   buildSeatbeltProfile,
+  type MxcPolicyInput,
   type ResolvedSandboxBackend,
+  resolveMxcExecPath,
   resolveSandboxBackend,
   type SandboxedSpawnSpec,
   type SandboxProbeEnv,
+  toMxcPath,
   wrapCommandWithSandbox,
 } from "./core/sandbox.js";
 export {

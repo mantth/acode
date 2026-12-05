@@ -166,7 +166,7 @@ export const SkillsConfigSchema = z.object({
 });
 export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
 
-export const SandboxModeSchema = z.enum(["off", "auto", "bwrap", "seatbelt", "docker"]);
+export const SandboxModeSchema = z.enum(["off", "auto", "bwrap", "seatbelt", "docker", "mxc"]);
 export type SandboxMode = z.infer<typeof SandboxModeSchema>;
 
 export const SandboxLimitsSchema = z.object({
@@ -200,6 +200,13 @@ export const SandboxConfigSchema = z.object({
   extraWritablePaths: z.array(z.string()).default([]),
   /** When true, fail closed if requested sandbox binary is unavailable */
   failClosed: z.boolean().default(true),
+  /**
+   * Explicit path to `wxc-exec.exe` for the Windows MXC backend. When omitted, the binary is
+   * discovered from `@microsoft/mxc-sdk` inside the resolved app directory or node_modules.
+   */
+  mxcExecPath: z.string().optional(),
+  /** Containment tier for the MXC backend (default: "process") */
+  mxcContainment: z.enum(["process", "isolation_session"]).default("process"),
   /** OS-level CPU, memory, PID, file size, FD, and tmpfs limits */
   limits: SandboxLimitsSchema.default({
     memoryMb: 2048,
@@ -407,6 +414,7 @@ export const AgentConfigSchema = z.object({
     extraReadOnlyPaths: [],
     extraWritablePaths: [],
     failClosed: true,
+    mxcContainment: "process",
     limits: {
       memoryMb: 2048,
       cpuSeconds: 120,

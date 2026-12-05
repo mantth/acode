@@ -30,6 +30,16 @@ A lightweight coding agent built in a single-package modular TypeScript architec
 - **Runtime Permission Modes & Workspace Security** (`src/core/tool-authorizer.ts`):
   - Switch between `default`, `read-only`, `auto-edit`, and `full-auto` at launch (`--permission-mode`, `ACODE_PERMISSION_MODE`, `-y`) or at runtime (`/mode`, `Shift+Tab` in TUI, or the GUI composer selector).
   - Switching modes automatically clears stale session approval caches and applies immediately to both the root session and spawned sub-agents.
+- **OS Sandbox Backends** (`src/core/sandbox.ts`):
+  - `mxc` (Windows): Microsoft Execution Containers enforce the policy through `wxc-exec.exe`, outside the agent process — so the agent cannot widen its own boundary by editing config. Only the workspace is writable, host home and system paths are denied by omission, and network egress defaults to deny. Chosen ahead of docker in `auto` mode because it needs no VM or container runtime.
+  - `bwrap` (Linux) with a zero-dependency cBPF seccomp filter, `sandbox-exec`/seatbelt (macOS), and `docker` as the cross-platform fallback; `auto` probes for the cheapest available boundary and `failClosed` refuses to run unsandboxed when a requested backend is missing.
+  - A strict env allowlist keeps credentials out of the sandbox, and Windows keeps the loader variables (`SystemRoot`/`ComSpec`) that `cmd.exe` needs to start.
+  - **The Windows MXC backend is an optional install.** It is deliberately *not* declared as a dependency (not even an optional peer): it ships ~119 MB of Windows binaries plus the `koffi`/`node-pty` native modules, and resolvers would otherwise pull that into every platform's lockfile. Provide it by any one of:
+    1. `pnpm add -D @microsoft/mxc-sdk` in your project
+    2. placing `wxc-exec.exe` in `<ACODE_HOME>/bin/` (usually `~/.acode/bin/`)
+    3. setting `sandbox.mxcExecPath` to an existing copy
+
+    When it is missing, `auto` simply skips it; requesting `mode: "mxc"` without it fails closed with install instructions unless `failClosed: false`. The GUI settings panel reports which backend is actually effective.
 - **Plugin Architecture & Decoupled Frontend Adapters** (`src/plugins/`, `src/ui/tui/`, `src/ui/gui/`):
   - Plugins can register custom tools, slash commands, lifecycle hooks (`onContextBuild`, `beforeModelCall`, `afterModelCall`, `beforeToolCall`, `afterToolCall`), LLM providers, and **Frontend Adapters**.
   - Ships with a lightweight zero-React native terminal **TUI plugin** (`default-tui`) and a cross-platform **Web GUI workbench** sharing the exact same `AgentController` + `AgentEventBus` contract.
@@ -42,7 +52,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
   - `auto` mode: attempts Streamable HTTP first and automatically falls back to legacy SSE
 - **Dual Storage (JSONL + SQLite)** (`src/storage/`):
   - Append-only tree-structured JSONL logs per session (source of truth, supports branching, forking, and non-destructive compaction).
-  - Node 22 built-in `node:sqlite` (WAL + FTS5) for workspace/session index, full-text message search, multi-layer memories, and token usage tracking.
+  - Node 24 built-in `node:sqlite` (WAL + FTS5) for workspace/session index, full-text message search, multi-layer memories, and token usage tracking.
   - **Selectable index scope** (`storage.dbScope`): `shared` (default) keeps one `~/.acode/acode.db` whose rows are partitioned by `workspace_id`; `workspace` gives every workspace its own `acode.db` under its data dir, so an experimental checkout — or an agent iterating on its own harness — cannot migrate another workspace's schema or leak L3 global memories into it. Switching to `workspace` copies the legacy shared index once, and each data dir gets a `workspace.json` manifest so workspaces stay discoverable with isolated indexes.
 - **Session Isolation, Multi-Layer Memory & Context Management** (`src/memory/`, `src/context/`):
   - Strict workspace & session isolation (`workspaceId` + `sessionId` partitioning + workspace path boundary checks).
@@ -179,9 +189,16 @@ pnpm build:desktop
   },
   "storage": {
     "dbScope": "shared"
+  },
+  "sandbox": {
+    "mode": "auto",
+    "allowNetwork": false,
+    "failClosed": true
   }
 }
 ```
+
+`sandbox.mode: "auto"` picks the cheapest enforced boundary available: `mxc` on Windows (when `@microsoft/mxc-sdk` is installed), `bwrap` on Linux, seatbelt on macOS, and `docker` as a last resort.
 
 `trace.includeText` defaults to `false`: traces keep chunk/char counts and a SHA-256 prefix instead of the streamed text, so they stay small and safe to keep around. Set it to `true` (with `trace.redact` still on) when you need the actual model output for replay debugging.
 

@@ -3314,6 +3314,57 @@ pre,
   color: var(--text-muted);
 }
 
+/* Collapsible help block inside a settings section */
+details.settings-hint {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+details.settings-hint > summary {
+  cursor: pointer;
+  color: var(--text-primary);
+  font-weight: 500;
+  list-style: revert;
+}
+
+details.settings-hint[open] > summary {
+  margin-bottom: 8px;
+}
+
+.settings-hint-error {
+  color: var(--danger, #e5484d);
+}
+
+.settings-hint-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.6;
+}
+
+.settings-hint-body p {
+  margin: 0;
+}
+
+.settings-hint-body ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-hint-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated, rgba(127, 127, 127, 0.15));
+  font-size: 11px;
+  word-break: break-all;
+}
+
 .settings-json-editor {
   width: 100%;
   flex: 1;

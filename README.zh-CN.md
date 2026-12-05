@@ -34,6 +34,16 @@
     - `auto-edit`（自动编辑）：自动允许工作区内文件编辑与只读命令，变更命令、网络与 MCP 仍需询问。
     - `full-auto`（完全自动）：自动批准所有工具调用（等同于 `-y` / `--auto-approve`）。
   - 可通过 `--permission-mode <mode>`、`ACODE_PERMISSION_MODE`、`/mode <mode>`、TUI 中按 `Shift+Tab` 或 GUI 输入框下拉菜单切换。
+- **操作系统级沙箱后端**（`src/core/sandbox.ts`）：
+  - `mxc`（Windows）：由 Microsoft Execution Containers 通过 `wxc-exec.exe` 在智能体进程之外强制执行策略，因此智能体无法修改配置放宽自身边界。仅工作区可写，宿主 home 与系统路径默认拒绝，网络出口默认禁止。在 `auto` 模式下优先于 docker —— 无需虚拟机或容器运行时。
+  - `bwrap`（Linux，含零依赖 cBPF seccomp 过滤器）、`sandbox-exec`/seatbelt（macOS），以及跨平台的 `docker` 兜底；`auto` 探测最廉价的可用边界，`failClosed` 在所需后端缺失时拒绝无沙箱运行。
+  - 严格的环境变量白名单避免凭证进入沙箱；Windows 下保留 `cmd.exe` 启动所需的 `SystemRoot`/`ComSpec`。
+  - **Windows 的 MXC 后端属于可选安装。** 它刻意*不*声明为依赖（连可选 peer 都不是）：它带有约 119&nbsp;MB 的 Windows 二进制以及 `koffi`/`node-pty` 原生模块，声明后各平台安装时都会被拉进 lockfile。启用方式任选其一：
+    1. 在项目内 `pnpm add -D @microsoft/mxc-sdk`
+    2. 把 `wxc-exec.exe` 放到 `<ACODE_HOME>/bin/`（通常 `~/.acode/bin/`）
+    3. 用 `sandbox.mxcExecPath` 指向已有的副本
+
+    缺失时 `auto` 会直接跳过；显式设置 `mode: "mxc"` 且找不到时，除非 `failClosed: false`，否则带安装指引地拒绝运行。GUI 设置面板会显示实际生效的后端。
 - **插件体系与解耦的前端适配器**（`src/plugins/`、`src/ui/tui/`、`src/ui/gui/`）：
   - 插件可注册自定义工具、斜杠命令、生命周期钩子（`onContextBuild`、`beforeModelCall`、`afterModelCall`、`beforeToolCall`、`afterToolCall`）、LLM 提供商以及前端适配器。
   - 默认内置零 React 依赖的原生终端 **TUI 插件**（`default-tui`）与跨平台 **Web GUI 工作台**（支持浅色 / 深色 / 跟随系统主题），共用同一套 `AgentController` + `AgentEventBus` 契约。
@@ -47,7 +57,7 @@
   - `auto` 模式：优先尝试 Streamable HTTP，失败时自动回退至传统 SSE。
 - **双引擎持久化存储（JSONL + SQLite）**（`src/storage/`）：
   - 每个会话保存追加写入的树状 JSONL 日志（作为唯一事实来源，支持分支、派生 `/fork` 与无损压缩 `/compact`）。
-  - 基于 Node 22 内置 `node:sqlite`（WAL + FTS5）实现工作区/会话索引、全文消息检索、多层记忆存储与 Token 用量统计。
+  - 基于 Node 24 内置 `node:sqlite`（WAL + FTS5）实现工作区/会话索引、全文消息检索、多层记忆存储与 Token 用量统计。
   - **可选索引作用域**（`storage.dbScope`）：`shared`（默认）保持单一 `~/.acode/acode.db`，行按 `workspace_id` 分区；`workspace` 为每个工作区在其数据目录下提供独立的 `acode.db`，因此实验性 checkout（或智能体迭代自身 harness 时）不会迁移到其他工作区的表结构，也不会把 L3 全局记忆泄漏进去。切换到 `workspace` 时会一次性复制历史共享索引，并在每个数据目录写入 `workspace.json` 清单以保证隔离索引下工作区仍可被发现。
 - **会话隔离、多层记忆与上下文管理**（`src/memory/`、`src/context/`）：
   - 严格的工作区与会话隔离（`workspaceId` + `sessionId` 分区，叠加路径边界与符号链接逃逸防护）。
@@ -194,9 +204,16 @@ pnpm build:desktop
   },
   "storage": {
     "dbScope": "shared"
+  },
+  "sandbox": {
+    "mode": "auto",
+    "allowNetwork": false,
+    "failClosed": true
   }
 }
 ```
+
+`sandbox.mode: "auto"` picks the cheapest enforced boundary available: `mxc` on Windows (when `@microsoft/mxc-sdk` is installed), `bwrap` on Linux, seatbelt on macOS, and `docker` as a last resort`.
 
 `trace.includeText` 默认 `false`：trace 只保留分片/字符数与 SHA-256 前缀而非流式文本，因此体积小、可长期留存。需要精确保留模型输出以便回放调试时再开启（建议同时保持 `trace.redact` 开启）。
 
