@@ -138,6 +138,130 @@ export const guiApi = {
     });
   },
 
+  async streamTerminal(
+    command: string,
+    sessionId: string | undefined,
+    handlers: {
+      onStart?: (info: { runId: string; command: string; cwd: string }) => void;
+      onChunk?: (chunk: { runId: string; stream: "stdout" | "stderr"; data: string }) => void;
+      onExit?: (info: {
+        runId: string;
+        exitCode: number;
+        durationMs: number;
+        timedOut: boolean;
+        truncated: boolean;
+        error?: string;
+      }) => void;
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const token = readAuthToken();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch("/api/terminal/stream", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(sessionId ? { command, sessionId } : { command }),
+      signal,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let message = `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed.error) message = parsed.error;
+      } catch {
+        if (text) message = text;
+      }
+      throw new Error(message);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new Error("Streaming response body is unavailable");
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const dispatchFrame = (rawFrame: string) => {
+      const lines = rawFrame.split(/\r?\n/);
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const dataStr = dataLines.join("\n");
+      try {
+        const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+        if (eventName === "start") {
+          handlers.onStart?.(parsed as { runId: string; command: string; cwd: string });
+        } else if (eventName === "chunk") {
+          handlers.onChunk?.(
+            parsed as { runId: string; stream: "stdout" | "stderr"; data: string },
+          );
+        } else if (eventName === "exit") {
+          handlers.onExit?.(
+            parsed as {
+              runId: string;
+              exitCode: number;
+              durationMs: number;
+              timedOut: boolean;
+              truncated: boolean;
+              error?: string;
+            },
+          );
+        }
+      } catch {
+        // ignore malformed SSE frame
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIdx = buffer.indexOf("\n\n");
+        while (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (frame.trim()) dispatchFrame(frame);
+          sepIdx = buffer.indexOf("\n\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        dispatchFrame(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  },
+
+  killTerminal(runId: string): Promise<{ ok: boolean; killed: boolean }> {
+    return apiFetch("/api/terminal/kill", {
+      method: "POST",
+      body: JSON.stringify({ runId }),
+    });
+  },
+
+  sendTerminalInput(runId: string, data: string): Promise<{ ok: boolean }> {
+    return apiFetch("/api/terminal/stdin", {
+      method: "POST",
+      body: JSON.stringify({ runId, data }),
+    });
+  },
+
   sendPrompt(
     text: string,
     images?: ImageContentBlock[],

@@ -40,6 +40,7 @@ import {
   PlusIcon,
   RefreshIcon,
   ShieldIcon,
+  StopIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
@@ -81,6 +82,8 @@ function saveStoredInspectorWidth(width: number | null): void {
 
 interface TerminalEntry extends TerminalExecResponse {
   id: string;
+  running?: boolean;
+  runId?: string;
 }
 
 interface InspectorProps {
@@ -152,10 +155,12 @@ export function Inspector({
   // Terminal tab state
   const [termCommand, setTermCommand] = useState("");
   const [termRunning, setTermRunning] = useState(false);
+  const [activeTermRunId, setActiveTermRunId] = useState<string | null>(null);
   const [termEntries, setTermEntries] = useState<TerminalEntry[]>([]);
   const [termHistory, setTermHistory] = useState<string[]>([]);
   const [termHistoryIdx, setTermHistoryIdx] = useState(-1);
   const termBottomRef = useRef<HTMLDivElement | null>(null);
+  const termAbortRef = useRef<AbortController | null>(null);
 
   const cacheSummary = useMemo(
     () => computeSessionCacheStats(conversationMessages),
@@ -320,37 +325,151 @@ export function Inspector({
     }
   }, [tab, loadFiles, loadDiff]);
 
+  const scrollTerminalToBottom = () => {
+    requestAnimationFrame(() => {
+      termBottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      termAbortRef.current?.abort();
+    };
+  }, []);
+
+  const stopTerminal = async () => {
+    const runId = activeTermRunId;
+    if (runId) {
+      try {
+        await guiApi.killTerminal(runId);
+      } catch {
+        // fallback to aborting the stream
+        termAbortRef.current?.abort();
+      }
+    } else {
+      termAbortRef.current?.abort();
+    }
+  };
+
   const runTerminal = async () => {
+    // If a command is currently running, treat input as interactive stdin
+    if (termRunning && activeTermRunId) {
+      const line = termCommand;
+      setTermCommand("");
+      try {
+        await guiApi.sendTerminalInput(activeTermRunId, `${line}\n`);
+        setTermEntries((prev) =>
+          prev.map((item) =>
+            item.runId === activeTermRunId ? { ...item, output: `${item.output}${line}\n` } : item,
+          ),
+        );
+        scrollTerminalToBottom();
+      } catch {
+        // ignore stdin write errors if process just exited
+      }
+      return;
+    }
+
     const cmd = termCommand.trim();
     if (!cmd || termRunning) return;
+    const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setTermRunning(true);
+    setActiveTermRunId(null);
     setTermCommand("");
     setTermHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd)].slice(0, 50));
     setTermHistoryIdx(-1);
+
+    setTermEntries((prev) => [
+      ...prev.slice(-39),
+      {
+        id: entryId,
+        command: cmd,
+        cwd: "",
+        output: "",
+        exitCode: 0,
+        durationMs: 0,
+        timedOut: false,
+        running: true,
+      },
+    ]);
+    scrollTerminalToBottom();
+
+    const controller = new AbortController();
+    termAbortRef.current = controller;
+
     try {
-      const res = await guiApi.execTerminal(cmd, session.sessionId);
-      setTermEntries((prev) => [
-        ...prev.slice(-39),
-        { ...res, id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
-      ]);
-      requestAnimationFrame(() => {
-        termBottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
-      });
-    } catch (err) {
-      setTermEntries((prev) => [
-        ...prev.slice(-39),
+      await guiApi.streamTerminal(
+        cmd,
+        session.sessionId,
         {
-          id: `${Date.now()}-err`,
-          command: cmd,
-          cwd: "",
-          output: err instanceof Error ? err.message : String(err),
-          exitCode: 1,
-          durationMs: 0,
-          timedOut: false,
+          onStart: ({ runId, cwd }) => {
+            setActiveTermRunId(runId);
+            setTermEntries((prev) =>
+              prev.map((item) => (item.id === entryId ? { ...item, runId, cwd } : item)),
+            );
+          },
+          onChunk: ({ data }) => {
+            setTermEntries((prev) =>
+              prev.map((item) =>
+                item.id === entryId ? { ...item, output: `${item.output}${data}` } : item,
+              ),
+            );
+            scrollTerminalToBottom();
+          },
+          onExit: ({ exitCode, durationMs, timedOut, error }) => {
+            setTermEntries((prev) =>
+              prev.map((item) =>
+                item.id === entryId
+                  ? {
+                      ...item,
+                      running: false,
+                      exitCode,
+                      durationMs,
+                      timedOut,
+                      output: error
+                        ? `${item.output}${item.output ? "\n" : ""}${error}`
+                        : item.output,
+                    }
+                  : item,
+              ),
+            );
+            scrollTerminalToBottom();
+          },
         },
-      ]);
+        controller.signal,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof DOMException && err.name === "AbortError"
+          ? "[terminated]"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setTermEntries((prev) =>
+        prev.map((item) =>
+          item.id === entryId
+            ? {
+                ...item,
+                running: false,
+                exitCode: item.running ? 1 : item.exitCode,
+                output: `${item.output}${item.output ? "\n" : ""}${msg}`,
+              }
+            : item,
+        ),
+      );
     } finally {
+      if (termAbortRef.current === controller) {
+        termAbortRef.current = null;
+      }
+      setActiveTermRunId(null);
       setTermRunning(false);
+      // Ensure the entry is never left stuck in running state if stream closed without exit event
+      setTermEntries((prev) =>
+        prev.map((item) =>
+          item.id === entryId && item.running ? { ...item, running: false } : item,
+        ),
+      );
+      scrollTerminalToBottom();
     }
   };
 
@@ -1025,9 +1144,16 @@ export function Inspector({
                 <div key={entry.id} className="terminal-entry">
                   <div className="terminal-entry-head">
                     <span className="terminal-entry-cmd mono">$ {entry.command}</span>
-                    <span className={`pill ${entry.exitCode === 0 ? "success" : "danger"} mono`}>
-                      {entry.exitCode}
-                    </span>
+                    {entry.running ? (
+                      <span className="pill accent mono">
+                        <span className="status-dot running" />
+                      </span>
+                    ) : (
+                      <span className={`pill ${entry.exitCode === 0 ? "success" : "danger"} mono`}>
+                        {entry.exitCode}
+                        {entry.durationMs > 0 ? ` · ${(entry.durationMs / 1000).toFixed(1)}s` : ""}
+                      </span>
+                    )}
                   </div>
                   {entry.output && <pre className="terminal-entry-pre mono">{entry.output}</pre>}
                 </div>
@@ -1040,19 +1166,26 @@ export function Inspector({
             <input
               type="text"
               className="ext-whitelist-input mono"
-              placeholder={t.terminalPlaceholder}
+              placeholder={termRunning ? "stdin..." : t.terminalPlaceholder}
               value={termCommand}
-              disabled={termRunning}
               onChange={(e) => setTermCommand(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   void runTerminal();
-                } else if (e.key === "ArrowUp" && termHistory.length > 0) {
+                } else if (
+                  e.ctrlKey &&
+                  e.key.toLowerCase() === "c" &&
+                  termRunning &&
+                  !termCommand
+                ) {
+                  e.preventDefault();
+                  void stopTerminal();
+                } else if (e.key === "ArrowUp" && !termRunning && termHistory.length > 0) {
                   e.preventDefault();
                   const nextIdx = Math.min(termHistoryIdx + 1, termHistory.length - 1);
                   setTermHistoryIdx(nextIdx);
                   setTermCommand(termHistory[nextIdx] ?? "");
-                } else if (e.key === "ArrowDown") {
+                } else if (e.key === "ArrowDown" && !termRunning) {
                   e.preventDefault();
                   if (termHistoryIdx <= 0) {
                     setTermHistoryIdx(-1);
@@ -1065,20 +1198,28 @@ export function Inspector({
                 }
               }}
             />
-            <button
-              type="button"
-              className="btn btn-primary icon-only-btn compact-icon-btn"
-              title={t.terminalRunTitle}
-              aria-label={t.terminalRunTitle}
-              disabled={!termCommand.trim() || termRunning}
-              onClick={() => void runTerminal()}
-            >
-              {termRunning ? (
-                <RefreshIcon size={13} className="spin-icon" />
-              ) : (
+            {termRunning ? (
+              <button
+                type="button"
+                className="btn btn-danger icon-only-btn compact-icon-btn"
+                title="Stop (Ctrl+C)"
+                aria-label="Stop"
+                onClick={() => void stopTerminal()}
+              >
+                <StopIcon size={12} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary icon-only-btn compact-icon-btn"
+                title={t.terminalRunTitle}
+                aria-label={t.terminalRunTitle}
+                disabled={!termCommand.trim()}
+                onClick={() => void runTerminal()}
+              >
                 <PlayIcon size={12} />
-              )}
-            </button>
+              </button>
+            )}
           </div>
         </div>
       )}

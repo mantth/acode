@@ -35,6 +35,32 @@ import { MemoryList } from "./MemoryList";
 type SidebarTab = "sessions" | "skills" | "memories" | "mcp";
 
 const COLLAPSED_PROJECTS_KEY = "acode-gui-collapsed-projects";
+const SIDEBAR_WIDTH_KEY = "acode-gui-sidebar-width";
+const MIN_SIDEBAR_WIDTH = 220;
+const DEFAULT_SIDEBAR_WIDTH = 276;
+
+function readStoredSidebarWidth(): number | null {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= MIN_SIDEBAR_WIDTH ? Math.round(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredSidebarWidth(width: number | null): void {
+  try {
+    if (width === null) {
+      window.localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+    } else {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(width)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readCollapsedProjects(): string[] {
   try {
@@ -122,6 +148,8 @@ export function Sidebar({
   onDeleteMemory,
 }: SidebarProps) {
   const [tab, setTab] = useState<SidebarTab>("sessions");
+  const [customWidth, setCustomWidth] = useState<number | null>(readStoredSidebarWidth);
+  const [resizing, setResizing] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>(readCollapsedProjects);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
@@ -225,8 +253,54 @@ export function Sidebar({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [newMemContent]);
 
+  const effectiveWidth = Math.max(MIN_SIDEBAR_WIDTH, customWidth ?? DEFAULT_SIDEBAR_WIDTH);
+
+  const handleResizeStart = (e: React.MouseEvent<HTMLHRElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = effectiveWidth;
+    setResizing(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    let latestWidth = startWidth;
+    const onMove = (ev: MouseEvent) => {
+      const maxWidth = Math.min(Math.floor(window.innerWidth * 0.48), 640);
+      latestWidth = Math.max(
+        MIN_SIDEBAR_WIDTH,
+        Math.min(maxWidth, startWidth + (ev.clientX - startX)),
+      );
+      setCustomWidth(latestWidth);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      setResizing(false);
+      saveStoredSidebarWidth(latestWidth);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   return (
-    <aside className="sidebar" aria-label={t.ariaLabel}>
+    <aside
+      className={`sidebar${resizing ? " resizing" : ""}`}
+      style={{ width: `${effectiveWidth}px` }}
+      aria-label={t.ariaLabel}
+    >
+      <hr
+        className="sidebar-resize-handle"
+        aria-orientation="vertical"
+        aria-label={messages.inspector.resizeHandleTitle}
+        title={messages.inspector.resizeHandleTitle}
+        onMouseDown={handleResizeStart}
+        onDoubleClick={() => {
+          setCustomWidth(null);
+          saveStoredSidebarWidth(null);
+        }}
+      />
       <div className="sidebar-top">
         <div className="sidebar-primary-actions">
           <button

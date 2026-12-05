@@ -316,6 +316,10 @@ export class GuiServer {
 
   private readonly workspaceEntries = new Map<string, WorkspaceHostEntry>();
   private readonly sessionSlots = new Map<string, SessionSlot>();
+  private readonly activeTerminalRuns = new Map<
+    string,
+    { child: ReturnType<typeof spawn>; kill: () => void }
+  >();
   private activeWorkspaceId: string;
   private activeSessionId: string;
 
@@ -551,6 +555,15 @@ export class GuiServer {
     for (const [id, entry] of this.pendingApprovals) {
       entry.resolve("deny");
       this.pendingApprovals.delete(id);
+    }
+
+    for (const [runId, run] of this.activeTerminalRuns) {
+      try {
+        run.kill();
+      } catch {
+        // ignore kill error during shutdown
+      }
+      this.activeTerminalRuns.delete(runId);
     }
 
     for (const client of this.sseClients) {
@@ -1942,6 +1955,199 @@ export class GuiServer {
         timeoutMs,
       });
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === "/api/terminal/stream" && method === "POST") {
+      const body = await readJsonBody(req);
+      const command = typeof body.command === "string" ? body.command.trim() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const timeoutRaw = typeof body.timeoutMs === "number" ? body.timeoutMs : 300_000;
+      const timeoutMs = Math.max(1000, Math.min(600_000, Math.round(timeoutRaw)));
+      if (!command) {
+        throw new HttpError(400, "Missing non-empty 'command'");
+      }
+
+      const slot = await this.resolveTargetSlot(sessionId);
+      const cwd = this.getEffectiveRootForController(slot.controller);
+      const externalWhitelist = [
+        ...(slot.controller.config.permissions.allowedExternalRoots ?? []),
+        ...this.listTemporaryExternalPaths(slot.controller),
+      ];
+      const effectiveSandbox = mergeSandboxReadOnlyPaths(
+        slot.controller.config.sandbox,
+        externalWhitelist,
+      );
+      const spec = wrapCommandWithSandbox(command, cwd, effectiveSandbox);
+      const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
+
+      const runId = `term_${randomUUID().slice(0, 8)}`;
+      const startedAt = Date.now();
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+
+      const writeEvent = (eventName: string, payload: unknown) => {
+        if (res.writableEnded || res.destroyed) return;
+        try {
+          res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+        } catch {
+          // ignore broken pipe
+        }
+      };
+
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(spec.file, spec.args, {
+          cwd,
+          env: spec.env ?? { ...process.env, PAGER: "cat" },
+          stdio:
+            seccompFd !== undefined
+              ? ["pipe", "pipe", "pipe", seccompFd]
+              : ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+      } catch (err) {
+        closeFdSafely(seccompFd);
+        writeEvent("exit", {
+          runId,
+          exitCode: 1,
+          durationMs: Date.now() - startedAt,
+          timedOut: false,
+          truncated: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        res.end();
+        return;
+      } finally {
+        closeFdSafely(seccompFd);
+      }
+
+      let finished = false;
+      let timedOut = false;
+      let truncated = false;
+      let totalChars = 0;
+
+      const killChild = () => {
+        if (finished) return;
+        if (process.platform === "win32" && child.pid) {
+          try {
+            spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+              stdio: "ignore",
+              windowsHide: true,
+            });
+          } catch {
+            child.kill();
+          }
+        } else {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      this.activeTerminalRuns.set(runId, { child, kill: killChild });
+      writeEvent("start", { runId, command, cwd });
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killChild();
+      }, timeoutMs);
+
+      const handleChunk = (stream: "stdout" | "stderr", chunk: Buffer) => {
+        if (truncated) return;
+        const text =
+          stream === "stderr"
+            ? cleanPowerShellClixml(chunk.toString("utf8"))
+            : chunk.toString("utf8");
+        if (!text) return;
+        if (totalChars + text.length > MAX_TERMINAL_OUTPUT_CHARS) {
+          const slice = text.slice(0, Math.max(0, MAX_TERMINAL_OUTPUT_CHARS - totalChars));
+          if (slice) writeEvent("chunk", { runId, stream, data: slice });
+          writeEvent("chunk", { runId, stream, data: "\n[output truncated]" });
+          truncated = true;
+          return;
+        }
+        totalChars += text.length;
+        writeEvent("chunk", { runId, stream, data: text });
+      };
+
+      child.stdout?.on("data", (chunk: Buffer) => handleChunk("stdout", chunk));
+      child.stderr?.on("data", (chunk: Buffer) => handleChunk("stderr", chunk));
+
+      const finalize = (exitCode: number, error?: string) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        this.activeTerminalRuns.delete(runId);
+        writeEvent("exit", {
+          runId,
+          exitCode,
+          durationMs: Date.now() - startedAt,
+          timedOut,
+          truncated,
+          ...(error ? { error } : {}),
+        });
+        if (!res.writableEnded) {
+          res.end();
+        }
+      };
+
+      child.on("close", (code) => {
+        finalize(code ?? (timedOut ? 124 : 1));
+      });
+
+      child.on("error", (err) => {
+        finalize(1, err.message);
+      });
+
+      res.on("close", () => {
+        if (!finished) {
+          killChild();
+          this.activeTerminalRuns.delete(runId);
+          clearTimeout(timer);
+          finished = true;
+        }
+      });
+
+      return;
+    }
+
+    if (pathname === "/api/terminal/kill" && method === "POST") {
+      const body = await readJsonBody(req);
+      const runId = typeof body.runId === "string" ? body.runId.trim() : "";
+      if (!runId) {
+        throw new HttpError(400, "Missing 'runId'");
+      }
+      const run = this.activeTerminalRuns.get(runId);
+      if (run) {
+        run.kill();
+        sendJson(res, 200, { ok: true, killed: true });
+      } else {
+        sendJson(res, 200, { ok: true, killed: false });
+      }
+      return;
+    }
+
+    if (pathname === "/api/terminal/stdin" && method === "POST") {
+      const body = await readJsonBody(req);
+      const runId = typeof body.runId === "string" ? body.runId.trim() : "";
+      const data = typeof body.data === "string" ? body.data : "";
+      if (!runId) {
+        throw new HttpError(400, "Missing 'runId'");
+      }
+      const run = this.activeTerminalRuns.get(runId);
+      if (!run || !run.child.stdin || run.child.stdin.destroyed) {
+        throw new HttpError(404, `Active terminal process "${runId}" not found`);
+      }
+      run.child.stdin.write(data);
+      sendJson(res, 200, { ok: true });
       return;
     }
 

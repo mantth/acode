@@ -254,6 +254,20 @@ describe("Workspace cascade delete & Settings API", () => {
       expect(state1.workspaceReady).toBe(true);
       expect(state1.workspaceRoot).toBe(ws);
       expect(state1.session?.sessionId).toBeTruthy();
+
+      // Stream terminal output in real time over SSE
+      const streamRes = await fetch(`${url}/api/terminal/stream`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ command: "echo line-1 && echo line-2" }),
+      });
+      expect(streamRes.status).toBe(200);
+      const sseText = await streamRes.text();
+      expect(sseText).toContain("event: start");
+      expect(sseText).toContain("event: chunk");
+      expect(sseText).toContain("line-1");
+      expect(sseText).toContain("line-2");
+      expect(sseText).toContain("event: exit");
     } finally {
       await server.stop();
       sharedSqlite.close();

@@ -380,6 +380,7 @@ pre,
 
 /* Sidebar */
 .sidebar {
+  position: relative;
   width: 276px;
   flex-shrink: 0;
   background: var(--bg-sidebar);
@@ -387,6 +388,30 @@ pre,
   display: flex;
   flex-direction: column;
   min-height: 0;
+  transition: width 150ms ease;
+}
+
+.sidebar.resizing {
+  transition: none;
+}
+
+.sidebar-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -2px;
+  width: 6px;
+  margin: 0;
+  border: none;
+  cursor: col-resize;
+  z-index: 15;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.sidebar-resize-handle:hover,
+.sidebar.resizing .sidebar-resize-handle {
+  background: var(--accent-soft);
 }
 
 .sidebar-top {
