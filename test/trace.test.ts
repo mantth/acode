@@ -11,6 +11,7 @@ import {
   formatTraceSummary,
   readTraceFile,
   redactSecrets,
+  summarizeTraceFile,
   TraceSink,
   traceFilePath,
 } from "../src/core/trace.js";
@@ -792,4 +793,75 @@ describe("Progress checkpoint tracing", () => {
       await runtime.dispose();
     }
   }, 60_000);
+});
+
+describe("Trace liveness (readable mid-run)", () => {
+  it("flushes at boundary events so a running session's metrics are current", () => {
+    const dir = makeTempDir("acode-trace-live-");
+    const sink = makeSink(dir);
+
+    // A tool boundary must hit disk immediately, without waiting for 16 records.
+    sink.handle({
+      type: "tool_start",
+      sessionId: SESSION,
+      toolCallId: "c1",
+      toolName: "read",
+      args: {},
+      timestamp: ts(),
+    });
+    sink.handle({
+      type: "tool_end",
+      sessionId: SESSION,
+      toolCallId: "c1",
+      toolName: "read",
+      result: { type: "tool_result", toolCallId: "c1", toolName: "read", content: "ok" },
+      durationMs: 5,
+      timestamp: ts(10),
+    });
+
+    // No close() — simulate reading while the session is still running.
+    const records = readTraceFile(traceFilePath(dir, SESSION));
+    expect(records.map((r) => r.kind)).toEqual(["tool_start", "tool_end"]);
+
+    const summary = summarizeTraceFile(traceFilePath(dir, SESSION));
+    expect(summary.toolCalls).toBe(1);
+    expect(summary.tools.read?.calls).toBe(1);
+    sink.close();
+  });
+
+  it("still batches high-frequency deltas instead of flushing per chunk", () => {
+    const dir = makeTempDir("acode-trace-live-deltas-");
+    const sink = makeSink(dir);
+
+    // 100 deltas must not produce 100 disk writes / records.
+    for (let i = 0; i < 100; i++) {
+      sink.handle({
+        type: "message_delta",
+        sessionId: SESSION,
+        messageId: "msg_live",
+        delta: "x",
+      });
+    }
+    // Deltas are accumulated in memory until a boundary arrives.
+    expect(readTraceFile(traceFilePath(dir, SESSION))).toHaveLength(0);
+
+    sink.handle({
+      type: "message_end",
+      sessionId: SESSION,
+      message: {
+        id: "msg_live",
+        role: "assistant",
+        content: [{ type: "text", text: "x".repeat(100) }],
+        createdAt: ts(),
+        stopReason: "stop",
+      },
+      timestamp: ts(50),
+    });
+
+    const records = readTraceFile(traceFilePath(dir, SESSION));
+    // One coalesced delta summary + the message_end boundary.
+    expect(records.map((r) => r.kind)).toEqual(["delta_summary", "message_end"]);
+    expect(records[0]?.data?.chunks).toBe(100);
+    sink.close();
+  });
 });

@@ -80,6 +80,25 @@ const DEFAULT_MAX_PAYLOAD_CHARS = 2_000;
 const FLUSH_THRESHOLD = 16;
 
 /**
+ * Record kinds that represent a meaningful boundary in a run.
+ *
+ * Batching alone leaves the on-disk trace up to FLUSH_THRESHOLD records behind, so reading a
+ * trace mid-turn returns a stale snapshot — which is exactly when you want to ask "how is it
+ * going?". Flushing at boundaries keeps the file current at the points that matter while the
+ * high-frequency deltas stay coalesced.
+ */
+const BOUNDARY_KINDS = new Set([
+  "tool_end",
+  "message_end",
+  "turn_end",
+  "agent_end",
+  "progress_checkpoint",
+  "compaction_end",
+  "subagent_end",
+  "error",
+]);
+
+/**
  * Credential shapes scrubbed from traced payloads. Keep this list conservative: it should
  * catch obvious keys without mangling ordinary prose or file paths.
  */
@@ -559,7 +578,9 @@ export class TraceSink {
       data: compact,
     };
     writer.buffer.push(`${JSON.stringify(record)}\n`);
-    if (writer.buffer.length >= FLUSH_THRESHOLD) this.flushBuffer(sessionId);
+    if (writer.buffer.length >= FLUSH_THRESHOLD || BOUNDARY_KINDS.has(kind)) {
+      this.flushBuffer(sessionId);
+    }
   }
 
   private flushBuffer(sessionId: string): void {
