@@ -646,6 +646,12 @@ export class SessionRuntime implements AgentController {
       workspaceId,
       workspaceRoot: effectiveRoot,
       scratchDir,
+      getAllowedExternalPaths: () => [
+        ...new Set([
+          ...(this.config.permissions.allowedExternalRoots ?? []),
+          ...this.authorizer.listTemporaryExternalPaths(),
+        ]),
+      ],
       maxInnerSteps: this.config.maxInnerSteps,
       maxToolCallsPerTurn: this.config.maxToolCallsPerTurn,
       maxConsecutiveToolErrors: this.config.maxConsecutiveToolErrors,

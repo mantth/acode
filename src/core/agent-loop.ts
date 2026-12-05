@@ -68,6 +68,7 @@ export interface AgentLoopDependencies {
     result: ToolResultContentBlock,
   ) => Promise<ToolResultContentBlock>;
   requestUserApproval?: (req: ToolApprovalRequest) => Promise<ToolApprovalDecision>;
+  getAllowedExternalPaths?: () => string[];
 }
 
 /**
@@ -823,6 +824,7 @@ export class AgentLoop {
       scratchDir: this.deps.scratchDir,
       signal,
       allowOutsideWorkspace,
+      allowedExternalPaths: this.deps.getAllowedExternalPaths?.(),
       emitUpdate: (chunk) => {
         eventBus.emit({
           type: "tool_update",

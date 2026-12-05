@@ -10,7 +10,13 @@ import {
 import { dirname, relative } from "node:path";
 import { z } from "zod";
 import type { SandboxConfig } from "../../config/types.js";
-import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../../core/sandbox.js";
+import {
+  cleanPowerShellClixml,
+  closeFdSafely,
+  mergeSandboxReadOnlyPaths,
+  openSeccompFilterFd,
+  wrapCommandWithSandbox,
+} from "../../core/sandbox.js";
 import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
 import { inspectScopedPath, resolveScopedPath } from "../../core/workspace.js";
 
@@ -254,7 +260,11 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
       return await new Promise((resolvePromise) => {
         let spec: ReturnType<typeof wrapCommandWithSandbox>;
         try {
-          spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, options.sandbox);
+          const effectiveSandbox = mergeSandboxReadOnlyPaths(
+            options.sandbox,
+            ctx.allowedExternalPaths,
+          );
+          spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, effectiveSandbox);
         } catch (err) {
           resolvePromise({
             content: err instanceof Error ? err.message : String(err),
@@ -336,8 +346,9 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
               ? `\n[Terminated by signal ${signal}]`
               : "";
           const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
+          const cleanedOutput = cleanPowerShellClixml(output).trimEnd();
           resolvePromise({
-            content: `${output.trimEnd()}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
+            content: `${cleanedOutput}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
             isError: timedOut || (code !== null && code !== 0),
           });
         });

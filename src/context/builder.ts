@@ -34,11 +34,13 @@ export function buildMxcShellGuidance(shell: "pwsh" | "powershell" | "git-bash" 
     return `## Windows MXC Sandbox Shell
 - Commands run inside the Windows MXC sandbox using **PowerShell** (\`pwsh.exe\` when installed, otherwise \`powershell.exe\`, via \`-EncodedCommand\`), NOT Linux bash.
 - Use PowerShell syntax (e.g. \`Get-ChildItem\`, \`Get-Content\`, \`$env:VAR\`, \`;\` to chain commands) instead of POSIX bash syntax (\`export\`, \`sed\`, \`awk\`, heredocs \`<<EOF\`).
+- When deleting files or directories inside the MXC sandbox, use \`[System.IO.File]::Delete("path")\` or \`[System.IO.Directory]::Delete("path", $true)\` instead of \`Remove-Item\`, because \`Remove-Item\` probes the drive root and may fail with \`Access to the path 'X:\\' is denied\`.
 - For reading, searching, and editing files, ALWAYS prefer the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`).`;
   }
   return `## Windows MXC Sandbox Shell
 - Commands run inside the Windows MXC sandbox using **Windows PowerShell** (\`powershell.exe -EncodedCommand\`), NOT Linux bash.
 - Use PowerShell syntax (e.g. \`Get-ChildItem\`, \`Get-Content\`, \`$env:VAR\`, \`;\` to chain commands) instead of POSIX bash syntax (\`export\`, \`sed\`, \`awk\`, \`&&\` in Windows PowerShell 5.1, heredocs \`<<EOF\`).
+- When deleting files or directories inside the MXC sandbox, use \`[System.IO.File]::Delete("path")\` or \`[System.IO.Directory]::Delete("path", $true)\` instead of \`Remove-Item\`, because \`Remove-Item\` probes the drive root and may fail with \`Access to the path 'X:\\' is denied\`.
 - For reading, searching, and editing files, ALWAYS prefer the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`).`;
 }
 

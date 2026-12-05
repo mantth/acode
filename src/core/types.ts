@@ -155,6 +155,8 @@ export interface ToolExecutionContext {
   signal: AbortSignal;
   /** True ONLY when ToolAuthorizer explicitly authorized accessing a path outside workspaceRoot */
   allowOutsideWorkspace?: boolean;
+  /** External directory whitelist (config allowedExternalRoots + session temporary paths) */
+  allowedExternalPaths?: string[];
   emitUpdate?: (chunk: string) => void;
 }
 

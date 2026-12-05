@@ -447,6 +447,48 @@ export function encodePowerShellCommand(command: string): string {
   return Buffer.from(`${utf8Header}${command}`, "utf16le").toString("base64");
 }
 
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function decodeClixmlEscapes(text: string): string {
+  const decoded = text
+    .replace(/_x000D__x000A_/gi, "\n")
+    .replace(/_x000A_/gi, "\n")
+    .replace(/_x000D_/gi, "")
+    .replace(/_x0009_/gi, "\t")
+    .replace(/_x001B_/gi, "\x1b");
+  // Strip ANSI CSI color/formatting sequences emitted by PowerShell error rendering
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI CSI escape stripping
+  return decoded.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+/**
+ * Unwraps PowerShell CLIXML stderr blocks (`#< CLIXML\n<Objs ...><S S="Error">...</S></Objs>`)
+ * into clean, readable plain text. No-op when input does not contain CLIXML.
+ */
+export function cleanPowerShellClixml(raw: string): string {
+  if (!raw.includes("#< CLIXML")) return raw;
+
+  return raw
+    .replace(/#< CLIXML\r?\n?<Objs\b[\s\S]*?<\/Objs>/g, (block) => {
+      const parts: string[] = [];
+      const stringTagRe = /<S(?:\s+S="[^"]*")?>([\s\S]*?)<\/S>/g;
+      for (const match of block.matchAll(stringTagRe)) {
+        const inner = match[1] ?? "";
+        parts.push(decodeClixmlEscapes(decodeXmlEntities(inner)));
+      }
+      if (parts.length === 0) return "";
+      return parts.join("").trimEnd();
+    })
+    .replace(/#< CLIXML\r?\n?/g, "");
+}
+
 function quoteWindowsCmdArg(arg: string): string {
   if (arg.length > 0 && !/[\s"&|<>^()]/.test(arg)) {
     return arg;
@@ -472,6 +514,51 @@ function inferWindowsExeDir(exePath: string): string | undefined {
   const normalized = exePath.replace(/\//g, "\\");
   const idx = normalized.lastIndexOf("\\");
   return idx > 2 ? normalized.slice(0, idx) : undefined;
+}
+
+export function mergeSandboxReadOnlyPaths(
+  config: SandboxConfig | undefined,
+  extraPaths?: string[],
+): SandboxConfig | undefined {
+  if (!config || !extraPaths || extraPaths.length === 0) return config;
+  const cleaned = extraPaths.map((p) => p.trim()).filter(Boolean);
+  if (cleaned.length === 0) return config;
+  return {
+    ...config,
+    extraReadOnlyPaths: [...new Set([...(config.extraReadOnlyPaths ?? []), ...cleaned])],
+  };
+}
+
+function collectWindowsPathReadOnlyDirs(
+  env: NodeJS.ProcessEnv,
+  fileExists: (filePath: string) => boolean,
+): string[] {
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  if (!pathEnv) return [];
+  const dirs: string[] = [];
+  for (const rawDir of pathEnv.split(";")) {
+    const trimmed = rawDir.trim().replace(/^"|"$/g, "");
+    if (!trimmed || !/^[a-zA-Z]:[\\/]/.test(trimmed)) continue;
+    const cleaned = trimmed.replace(/\//g, "\\").replace(/\\+$/, "");
+    // Skip drive roots like "C:" or Windows system dirs already accessible to the OS loader
+    if (cleaned.length <= 2) continue;
+    const lower = cleaned.toLowerCase();
+    if (lower === "c:\\windows" || lower.startsWith("c:\\windows\\system32")) continue;
+    if (!fileExists(cleaned)) continue;
+    dirs.push(cleaned);
+    // Tool managers like Volta / Git keep shims in `\bin` and actual runtimes in the parent dir
+    if (
+      lower.endsWith("\\volta\\bin") ||
+      lower.endsWith("\\git\\cmd") ||
+      lower.endsWith("\\git\\bin")
+    ) {
+      const parent = inferWindowsExeDir(cleaned);
+      if (parent && parent.length > 2) {
+        dirs.push(parent);
+      }
+    }
+  }
+  return dirs;
 }
 
 export function findWindowsPwsh(
@@ -530,19 +617,21 @@ export function buildMxcPolicy(input: MxcPolicyInput): Record<string, unknown> {
   const hasBinary = input.probe?.hasBinary ?? defaultHasBinary;
   const mxcShell = input.config?.mxcShell ?? "pwsh";
 
+  const resolveMxcEntry = (p: string): string =>
+    /^[a-zA-Z]:[\\/]/.test(p) ? toMxcPath(p) : toMxcPath(resolve(input.workspaceRoot, p));
+
   const writable = [
     workspaceRoot,
-    ...(input.config?.extraWritablePaths ?? []).map((p) =>
-      toMxcPath(resolve(input.workspaceRoot, p)),
-    ),
+    ...(input.config?.extraWritablePaths ?? []).map(resolveMxcEntry),
   ];
   const writableSet = new Set(writable.map((p) => p.toLowerCase()));
 
   // The workspace goes in `readwritePaths` only: listing a path as readonly AND readwrite makes
   // the deny rule win, which silently turns every write in the sandbox into "access denied".
-  const readOnlyRaw = (input.config?.extraReadOnlyPaths ?? []).map((p) =>
-    toMxcPath(resolve(input.workspaceRoot, p)),
-  );
+  const readOnlyRaw = (input.config?.extraReadOnlyPaths ?? []).map(resolveMxcEntry);
+  if (input.config?.mxcAllowPathReadOnly !== false) {
+    readOnlyRaw.push(...collectWindowsPathReadOnlyDirs(env, fileExists));
+  }
 
   const buildPwshOrPowerShellCommand = (preferPwsh: boolean): string => {
     const encoded = encodePowerShellCommand(input.command);
@@ -553,13 +642,13 @@ export function buildMxcPolicy(input: MxcPolicyInput): Record<string, unknown> {
         if (pwshDir) {
           readOnlyRaw.push(pwshDir);
         }
-        return `${quoteWindowsCmdArg(pwshPath)} -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+        return `${quoteWindowsCmdArg(pwshPath)} -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encoded}`;
       }
       if (hasBinary("pwsh")) {
-        return `pwsh.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+        return `pwsh.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encoded}`;
       }
     }
-    return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+    return `powershell.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encoded}`;
   };
 
   let commandLine: string;

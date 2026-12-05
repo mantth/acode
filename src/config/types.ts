@@ -209,6 +209,8 @@ export const SandboxConfigSchema = z.object({
   mxcContainment: z.enum(["process", "isolation_session"]).default("process"),
   /** Shell used inside the Windows MXC sandbox (default: "pwsh", falls back to powershell.exe) */
   mxcShell: z.enum(["pwsh", "powershell", "git-bash", "cmd"]).default("pwsh"),
+  /** Automatically mount existing PATH tool directories read-only inside Windows MXC (default: true) */
+  mxcAllowPathReadOnly: z.boolean().default(true),
   /** OS-level CPU, memory, PID, file size, FD, and tmpfs limits */
   limits: SandboxLimitsSchema.default({
     memoryMb: 2048,
@@ -418,6 +420,7 @@ export const AgentConfigSchema = z.object({
     failClosed: true,
     mxcContainment: "process",
     mxcShell: "pwsh",
+    mxcAllowPathReadOnly: true,
     limits: {
       memoryMb: 2048,
       cpuSeconds: 120,

@@ -2,7 +2,13 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { SandboxConfig } from "../config/types.js";
-import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../core/sandbox.js";
+import {
+  cleanPowerShellClixml,
+  closeFdSafely,
+  mergeSandboxReadOnlyPaths,
+  openSeccompFilterFd,
+  wrapCommandWithSandbox,
+} from "../core/sandbox.js";
 import type { ToolDefinition } from "../core/types.js";
 
 export type BackgroundProcessStatus = "running" | "exited";
@@ -157,6 +163,7 @@ export class BackgroundProcessManager {
     command: string;
     cwd: string;
     waitMs?: number;
+    extraReadOnlyPaths?: string[];
   }): Promise<{ snapshot: BackgroundProcessSnapshot; initialOutput: string }> {
     const runningCount = [...this.processes.values()].filter((p) => p.status === "running").length;
     if (runningCount >= MAX_RUNNING_PROCESSES) {
@@ -168,7 +175,8 @@ export class BackgroundProcessManager {
     this.pruneOldExited();
 
     const id = `bg_${randomBytes(4).toString("hex")}`;
-    const spec = wrapCommandWithSandbox(params.command, params.cwd, this.sandbox);
+    const effectiveSandbox = mergeSandboxReadOnlyPaths(this.sandbox, params.extraReadOnlyPaths);
+    const spec = wrapCommandWithSandbox(params.command, params.cwd, effectiveSandbox);
     const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -200,7 +208,7 @@ export class BackgroundProcessManager {
     };
 
     const appendOutput = (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
+      const text = cleanPowerShellClixml(chunk.toString("utf8"));
       entry.output += text;
       if (entry.output.length > MAX_BUFFER_CHARS) {
         const overflow = entry.output.length - MAX_BUFFER_CHARS;
@@ -431,6 +439,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
         command: args.command,
         cwd: ctx.workspaceRoot,
         waitMs: args.waitMs,
+        extraReadOnlyPaths: ctx.allowedExternalPaths,
       });
       const body = initialOutput.trimEnd();
       return {

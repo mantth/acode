@@ -19,7 +19,9 @@ import { type AgentConfig, AgentConfigSchema } from "../../config/types.js";
 import { runEvalGate } from "../../core/eval.js";
 import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
 import {
+  cleanPowerShellClixml,
   closeFdSafely,
+  mergeSandboxReadOnlyPaths,
   openSeccompFilterFd,
   resolveMxcExecForConfig,
   resolveSandboxBackend,
@@ -1274,11 +1276,15 @@ export class GuiServer {
     timedOut: boolean;
   }> {
     const startedAt = Date.now();
-    const spec = wrapCommandWithSandbox(
-      params.command,
-      params.cwd,
+    const externalWhitelist = [
+      ...(params.controller.config.permissions.allowedExternalRoots ?? []),
+      ...this.listTemporaryExternalPaths(params.controller),
+    ];
+    const effectiveSandbox = mergeSandboxReadOnlyPaths(
       params.controller.config.sandbox,
+      externalWhitelist,
     );
+    const spec = wrapCommandWithSandbox(params.command, params.cwd, effectiveSandbox);
     const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
 
     return await new Promise((resolvePromise) => {
@@ -1326,7 +1332,7 @@ export class GuiServer {
         resolvePromise({
           command: params.command,
           cwd: params.cwd,
-          output,
+          output: cleanPowerShellClixml(output),
           exitCode: code ?? (timedOut ? 124 : 1),
           durationMs: Date.now() - startedAt,
           timedOut,

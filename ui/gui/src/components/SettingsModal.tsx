@@ -833,6 +833,21 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         </span>
                       </label>
 
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(sandboxMerged.mxcAllowPathReadOnly, true)}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "mxcAllowPathReadOnly", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "MXC 自动只读放行系统 PATH 工具目录 (mxcAllowPathReadOnly)"
+                            : "MXC auto-allow PATH directories read-only"}
+                        </span>
+                      </label>
+
                       <label className="settings-field">
                         <span>
                           {isZh

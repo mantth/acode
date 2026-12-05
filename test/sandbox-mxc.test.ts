@@ -6,8 +6,10 @@ import { type SandboxConfig, SandboxConfigSchema } from "../src/config/types.js"
 import {
   buildMxcEnv,
   buildMxcPolicy,
+  cleanPowerShellClixml,
   encodePowerShellCommand,
   MXC_EXEC_FILENAME,
+  mergeSandboxReadOnlyPaths,
   mxcExecCandidates,
   resolveMxcExecForConfig,
   resolveMxcExecPath,
@@ -146,7 +148,7 @@ describe("Windows MXC sandbox backend", () => {
         },
       });
       expect((policyWithPwsh.process as { commandLine: string }).commandLine).toBe(
-        `"${pwshExe}" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("Get-ChildItem")}`,
+        `"${pwshExe}" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encodePowerShellCommand("Get-ChildItem")}`,
       );
       expect((policyWithPwsh.filesystem as { readonlyPaths?: string[] }).readonlyPaths).toContain(
         "C:\\Program Files\\PowerShell\\7",
@@ -161,7 +163,7 @@ describe("Windows MXC sandbox backend", () => {
       });
       const proc = policyFallback.process as { commandLine: string; timeout?: number };
       expect(proc.commandLine).toBe(
-        `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("echo hi > out.txt")}`,
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encodePowerShellCommand("echo hi > out.txt")}`,
       );
       expect(proc.timeout).toBeGreaterThan(0);
 
@@ -173,7 +175,7 @@ describe("Windows MXC sandbox backend", () => {
         probe: { fileExists: (p) => p === pwshExe, hasBinary: () => true },
       });
       expect((policyExplicitPs.process as { commandLine: string }).commandLine).toBe(
-        `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("echo hi")}`,
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encodePowerShellCommand("echo hi")}`,
       );
     });
 
@@ -246,6 +248,63 @@ describe("Windows MXC sandbox backend", () => {
       expect(fsPolicy.readonlyPaths?.[0]).toContain(ro.split(/[\\/]/).pop() as string);
     });
 
+    it("auto-allows existing Windows PATH tool dirs read-only and merges external whitelist", () => {
+      const ws = "F:\\acode";
+      const existing = new Set([
+        "C:\\Program Files\\nodejs",
+        "C:\\Users\\dev\\AppData\\Local\\Volta\\bin",
+        "C:\\Program Files\\Git\\cmd",
+        "D:\\tools\\custom",
+      ]);
+
+      const merged = mergeSandboxReadOnlyPaths(SandboxConfigSchema.parse({ mode: "mxc" }), [
+        "D:\\tools\\custom",
+      ]);
+      const policy = buildMxcPolicy({
+        command: "node -v",
+        workspaceRoot: ws,
+        config: merged,
+        probe: {
+          platform: "win32",
+          env: {
+            PATH: "C:\\Windows\\System32;C:\\Program Files\\nodejs;C:\\Users\\dev\\AppData\\Local\\Volta\\bin;C:\\Program Files\\Git\\cmd;F:\\acode",
+          },
+          fileExists: (p) => existing.has(p),
+          hasBinary: () => false,
+        },
+      });
+      const fsPolicy = policy.filesystem as {
+        readonlyPaths?: string[];
+        readwritePaths: string[];
+      };
+      expect(fsPolicy.readonlyPaths).toContain("C:\\Program Files\\nodejs");
+      expect(fsPolicy.readonlyPaths).toContain("C:\\Users\\dev\\AppData\\Local\\Volta\\bin");
+      expect(fsPolicy.readonlyPaths).toContain("C:\\Users\\dev\\AppData\\Local\\Volta");
+      expect(fsPolicy.readonlyPaths).toContain("C:\\Program Files\\Git");
+      expect(fsPolicy.readonlyPaths).toContain("D:\\tools\\custom");
+      // Workspace root must NEVER be downgraded into readonlyPaths
+      expect(fsPolicy.readonlyPaths).not.toContain("F:\\acode");
+
+      // When mxcAllowPathReadOnly is false, PATH dirs are excluded and only explicit whitelist remains
+      const strict = mergeSandboxReadOnlyPaths(
+        SandboxConfigSchema.parse({ mode: "mxc", mxcAllowPathReadOnly: false }),
+        ["D:\\tools\\custom"],
+      );
+      const strictPolicy = buildMxcPolicy({
+        command: "node -v",
+        workspaceRoot: ws,
+        config: strict,
+        probe: {
+          platform: "win32",
+          env: { PATH: "C:\\Program Files\\nodejs" },
+          fileExists: (p) => existing.has(p),
+          hasBinary: () => false,
+        },
+      });
+      const strictFs = strictPolicy.filesystem as { readonlyPaths?: string[] };
+      expect(strictFs.readonlyPaths).toEqual(["D:\\tools\\custom"]);
+    });
+
     it("denies network egress by default and allows it only when configured", () => {
       const ws = makeTempDir("acode-mxc-net-");
       const denied = buildMxcPolicy({ command: "x", workspaceRoot: ws });
@@ -293,8 +352,20 @@ describe("Windows MXC sandbox backend", () => {
       expect(decoded.version).toBe("1.0.0");
       expect(decoded.containment).toBe("process");
       expect(decoded.process.commandLine).toBe(
-        `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand("echo hi")}`,
+        `powershell.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${encodePowerShellCommand("echo hi")}`,
       );
+    });
+
+    it("unwraps PowerShell CLIXML stderr blocks and strips ANSI escapes", () => {
+      const clixml =
+        '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">' +
+        '<S S="Error">_x001B_[31;1mpython: _x001B_[0mThe term &apos;python&apos; is not recognized._x000D__x000A_</S>' +
+        '<S S="Error">Check &lt;PATH&gt; &amp; retry._x000A_</S>' +
+        "</Objs>";
+      expect(cleanPowerShellClixml(clixml)).toBe(
+        "python: The term 'python' is not recognized.\nCheck <PATH> & retry.",
+      );
+      expect(cleanPowerShellClixml("plain stderr output")).toBe("plain stderr output");
     });
 
     it("keeps the Windows loader environment while dropping secrets", () => {
