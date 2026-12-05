@@ -1,4 +1,5 @@
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { PluginHost } from "../plugins/host.js";
 import { analyzeBashCommand } from "./bash-policy.js";
@@ -11,7 +12,11 @@ import {
   type ToolApprovalRequest,
   type ToolCategory,
 } from "./types.js";
-import { inspectScopedPath, type WorkspaceContext } from "./workspace.js";
+import {
+  inspectScopedPath,
+  resolveRealPathWithFallback,
+  type WorkspaceContext,
+} from "./workspace.js";
 
 export interface ToolAuthorizationResult {
   allowed: boolean;
@@ -37,15 +42,75 @@ export class ToolAuthorizer {
   private readonly sessionApprovedCategories = new Set<ToolCategory>();
   private readonly sessionApprovedTools = new Set<string>();
   private readonly sessionApprovedScopes = new Set<string>();
+  private readonly tempAllowedExternalPaths = new Set<string>();
   private approvalHandler: ToolApprovalHandler | null = null;
   private mode: PermissionMode;
 
   constructor(
     private readonly config: AgentConfig,
     private readonly pluginHost: PluginHost,
-    private readonly workspace?: WorkspaceContext,
+    private workspace?: WorkspaceContext,
   ) {
     this.mode = config.permissionMode ?? "default";
+  }
+
+  private normalizeExternalTargetPath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      throw new Error("External whitelist path cannot be empty");
+    }
+    const expanded =
+      trimmed === "~"
+        ? homedir()
+        : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
+          ? join(homedir(), trimmed.slice(2))
+          : trimmed;
+    const base = this.workspace?.workspaceRoot ?? process.cwd();
+    return resolveRealPathWithFallback(resolve(base, expanded));
+  }
+
+  addTemporaryExternalPath(targetPath: string): string {
+    const canonical = this.normalizeExternalTargetPath(targetPath);
+    this.tempAllowedExternalPaths.add(canonical);
+    return canonical;
+  }
+
+  removeTemporaryExternalPath(targetPath: string): boolean {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return false;
+    const canonical = this.normalizeExternalTargetPath(trimmed);
+    return (
+      this.tempAllowedExternalPaths.delete(canonical) ||
+      this.tempAllowedExternalPaths.delete(trimmed)
+    );
+  }
+
+  listTemporaryExternalPaths(): string[] {
+    return [...this.tempAllowedExternalPaths].sort((a, b) => a.localeCompare(b));
+  }
+
+  clearTemporaryExternalPaths(): void {
+    this.tempAllowedExternalPaths.clear();
+  }
+
+  setWorkspaceRootOverride(workspaceRoot: string): void {
+    if (this.workspace) {
+      this.workspace = {
+        ...this.workspace,
+        workspaceRoot,
+      };
+    }
+  }
+
+  forkForWorkspaceRoot(workspaceRoot: string): ToolAuthorizer {
+    const scopedWorkspace = this.workspace ? { ...this.workspace, workspaceRoot } : undefined;
+    const child = new ToolAuthorizer(this.config, this.pluginHost, scopedWorkspace);
+    child.mode = this.mode;
+    child.approvalHandler = this.approvalHandler;
+    for (const p of this.tempAllowedExternalPaths) {
+      child.tempAllowedExternalPaths.add(p);
+    }
+    return child;
   }
 
   getMode(): PermissionMode {
@@ -65,7 +130,9 @@ export class ToolAuthorizer {
 
   getEffectivePermissions(): PermissionsConfig {
     const base = this.config.permissions;
-    const allowedExternalRoots = [...(base.allowedExternalRoots ?? [])];
+    const allowedExternalRoots = [
+      ...new Set([...(base.allowedExternalRoots ?? []), ...this.tempAllowedExternalPaths]),
+    ];
     switch (this.mode) {
       case "default":
         return {
@@ -226,15 +293,45 @@ export class ToolAuthorizer {
     if (!rawPath) return null;
 
     const perms = this.getEffectivePermissions();
-    const extraAllowedRoots = [...(perms.allowedExternalRoots ?? [])];
+    const internalExtraRoots: string[] = [];
     if (req.toolName === "read") {
-      extraAllowedRoots.push(join(workspace.scratchRootDir, req.sessionId));
+      internalExtraRoots.push(join(workspace.scratchRootDir, req.sessionId));
     }
 
-    const inspection = inspectScopedPath(rawPath, workspace.workspaceRoot, extraAllowedRoots);
-    if (inspection.insideAllowed) {
+    // 1. Strictly inside workspace (or session scratch dir for read): normal category policy applies
+    const internalInspection = inspectScopedPath(
+      rawPath,
+      workspace.workspaceRoot,
+      internalExtraRoots,
+    );
+    if (internalInspection.insideAllowed) {
       return null;
     }
+
+    // 2. Inside configured or temporary external whitelist: bypass outside-workspace prompt,
+    //    apply normal category policy (so read-only mode still blocks writes), and set allowOutsideWorkspace
+    const whitelistedRoots = perms.allowedExternalRoots ?? [];
+    if (whitelistedRoots.length > 0) {
+      const whitelistInspection = inspectScopedPath(
+        rawPath,
+        workspace.workspaceRoot,
+        whitelistedRoots,
+      );
+      if (whitelistInspection.insideAllowed && !whitelistInspection.viaSymlinkEscape) {
+        const res = await this.evaluatePolicy({
+          req,
+          policy: this.getCategoryPolicy(req.category),
+          cacheKey: `tool:${req.toolName}`,
+          categoryFallback: req.category,
+        });
+        return {
+          ...res,
+          allowOutsideWorkspace: res.allowed,
+        };
+      }
+    }
+
+    const inspection = internalInspection;
 
     const isWrite = WRITE_FILE_TOOLS.has(req.toolName);
     const opLabel = isWrite ? "write" : "read";

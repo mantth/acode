@@ -1078,5 +1078,115 @@ export const builtinCommandsPlugin: AgentPlugin = {
         );
       },
     });
+
+    api.registerCommand({
+      name: "allow-path",
+      aliases: ["whitelist"],
+      usage: "[add <path> | remove <path> | list | clear]",
+      description:
+        "Manage temporary whitelist for external files/directories outside the workspace",
+      descriptionI18n: {
+        zh: "管理工作区外部目录/文件的临时白名单（允许内置工具直接访问）",
+      },
+      execute({ controller, args, print }) {
+        const locale = controller.getLocale();
+        const trimmed = args.trim();
+        if (
+          !controller.listTemporaryExternalPaths ||
+          !controller.addTemporaryExternalPath ||
+          !controller.removeTemporaryExternalPath ||
+          !controller.clearTemporaryExternalPaths
+        ) {
+          print(
+            pickText(
+              locale,
+              "Temporary external path whitelist is not supported by this controller.",
+              "当前控制器不支持临时外部路径白名单。",
+            ),
+          );
+          return;
+        }
+
+        if (!trimmed || trimmed === "list") {
+          const paths = controller.listTemporaryExternalPaths();
+          if (paths.length === 0) {
+            print(
+              pickText(
+                locale,
+                "No temporary external paths whitelisted. Use /allow-path <path> to add a file or directory.",
+                "暂无临时白名单外部路径。可使用 /allow-path <路径> 添加目录或文件。",
+              ),
+            );
+            return;
+          }
+          print(
+            [
+              pickText(
+                locale,
+                `Temporary external whitelist (${paths.length}):`,
+                `当前临时外部白名单（${paths.length} 项）：`,
+              ),
+              ...paths.map((p) => `  - ${p}`),
+            ].join("\n"),
+          );
+          return;
+        }
+
+        if (trimmed === "clear") {
+          controller.clearTemporaryExternalPaths();
+          print(
+            pickText(
+              locale,
+              "Cleared temporary external path whitelist.",
+              "已清空临时外部路径白名单。",
+            ),
+          );
+          return;
+        }
+
+        if (
+          trimmed.startsWith("remove ") ||
+          trimmed.startsWith("rm ") ||
+          trimmed.startsWith("del ")
+        ) {
+          const target = trimmed.replace(/^(?:remove|rm|del)\s+/, "").trim();
+          if (!target) {
+            print(
+              pickText(
+                locale,
+                "Usage: /allow-path remove <path>",
+                "用法: /allow-path remove <路径>",
+              ),
+            );
+            return;
+          }
+          const removed = controller.removeTemporaryExternalPath(target);
+          print(
+            removed
+              ? pickText(
+                  locale,
+                  `Removed from temporary whitelist: ${target}`,
+                  `已从临时白名单移除: ${target}`,
+                )
+              : pickText(
+                  locale,
+                  `Path not in temporary whitelist: ${target}`,
+                  `临时白名单中未找到: ${target}`,
+                ),
+          );
+          return;
+        }
+
+        const target = trimmed.startsWith("add ") ? trimmed.slice(4).trim() : trimmed;
+        const added = controller.addTemporaryExternalPath(target);
+        print(
+          pickText(
+            locale,
+            `Added to temporary external whitelist: ${added}`,
+            `已加入临时外部白名单（后续内置工具可直接访问）: ${added}`,
+          ),
+        );
+      },
+    });
   },
 };

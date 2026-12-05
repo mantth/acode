@@ -1,8 +1,18 @@
-# acode
+<p align="center">
+  <img src="./assets/logo.svg" alt="acode logo" width="84" height="84" />
+</p>
 
-**English** | [简体中文](./README.zh-CN.md)
+<h1 align="center">acode</h1>
 
-A general-purpose TypeScript AI agent built in a single-package modular architecture, inspired by **pi agent** and **Claude Code**.
+<p align="center">
+  <strong>A Lightweight Coding Agent</strong>
+</p>
+
+<p align="center">
+  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+A lightweight coding agent built in a single-package modular TypeScript architecture, inspired by **pi agent** and **Claude Code**.
 
 ## Features
 

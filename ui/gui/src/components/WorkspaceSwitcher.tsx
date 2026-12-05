@@ -1,15 +1,24 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import type { DirectoryListing, WorkspaceRecord } from "../types";
-import { CheckIcon, ChevronDownIcon, CloseIcon, FolderIcon } from "./Icons";
+import {
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  FolderIcon,
+  FolderOpenIcon,
+} from "./Icons";
 
 interface WorkspaceSwitcherProps {
   messages: GuiMessages;
   workspaceRoot: string;
   workspaces: WorkspaceRecord[];
   canSwitch: boolean;
-  isRunning: boolean;
+  activeWorktreeBranch?: string | null;
+  modalOpen?: boolean;
+  onModalOpenChange?: (open: boolean) => void;
   onSwitchWorkspace: (workspaceRoot: string) => Promise<void>;
 }
 
@@ -23,10 +32,20 @@ export function WorkspaceSwitcher({
   workspaceRoot,
   workspaces,
   canSwitch,
-  isRunning,
+  activeWorktreeBranch,
+  modalOpen,
+  onModalOpenChange,
   onSwitchWorkspace,
 }: WorkspaceSwitcherProps) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = modalOpen ?? internalOpen;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setInternalOpen(next);
+      onModalOpenChange?.(next);
+    },
+    [onModalOpenChange],
+  );
   const [pathInput, setPathInput] = useState(workspaceRoot);
   const [browsing, setBrowsing] = useState(false);
   const [dirListing, setDirListing] = useState<DirectoryListing | null>(null);
@@ -49,7 +68,7 @@ export function WorkspaceSwitcher({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, switching]);
+  }, [open, switching, setOpen]);
 
   const loadDirectory = async (targetPath?: string) => {
     setLoadingDir(true);
@@ -69,10 +88,6 @@ export function WorkspaceSwitcher({
   const handleSelectWorkspace = async (targetPath: string) => {
     const trimmed = targetPath.trim();
     if (!trimmed || switching) return;
-    if (isRunning) {
-      setError(t.cannotSwitchWhileRunning);
-      return;
-    }
     setSwitching(true);
     setError(null);
     try {
@@ -91,6 +106,7 @@ export function WorkspaceSwitcher({
       <span className="workspace-pill" title={workspaceRoot}>
         <FolderIcon size={12} />
         <span>{basenameOfPath(workspaceRoot)}</span>
+        {activeWorktreeBranch && <span className="pill accent mono">{activeWorktreeBranch}</span>}
       </span>
     );
   }
@@ -110,6 +126,7 @@ export function WorkspaceSwitcher({
       >
         <FolderIcon size={12} />
         <span>{basenameOfPath(workspaceRoot)}</span>
+        {activeWorktreeBranch && <span className="pill accent mono">{activeWorktreeBranch}</span>}
         <ChevronDownIcon size={12} />
       </button>
 
@@ -144,7 +161,6 @@ export function WorkspaceSwitcher({
               </button>
             </div>
 
-            {isRunning && <div className="workspace-modal-warn">{t.cannotSwitchWhileRunning}</div>}
             {error && (
               <div className="workspace-modal-error" role="alert">
                 {error}
@@ -169,19 +185,23 @@ export function WorkspaceSwitcher({
                 />
                 <button
                   type="button"
-                  className="btn"
+                  className="btn icon-only-btn"
+                  title={t.browseFolderBtn}
+                  aria-label={t.browseFolderBtn}
                   disabled={switching || loadingDir}
                   onClick={() => void loadDirectory(pathInput || workspaceRoot)}
                 >
-                  {t.browseFolderBtn}
+                  <FolderOpenIcon size={14} />
                 </button>
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  disabled={switching || isRunning || !pathInput.trim()}
+                  className="btn btn-primary icon-only-btn"
+                  title={switching ? t.switchingWorkspace : t.openFolderBtn}
+                  aria-label={switching ? t.switchingWorkspace : t.openFolderBtn}
+                  disabled={switching || !pathInput.trim()}
                   onClick={() => void handleSelectWorkspace(pathInput)}
                 >
-                  {switching ? t.switchingWorkspace : t.openFolderBtn}
+                  <CheckIcon size={14} />
                 </button>
               </div>
             </div>
@@ -196,20 +216,24 @@ export function WorkspaceSwitcher({
                     {dirListing.parentPath && (
                       <button
                         type="button"
-                        className="icon-text-btn"
+                        className="icon-btn compact-icon-btn"
+                        title={t.parentFolderBtn}
+                        aria-label={t.parentFolderBtn}
                         disabled={loadingDir || switching}
                         onClick={() => void loadDirectory(dirListing.parentPath ?? undefined)}
                       >
-                        {t.parentFolderBtn}
+                        <ArrowUpIcon size={13} />
                       </button>
                     )}
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      disabled={switching || isRunning}
+                      className="btn btn-primary icon-only-btn"
+                      title={t.selectCurrentFolderBtn}
+                      aria-label={t.selectCurrentFolderBtn}
+                      disabled={switching}
                       onClick={() => void handleSelectWorkspace(dirListing.currentPath)}
                     >
-                      {t.selectCurrentFolderBtn}
+                      <CheckIcon size={14} />
                     </button>
                   </div>
                 </div>
@@ -247,7 +271,7 @@ export function WorkspaceSwitcher({
                         key={ws.workspaceId}
                         type="button"
                         className={`workspace-recent-item${isCurrent ? " active" : ""}`}
-                        disabled={switching || (isRunning && !isCurrent)}
+                        disabled={switching}
                         onClick={() => void handleSelectWorkspace(ws.workspaceRoot)}
                       >
                         <div className="workspace-recent-main">

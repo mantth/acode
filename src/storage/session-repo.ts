@@ -44,6 +44,8 @@ export class SessionRepository {
     parentSessionId?: string | null;
     depth?: number;
     role?: string;
+    worktreePath?: string | null;
+    worktreeBranch?: string | null;
   }): SessionRecord {
     const isSub = Boolean(params.parentSessionId);
     const sessionId = params.sessionId ?? `${isSub ? "sub" : "sess"}_${randomUUID().slice(0, 12)}`;
@@ -53,6 +55,8 @@ export class SessionRepository {
     const parentSessionId = params.parentSessionId ?? null;
     const depth = params.depth ?? 0;
     const role = params.role ?? "main";
+    const worktreePath = params.worktreePath ?? null;
+    const worktreeBranch = params.worktreeBranch ?? null;
 
     store.append({
       id: metaId,
@@ -68,6 +72,8 @@ export class SessionRepository {
       parentSessionId,
       depth,
       role,
+      worktreePath,
+      worktreeBranch,
     });
 
     const record: SessionRecord = {
@@ -81,6 +87,8 @@ export class SessionRepository {
       parentSessionId,
       depth,
       role,
+      worktreePath,
+      worktreeBranch,
       messageCount: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
@@ -90,6 +98,17 @@ export class SessionRepository {
 
     this.sqlite.createSession(record);
     return record;
+  }
+
+  updateSessionWorktree(
+    sessionId: string,
+    worktreePath: string | null,
+    worktreeBranch: string | null,
+  ): void {
+    this.sqlite.updateSessionState(sessionId, {
+      worktreePath,
+      worktreeBranch,
+    });
   }
 
   getSession(sessionId: string): SessionRecord | null {
@@ -206,6 +225,12 @@ export class SessionRepository {
     const session = this.getSession(sessionId);
     const targetLeaf = leafId !== undefined ? leafId : (session?.activeLeafId ?? null);
     return this.getJsonlStore(sessionId).getBranch(targetLeaf);
+  }
+
+  getBranchMessages(sessionId: string, leafId?: string | null): AgentMessage[] {
+    return this.getBranchEntries(sessionId, leafId)
+      .filter((e): e is MessageEntry => e.type === "message")
+      .map((e) => e.message);
   }
 
   setActiveLeaf(sessionId: string, leafId: string): void {

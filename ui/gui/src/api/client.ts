@@ -1,6 +1,8 @@
 import type {
   AgentEvent,
+  AgentMessage,
   DirectoryListing,
+  GitDiffResponse,
   GuiStateSnapshot,
   ImageContentBlock,
   ListedModel,
@@ -11,8 +13,11 @@ import type {
   PermissionMode,
   SessionRecord,
   SlashSuggestionResult,
+  TerminalExecResponse,
   ThinkingLevel,
   ToolApprovalDecision,
+  WorkspaceFileContentResponse,
+  WorkspaceFileTreeResponse,
   WorkspaceRecord,
 } from "../types";
 
@@ -60,8 +65,22 @@ export interface StreamHandlers {
 }
 
 export const guiApi = {
-  getState(): Promise<GuiStateSnapshot> {
-    return apiFetch<GuiStateSnapshot>("/api/state");
+  getState(sessionId?: string): Promise<GuiStateSnapshot> {
+    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+    return apiFetch<GuiStateSnapshot>(`/api/state${qs}`);
+  },
+
+  getOlderMessages(
+    sessionId: string,
+    beforeId: string,
+    limit = 40,
+  ): Promise<{ messages: AgentMessage[]; hasMore: boolean; totalMessages: number }> {
+    const params = new URLSearchParams({
+      sessionId,
+      beforeId,
+      limit: String(limit),
+    });
+    return apiFetch(`/api/messages?${params.toString()}`);
   },
 
   listWorkspaces(): Promise<{ workspaceRoot: string; workspaces: WorkspaceRecord[] }> {
@@ -70,10 +89,16 @@ export const guiApi = {
 
   switchWorkspace(
     workspaceRoot: string,
-  ): Promise<{ workspaceRoot: string; session: SessionRecord; switched: boolean }> {
+    switchTo = true,
+  ): Promise<{
+    workspaceRoot: string;
+    workspaceId: string;
+    session: SessionRecord;
+    switched: boolean;
+  }> {
     return apiFetch("/api/workspace", {
       method: "POST",
-      body: JSON.stringify({ workspaceRoot }),
+      body: JSON.stringify({ workspaceRoot, switchTo }),
     });
   },
 
@@ -84,36 +109,74 @@ export const guiApi = {
     return apiFetch(`/api/fs/dirs${qs ? `?${qs}` : ""}`);
   },
 
-  sendPrompt(text: string, images?: ImageContentBlock[]): Promise<{ ok: boolean; queued: string }> {
-    const payload = images && images.length > 0 ? { text, images } : { text };
+  listWorkspaceFiles(path?: string, sessionId?: string): Promise<WorkspaceFileTreeResponse> {
+    const params = new URLSearchParams();
+    if (path) params.set("path", path);
+    if (sessionId) params.set("sessionId", sessionId);
+    const qs = params.toString();
+    return apiFetch(`/api/files/tree${qs ? `?${qs}` : ""}`);
+  },
+
+  readWorkspaceFile(path: string, sessionId?: string): Promise<WorkspaceFileContentResponse> {
+    const params = new URLSearchParams({ path });
+    if (sessionId) params.set("sessionId", sessionId);
+    return apiFetch(`/api/files/content?${params.toString()}`);
+  },
+
+  getGitDiff(options?: { path?: string; sessionId?: string }): Promise<GitDiffResponse> {
+    const params = new URLSearchParams();
+    if (options?.path) params.set("path", options.path);
+    if (options?.sessionId) params.set("sessionId", options.sessionId);
+    const qs = params.toString();
+    return apiFetch(`/api/git/diff${qs ? `?${qs}` : ""}`);
+  },
+
+  execTerminal(command: string, sessionId?: string): Promise<TerminalExecResponse> {
+    return apiFetch("/api/terminal/exec", {
+      method: "POST",
+      body: JSON.stringify(sessionId ? { command, sessionId } : { command }),
+    });
+  },
+
+  sendPrompt(
+    text: string,
+    images?: ImageContentBlock[],
+    sessionId?: string,
+  ): Promise<{ ok: boolean; queued: string; sessionId: string }> {
+    const payload: Record<string, unknown> = { text };
+    if (images && images.length > 0) payload.images = images;
+    if (sessionId) payload.sessionId = sessionId;
     return apiFetch("/api/prompt", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
 
-  steer(text: string): Promise<{ ok: boolean }> {
+  steer(text: string, sessionId?: string): Promise<{ ok: boolean }> {
     return apiFetch("/api/steer", {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(sessionId ? { text, sessionId } : { text }),
     });
   },
 
-  followUp(text: string): Promise<{ ok: boolean }> {
+  followUp(text: string, sessionId?: string): Promise<{ ok: boolean }> {
     return apiFetch("/api/follow-up", {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(sessionId ? { text, sessionId } : { text }),
     });
   },
 
-  abort(): Promise<{ ok: boolean }> {
-    return apiFetch("/api/abort", { method: "POST" });
+  abort(sessionId?: string): Promise<{ ok: boolean }> {
+    return apiFetch("/api/abort", {
+      method: "POST",
+      body: JSON.stringify(sessionId ? { sessionId } : {}),
+    });
   },
 
-  runCommand(line: string): Promise<{ handled: boolean; output: string[] }> {
+  runCommand(line: string, sessionId?: string): Promise<{ handled: boolean; output: string[] }> {
     return apiFetch("/api/command", {
       method: "POST",
-      body: JSON.stringify({ line }),
+      body: JSON.stringify(sessionId ? { line, sessionId } : { line }),
     });
   },
 
@@ -123,24 +186,37 @@ export const guiApi = {
     return apiFetch(`/api/slash-hints?${params.toString()}`);
   },
 
-  createSession(title?: string): Promise<{ session: SessionRecord }> {
+  createSession(options?: {
+    title?: string;
+    workspaceId?: string;
+    workspaceRoot?: string;
+    useWorktree?: boolean;
+    worktreeBranch?: string;
+    switchTo?: boolean;
+  }): Promise<{ session: SessionRecord }> {
     return apiFetch("/api/sessions", {
       method: "POST",
-      body: JSON.stringify(title ? { title } : {}),
+      body: JSON.stringify(options ?? {}),
     });
   },
 
-  switchSession(sessionId: string): Promise<{ session: SessionRecord }> {
+  switchSession(
+    sessionId: string,
+    options?: { workspaceId?: string; workspaceRoot?: string },
+  ): Promise<{ session: SessionRecord }> {
     return apiFetch("/api/sessions/switch", {
       method: "POST",
-      body: JSON.stringify({ sessionId }),
+      body: JSON.stringify({ sessionId, ...options }),
     });
   },
 
-  forkSession(title?: string): Promise<{ session: SessionRecord }> {
+  forkSession(title?: string, sessionId?: string): Promise<{ session: SessionRecord }> {
+    const payload: Record<string, unknown> = {};
+    if (title) payload.title = title;
+    if (sessionId) payload.sessionId = sessionId;
     return apiFetch("/api/sessions/fork", {
       method: "POST",
-      body: JSON.stringify(title ? { title } : {}),
+      body: JSON.stringify(payload),
     });
   },
 
@@ -152,15 +228,47 @@ export const guiApi = {
     });
   },
 
-  compact(instructions?: string): Promise<{
+  mergeWorktree(
+    sessionId: string,
+    options?: { removeAfterMerge?: boolean; deleteBranch?: boolean },
+  ): Promise<{
+    merged: boolean;
+    branch: string;
+    targetBranch: string | null;
+    summary: string;
+    removed: boolean;
+  }> {
+    return apiFetch("/api/worktrees/merge", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, ...options }),
+    });
+  },
+
+  removeWorktree(
+    sessionId: string,
+    options?: { deleteBranch?: boolean },
+  ): Promise<{ ok: boolean; sessionId: string }> {
+    const qs = options?.deleteBranch ? "?deleteBranch=true" : "";
+    return apiFetch(`/api/worktrees/${encodeURIComponent(sessionId)}${qs}`, {
+      method: "DELETE",
+    });
+  },
+
+  compact(
+    instructions?: string,
+    sessionId?: string,
+  ): Promise<{
     compacted: boolean;
     compactedEntryCount: number;
     summary: string;
     consolidatedMemoryCount?: number;
   }> {
+    const payload: Record<string, unknown> = {};
+    if (instructions) payload.instructions = instructions;
+    if (sessionId) payload.sessionId = sessionId;
     return apiFetch("/api/compact", {
       method: "POST",
-      body: JSON.stringify(instructions ? { instructions } : {}),
+      body: JSON.stringify(payload),
     });
   },
 
@@ -175,24 +283,28 @@ export const guiApi = {
     return apiFetch(`/api/models${qs ? `?${qs}` : ""}`);
   },
 
-  setModel(provider: string, model: string): Promise<{ provider: string; model: string }> {
+  setModel(
+    provider: string,
+    model: string,
+    sessionId?: string,
+  ): Promise<{ provider: string; model: string }> {
     return apiFetch("/api/model", {
       method: "POST",
-      body: JSON.stringify({ provider, model }),
+      body: JSON.stringify(sessionId ? { provider, model, sessionId } : { provider, model }),
     });
   },
 
-  setThinkingLevel(level: ThinkingLevel): Promise<{ level: ThinkingLevel }> {
+  setThinkingLevel(level: ThinkingLevel, sessionId?: string): Promise<{ level: ThinkingLevel }> {
     return apiFetch("/api/thinking", {
       method: "POST",
-      body: JSON.stringify({ level }),
+      body: JSON.stringify(sessionId ? { level, sessionId } : { level }),
     });
   },
 
-  setPermissionMode(mode: PermissionMode): Promise<{ mode: PermissionMode }> {
+  setPermissionMode(mode: PermissionMode, sessionId?: string): Promise<{ mode: PermissionMode }> {
     return apiFetch("/api/permission-mode", {
       method: "POST",
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify(sessionId ? { mode, sessionId } : { mode }),
     });
   },
 
@@ -203,10 +315,14 @@ export const guiApi = {
     });
   },
 
-  toggleSkill(name: string, active: boolean): Promise<{ name: string; active: boolean }> {
+  toggleSkill(
+    name: string,
+    active: boolean,
+    sessionId?: string,
+  ): Promise<{ name: string; active: boolean }> {
     return apiFetch("/api/skills/toggle", {
       method: "POST",
-      body: JSON.stringify({ name, active }),
+      body: JSON.stringify(sessionId ? { name, active, sessionId } : { name, active }),
     });
   },
 
@@ -239,10 +355,31 @@ export const guiApi = {
     });
   },
 
-  resolveApproval(id: string, decision: ToolApprovalDecision): Promise<{ ok: boolean }> {
+  listTemporaryExternalPaths(): Promise<{ paths: string[] }> {
+    return apiFetch("/api/external-paths");
+  },
+
+  addTemporaryExternalPath(path: string): Promise<{ path: string; paths: string[] }> {
+    return apiFetch("/api/external-paths", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+  },
+
+  removeTemporaryExternalPath(path: string): Promise<{ removed: boolean; paths: string[] }> {
+    return apiFetch(`/api/external-paths?path=${encodeURIComponent(path)}`, {
+      method: "DELETE",
+    });
+  },
+
+  resolveApproval(
+    id: string,
+    decision: ToolApprovalDecision,
+    whitelistPath?: string,
+  ): Promise<{ ok: boolean }> {
     return apiFetch(`/api/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify(whitelistPath ? { decision, whitelistPath } : { decision }),
     });
   },
 

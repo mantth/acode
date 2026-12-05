@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentConfig, PermissionsConfig } from "../config/types.js";
 import type { ContextBuilder } from "../context/builder.js";
 import type { ContextCompactor } from "../context/compactor.js";
@@ -17,7 +19,7 @@ import type {
 import type { SkillManager } from "../skills/manager.js";
 import type { SessionRepository } from "../storage/session-repo.js";
 import type { SessionRecord, SqliteStore, WorkspaceRecord } from "../storage/sqlite-store.js";
-import type { ToolRegistry } from "../tools/registry.js";
+import { ToolRegistry } from "../tools/registry.js";
 import { AgentLoop } from "./agent-loop.js";
 import { CheckpointManager, type CheckpointSummary, type UndoResult } from "./checkpoint.js";
 import { AgentEventBus } from "./event-bus.js";
@@ -45,6 +47,7 @@ import {
   type ToolDefinition,
 } from "./types.js";
 import { getSessionScratchDir, type WorkspaceContext } from "./workspace.js";
+import { createGitWorktree, removeGitWorktree } from "./worktree.js";
 
 export interface CreateSessionRuntimeOptions extends CreateRuntimeContainerOptions {
   sessionId?: string;
@@ -106,18 +109,28 @@ export class SessionRuntime implements AgentController {
     this.repo = container.repo;
     this.memory = container.memory;
     this.skills = container.skills;
-    this.toolRegistry = container.toolRegistry;
+    // Clone toolRegistry per SessionRuntime so concurrent sessions sharing a RuntimeContainer
+    // have isolated session-bound subagent tool closures.
+    this.toolRegistry = new ToolRegistry();
+    for (const tool of container.toolRegistry.list()) {
+      this.toolRegistry.register(tool);
+    }
     this.providerRegistry = container.providerRegistry;
     this.pluginHost = container.pluginHost;
     this.mcpManager = container.mcpManager;
     this.contextBuilder = container.contextBuilder;
     this.compactor = container.compactor;
     this.requestPipeline = container.requestPipeline;
-    this.authorizer = new ToolAuthorizer(
-      container.config,
-      container.pluginHost,
-      container.workspace,
-    );
+
+    const initialEffectiveRoot =
+      session.worktreePath && existsSync(session.worktreePath)
+        ? session.worktreePath
+        : container.workspace.workspaceRoot;
+
+    this.authorizer = new ToolAuthorizer(container.config, container.pluginHost, {
+      ...container.workspace,
+      workspaceRoot: initialEffectiveRoot,
+    });
 
     this.activeSession = session;
     this.activeProviderName = session.provider;
@@ -218,12 +231,24 @@ export class SessionRuntime implements AgentController {
     return this.workspace.workspaceRoot;
   }
 
+  getEffectiveWorkspaceRoot(): string {
+    const wt = this.activeSession.worktreePath;
+    if (wt && existsSync(wt)) {
+      return wt;
+    }
+    return this.workspace.workspaceRoot;
+  }
+
   listWorkspaces(limit = 30): WorkspaceRecord[] {
     return this.sqlite.listWorkspaces(limit);
   }
 
   getActiveMessages(): AgentMessage[] {
     return this.repo.getActiveWindow(this.activeSession.sessionId).messages;
+  }
+
+  getBranchMessages(): AgentMessage[] {
+    return this.repo.getBranchMessages(this.activeSession.sessionId);
   }
 
   isRunning(): boolean {
@@ -278,12 +303,29 @@ export class SessionRuntime implements AgentController {
     return this.subAgentManager.listChildSessions(this.activeSession.sessionId, limit);
   }
 
-  createNewSession(title?: string): SessionRecord {
+  createNewSession(
+    title?: string,
+    options?: { useWorktree?: boolean; worktreeBranch?: string },
+  ): SessionRecord {
     this.assertNotRunning("create a new session");
+    let worktreePath: string | null = null;
+    let worktreeBranch: string | null = null;
+    if (options?.useWorktree) {
+      const wt = createGitWorktree({
+        repoRoot: this.workspace.workspaceRoot,
+        worktreesBaseDir: join(this.workspace.workspaceDataDir, "worktrees"),
+        label: title || "session",
+        branch: options.worktreeBranch,
+      });
+      worktreePath = wt.path;
+      worktreeBranch = wt.branch;
+    }
     const session = this.repo.createSession({
       title,
       provider: this.activeProviderName,
       model: this.activeModel,
+      worktreePath,
+      worktreeBranch,
     });
     this.switchActiveSessionInternal(session);
     return session;
@@ -309,8 +351,20 @@ export class SessionRuntime implements AgentController {
     if (sessionId === this.activeSession.sessionId) {
       this.assertNotRunning("delete the active session");
     }
+    const existing = this.repo.getSession(sessionId);
     const deleted = this.repo.deleteSession(sessionId);
     if (!deleted) return false;
+
+    if (existing?.worktreePath) {
+      try {
+        removeGitWorktree(this.workspace.workspaceRoot, existing.worktreePath, {
+          branch: existing.worktreeBranch,
+          deleteBranch: false,
+        });
+      } catch {
+        // Ignore worktree cleanup errors during session delete
+      }
+    }
 
     if (sessionId === this.activeSession.sessionId) {
       const remaining = this.repo.listSessions(50);
@@ -426,6 +480,22 @@ export class SessionRuntime implements AgentController {
 
   getEffectivePermissions(): PermissionsConfig {
     return this.authorizer.getEffectivePermissions();
+  }
+
+  listTemporaryExternalPaths(): string[] {
+    return this.authorizer.listTemporaryExternalPaths();
+  }
+
+  addTemporaryExternalPath(targetPath: string): string {
+    return this.authorizer.addTemporaryExternalPath(targetPath);
+  }
+
+  removeTemporaryExternalPath(targetPath: string): boolean {
+    return this.authorizer.removeTemporaryExternalPath(targetPath);
+  }
+
+  clearTemporaryExternalPaths(): void {
+    this.authorizer.clearTemporaryExternalPaths();
   }
 
   getLocale(): Locale {
@@ -547,6 +617,7 @@ export class SessionRuntime implements AgentController {
     this.activeProviderName = session.provider;
     this.activeModel = session.model;
     this.lastObservedInputTokens = undefined;
+    this.authorizer.setWorkspaceRootOverride(this.getEffectiveWorkspaceRoot());
     this.authorizer.resetSessionApprovals();
     this.activeLoop = this.createLoopForSession(session);
   }
@@ -554,12 +625,16 @@ export class SessionRuntime implements AgentController {
   private createLoopForSession(session: SessionRecord): AgentLoop {
     const sessionId = session.sessionId;
     const workspaceId = this.workspace.workspaceId;
+    const effectiveRoot =
+      session.worktreePath && existsSync(session.worktreePath)
+        ? session.worktreePath
+        : this.workspace.workspaceRoot;
     const scratchDir = getSessionScratchDir(this.workspace, sessionId);
 
     return new AgentLoop({
       sessionId,
       workspaceId,
-      workspaceRoot: this.workspace.workspaceRoot,
+      workspaceRoot: effectiveRoot,
       scratchDir,
       maxInnerSteps: this.config.maxInnerSteps,
       maxToolCallsPerTurn: this.config.maxToolCallsPerTurn,
@@ -609,7 +684,7 @@ export class SessionRuntime implements AgentController {
           if (typeof effectiveArgs.path === "string" && effectiveArgs.path.trim()) {
             this.checkpoints.captureBeforeWrite({
               sessionId,
-              workspaceRoot: this.workspace.workspaceRoot,
+              workspaceRoot: effectiveRoot,
               targetPath: effectiveArgs.path,
               toolName: req.toolName,
             });

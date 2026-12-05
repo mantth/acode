@@ -20,6 +20,8 @@ export interface SessionMetaEntry extends BaseSessionEntry {
   parentSessionId?: string | null;
   depth?: number;
   role?: string;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
 }
 
 export interface MessageEntry extends BaseSessionEntry {

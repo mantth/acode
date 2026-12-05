@@ -289,6 +289,8 @@ export type AgentEvent =
       task: string;
       provider: string;
       model: string;
+      worktreePath?: string;
+      worktreeBranch?: string;
       timestamp: string;
     }
   | {
@@ -300,6 +302,8 @@ export type AgentEvent =
       stopReason: StopReason;
       durationMs: number;
       usage?: TokenUsage;
+      worktreePath?: string;
+      worktreeBranch?: string;
       timestamp: string;
     }
   | {

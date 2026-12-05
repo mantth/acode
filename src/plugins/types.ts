@@ -93,6 +93,7 @@ export interface AgentController {
   getWorkspaceRoot(): string;
   listWorkspaces(limit?: number): WorkspaceRecord[];
   getActiveMessages(): AgentMessage[];
+  getBranchMessages?(): AgentMessage[];
   isRunning(): boolean;
 
   /** Start or queue a user turn (runs Outer + Inner loop) */
@@ -105,7 +106,10 @@ export interface AgentController {
   abort(): void;
 
   /** Session management */
-  createNewSession(title?: string): SessionRecord;
+  createNewSession(
+    title?: string,
+    options?: { useWorktree?: boolean; worktreeBranch?: string },
+  ): SessionRecord;
   listSessions(limit?: number): SessionRecord[];
   listSubAgents(limit?: number): SessionRecord[];
   switchSession(sessionId: string): SessionRecord;
@@ -125,6 +129,10 @@ export interface AgentController {
   getPermissionMode(): PermissionMode;
   setPermissionMode(mode: PermissionMode): void;
   getEffectivePermissions(): PermissionsConfig;
+  listTemporaryExternalPaths?(): string[];
+  addTemporaryExternalPath?(targetPath: string): string;
+  removeTemporaryExternalPath?(targetPath: string): boolean;
+  clearTemporaryExternalPaths?(): void;
   getLocale(): Locale;
   setLocale(locale: Locale): void;
   getProviderDisplayName(provider?: string): string;

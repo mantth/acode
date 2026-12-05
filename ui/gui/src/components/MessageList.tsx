@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GuiMessages } from "../i18n";
 import type {
   AgentMessage,
@@ -11,10 +11,19 @@ import type {
   ToolCallContentBlock,
   ToolResultContentBlock,
 } from "../types";
+import { computeSessionCacheStats } from "../utils/usage";
 import {
+  AcodeLogo,
+  ArrowUpIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloseIcon,
+  EyeIcon,
+  FolderPlusIcon,
   LayersIcon,
+  RefreshIcon,
+  ShieldCheckIcon,
   ShieldIcon,
   SparkleIcon,
   WrenchIcon,
@@ -23,6 +32,7 @@ import { Markdown } from "./Markdown";
 
 interface MessageListProps {
   uiMessages: GuiMessages;
+  sessionId: string;
   messages: AgentMessage[];
   draft: StreamingDraft | null;
   liveTools: LiveToolActivity[];
@@ -30,8 +40,11 @@ interface MessageListProps {
   pendingApprovals: PendingApprovalItem[];
   notices: CommandNotice[];
   isRunning: boolean;
+  hasMoreHistory?: boolean;
+  loadingHistory?: boolean;
+  onLoadMoreHistory?: () => void;
   onStarterPrompt: (prompt: string) => void;
-  onResolveApproval: (id: string, decision: ToolApprovalDecision) => void;
+  onResolveApproval: (id: string, decision: ToolApprovalDecision, whitelistPath?: string) => void;
   onInspectSubAgent: (sessionId: string) => void;
 }
 
@@ -134,6 +147,13 @@ function hasToolCalls(msg: AgentMessage): boolean {
   return msg.role === "assistant" && msg.content.some((b) => b.type === "tool_call");
 }
 
+const MAX_LIVE_PROCESS_ITEMS = 10;
+
+type ProcessTimelineItem =
+  | { kind: "thinking"; key: string; text: string }
+  | { kind: "text"; key: string; text: string }
+  | { kind: "tool_call"; key: string; call: ToolCallContentBlock };
+
 function ToolProcessGroup({
   uiMessages,
   steps,
@@ -150,12 +170,14 @@ function ToolProcessGroup({
   collapsedByDefault: boolean;
 }) {
   const [open, setOpen] = useState(!collapsedByDefault);
+  const [showAllWhileLive, setShowAllWhileLive] = useState(false);
   const prevCollapsedRef = useRef(collapsedByDefault);
   const t = uiMessages.messageList;
 
   useEffect(() => {
     if (!prevCollapsedRef.current && collapsedByDefault) {
       setOpen(false);
+      setShowAllWhileLive(false);
     }
     prevCollapsedRef.current = collapsedByDefault;
   }, [collapsedByDefault]);
@@ -163,20 +185,48 @@ function ToolProcessGroup({
   let totalCalls = 0;
   let errorCount = 0;
   const uniqueNames: string[] = [];
+  const timelineItems: ProcessTimelineItem[] = [];
+
   for (const step of steps) {
-    for (const block of step.content) {
-      if (block.type !== "tool_call") continue;
+    const thinkingBlocks = step.content.filter((b) => b.type === "thinking");
+    const textBlocks = step.content.filter((b) => b.type === "text");
+    const toolCalls = step.content.filter((b): b is ToolCallContentBlock => b.type === "tool_call");
+
+    const fullThinking = thinkingBlocks
+      .map((b) => b.thinking)
+      .filter((txt) => txt.trim().length > 0)
+      .join("\n\n");
+    if (fullThinking.length > 0) {
+      timelineItems.push({ kind: "thinking", key: `${step.id}:thinking`, text: fullThinking });
+    }
+
+    const fullText = textBlocks.map((b) => b.text).join("");
+    if (fullText.trim().length > 0) {
+      timelineItems.push({ kind: "text", key: `${step.id}:text`, text: fullText });
+    }
+
+    for (const call of toolCalls) {
       totalCalls++;
-      if (!uniqueNames.includes(block.name) && uniqueNames.length < 4) {
-        uniqueNames.push(block.name);
+      if (!uniqueNames.includes(call.name) && uniqueNames.length < 4) {
+        uniqueNames.push(call.name);
       }
-      const res = toolResultById.get(block.id);
-      const live = liveToolById.get(block.id);
+      const res = toolResultById.get(call.id);
+      const live = liveToolById.get(call.id);
       if (res?.isError || live?.status === "error") {
         errorCount++;
       }
+      timelineItems.push({ kind: "tool_call", key: call.id, call });
     }
   }
+
+  // While streaming (not yet collapsed by final output), cap visible items to latest 10
+  // to prevent screen flooding. Once collapsed and manually expanded, show all items.
+  const shouldCapLive = !collapsedByDefault && !showAllWhileLive;
+  const hiddenCount =
+    shouldCapLive && timelineItems.length > MAX_LIVE_PROCESS_ITEMS
+      ? timelineItems.length - MAX_LIVE_PROCESS_ITEMS
+      : 0;
+  const displayedItems = hiddenCount > 0 ? timelineItems.slice(hiddenCount) : timelineItems;
 
   return (
     <div className="tool-group">
@@ -190,61 +240,60 @@ function ToolProcessGroup({
 
       {open && (
         <div className="tool-group-body">
-          {steps.map((msg) => {
-            const thinkingBlocks = msg.content.filter((b) => b.type === "thinking");
-            const textBlocks = msg.content.filter((b) => b.type === "text");
-            const toolCalls = msg.content.filter(
-              (b): b is ToolCallContentBlock => b.type === "tool_call",
-            );
-            const fullThinking = thinkingBlocks
-              .map((b) => b.thinking)
-              .filter((txt) => txt.trim().length > 0)
-              .join("\n\n");
-            const fullText = textBlocks.map((b) => b.text).join("");
-
+          {hiddenCount > 0 && (
+            <button
+              type="button"
+              className="tool-group-hidden-hint"
+              onClick={() => setShowAllWhileLive(true)}
+            >
+              {t.earlierStepsHidden(hiddenCount)}
+            </button>
+          )}
+          {displayedItems.map((item) => {
+            if (item.kind === "thinking") {
+              return (
+                <ThinkingBlock
+                  key={item.key}
+                  text={item.text}
+                  streamingLabel={t.thinkingStreaming}
+                  doneLabel={t.thoughtProcess}
+                />
+              );
+            }
+            if (item.kind === "text") {
+              return (
+                <Markdown
+                  key={item.key}
+                  content={item.text}
+                  copyLabel={uiMessages.common.copy}
+                  copiedLabel={uiMessages.common.copied}
+                />
+              );
+            }
+            const call = item.call;
+            const res = toolResultById.get(call.id);
+            const live = liveToolById.get(call.id);
+            const status: "running" | "done" | "error" = res
+              ? res.isError
+                ? "error"
+                : "done"
+              : live
+                ? live.status
+                : isRunning
+                  ? "running"
+                  : "done";
             return (
-              <div key={msg.id} className="tool-group-step">
-                {fullThinking.length > 0 && (
-                  <ThinkingBlock
-                    text={fullThinking}
-                    streamingLabel={t.thinkingStreaming}
-                    doneLabel={t.thoughtProcess}
-                  />
-                )}
-                {fullText.trim().length > 0 && (
-                  <Markdown
-                    content={fullText}
-                    copyLabel={uiMessages.common.copy}
-                    copiedLabel={uiMessages.common.copied}
-                  />
-                )}
-                {toolCalls.map((call) => {
-                  const res = toolResultById.get(call.id);
-                  const live = liveToolById.get(call.id);
-                  const status: "running" | "done" | "error" = res
-                    ? res.isError
-                      ? "error"
-                      : "done"
-                    : live
-                      ? live.status
-                      : isRunning
-                        ? "running"
-                        : "done";
-                  return (
-                    <ToolExecutionCard
-                      key={call.id}
-                      uiMessages={uiMessages}
-                      toolName={call.name}
-                      args={call.arguments}
-                      output={res?.content ?? live?.output}
-                      status={status}
-                      durationMs={live?.durationMs}
-                      truncated={res?.truncated ?? live?.truncated}
-                      artifactPath={res?.artifactPath ?? live?.artifactPath}
-                    />
-                  );
-                })}
-              </div>
+              <ToolExecutionCard
+                key={item.key}
+                uiMessages={uiMessages}
+                toolName={call.name}
+                args={call.arguments}
+                output={res?.content ?? live?.output}
+                status={status}
+                durationMs={live?.durationMs}
+                truncated={res?.truncated ?? live?.truncated}
+                artifactPath={res?.artifactPath ?? live?.artifactPath}
+              />
             );
           })}
         </div>
@@ -300,6 +349,7 @@ function buildRenderSegments(
 
 export function MessageList({
   uiMessages,
+  sessionId,
   messages,
   draft,
   liveTools,
@@ -307,11 +357,20 @@ export function MessageList({
   pendingApprovals,
   notices,
   isRunning,
+  hasMoreHistory = false,
+  loadingHistory = false,
+  onLoadMoreHistory,
   onStarterPrompt,
   onResolveApproval,
   onInspectSubAgent,
 }: MessageListProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const prevFirstMsgIdRef = useRef<string | undefined>(undefined);
+  const prevLastMsgIdRef = useRef<string | undefined>(undefined);
+  const prevSessionIdRef = useRef<string>(sessionId);
+  const skipNextAutoScrollRef = useRef(false);
   const t = uiMessages.messageList;
 
   // Build map from toolCallId -> ToolResultContentBlock across persisted tool messages
@@ -333,6 +392,8 @@ export function MessageList({
     [messages],
   );
 
+  const cacheStats = useMemo(() => computeSessionCacheStats(messages), [messages]);
+
   const liveToolById = useMemo(() => {
     const map = new Map<string, LiveToolActivity>();
     for (const lt of liveTools) {
@@ -352,7 +413,9 @@ export function MessageList({
         }
       }
     }
-    return liveTools.filter((lt) => !renderedToolCallIds.has(lt.toolCallId));
+    return liveTools
+      .filter((lt) => !renderedToolCallIds.has(lt.toolCallId))
+      .slice(-MAX_LIVE_PROCESS_ITEMS);
   }, [liveTools, visibleMessages]);
 
   const hasDraftText = Boolean(draft && draft.text.trim().length > 0);
@@ -367,13 +430,46 @@ export function MessageList({
     notices.length === 0 &&
     pendingApprovals.length === 0;
 
+  const firstMessageId = messages[0]?.id;
+  const lastMessageId = messages[messages.length - 1]?.id;
+
+  // Preserve viewport scroll offset when older history messages are prepended at the top
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const sameSession = prevSessionIdRef.current === sessionId;
+    const didPrepend =
+      sameSession &&
+      Boolean(prevFirstMsgIdRef.current) &&
+      firstMessageId !== prevFirstMsgIdRef.current &&
+      lastMessageId === prevLastMsgIdRef.current;
+
+    if (didPrepend && el && prependAnchorRef.current) {
+      const delta = el.scrollHeight - prependAnchorRef.current.scrollHeight;
+      el.scrollTop = prependAnchorRef.current.scrollTop + delta;
+      prependAnchorRef.current = null;
+      skipNextAutoScrollRef.current = true;
+    } else if (!sameSession) {
+      prependAnchorRef.current = null;
+      skipNextAutoScrollRef.current = false;
+    }
+
+    prevSessionIdRef.current = sessionId;
+    prevFirstMsgIdRef.current = firstMessageId;
+    prevLastMsgIdRef.current = lastMessageId;
+  }, [sessionId, firstMessageId, lastMessageId]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: coalesce scroll updates via rAF on live stream updates
   useEffect(() => {
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false;
+      return;
+    }
     const frameId = requestAnimationFrame(() => {
       bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
     });
     return () => cancelAnimationFrame(frameId);
   }, [
+    sessionId,
     visibleMessages.length,
     draft?.text.length,
     draft?.thinking.length,
@@ -382,11 +478,31 @@ export function MessageList({
     notices.length,
   ]);
 
+  const triggerLoadMore = () => {
+    if (!hasMoreHistory || loadingHistory || !onLoadMoreHistory) return;
+    const el = scrollRef.current;
+    if (el) {
+      prependAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+      };
+    }
+    onLoadMoreHistory();
+  };
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (el.scrollTop < 100 && hasMoreHistory && !loadingHistory) {
+      triggerLoadMore();
+    }
+  };
+
   return (
-    <div className="messages-scroll">
+    <div ref={scrollRef} className="messages-scroll" onScroll={handleScroll}>
       {isEmpty ? (
         <div className="welcome-state">
-          <div className="welcome-badge">ac</div>
+          <AcodeLogo size={48} className="welcome-logo" />
           <h1 className="welcome-title">acode</h1>
           <p className="welcome-sub">
             {t.welcomeSubtitlePrefix}
@@ -409,6 +525,24 @@ export function MessageList({
         </div>
       ) : (
         <div className="messages-column">
+          {hasMoreHistory && (
+            <div className="history-load-bar">
+              <button
+                type="button"
+                className="icon-btn compact-icon-btn"
+                title={loadingHistory ? t.loadingOlderHistory : t.loadOlderHistoryTitle}
+                aria-label={loadingHistory ? t.loadingOlderHistory : t.loadOlderHistoryTitle}
+                disabled={loadingHistory}
+                onClick={triggerLoadMore}
+              >
+                {loadingHistory ? (
+                  <RefreshIcon size={14} className="spin-icon" />
+                ) : (
+                  <ArrowUpIcon size={14} />
+                )}
+              </button>
+            </div>
+          )}
           {segments.map((seg) => {
             if (seg.kind === "tool_group") {
               return (
@@ -461,6 +595,14 @@ export function MessageList({
               .join("\n\n");
             const fullText = textBlocks.map((b) => b.text).join("");
 
+            const turnCache = cacheStats.byAssistantMessageId.get(msg.id);
+            const cachePillClass =
+              turnCache && turnCache.hitRate >= 0.5
+                ? "pill success"
+                : turnCache && turnCache.hitRate > 0
+                  ? "pill accent"
+                  : "pill";
+
             return (
               <div key={msg.id} className="msg-assistant">
                 <div className="msg-meta">
@@ -471,6 +613,20 @@ export function MessageList({
                         msg.usage.inputTokens.toLocaleString(),
                         msg.usage.outputTokens.toLocaleString(),
                       )}
+                    </span>
+                  )}
+                  {turnCache && (
+                    <span
+                      className={`${cachePillClass} mono`}
+                      title={t.cacheHitTooltip(
+                        turnCache.cacheReadTokens.toLocaleString(),
+                        turnCache.totalPromptTokens.toLocaleString(),
+                        turnCache.cacheWriteTokens > 0
+                          ? turnCache.cacheWriteTokens.toLocaleString()
+                          : undefined,
+                      )}
+                    >
+                      {t.cacheHitBadge(turnCache.hitRateLabel)}
                     </span>
                   )}
                 </div>
@@ -572,10 +728,12 @@ export function MessageList({
               </div>
               <button
                 type="button"
-                className="btn"
+                className="btn icon-only-btn"
+                title={t.inspect}
+                aria-label={t.inspect}
                 onClick={() => onInspectSubAgent(sub.subSessionId)}
               >
-                {t.inspect}
+                <EyeIcon size={14} />
               </button>
             </div>
           ))}
@@ -622,24 +780,48 @@ export function MessageList({
               <div className="approval-actions">
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary icon-only-btn"
+                  title={t.allowOnce}
+                  aria-label={t.allowOnce}
                   onClick={() => onResolveApproval(item.id, "allow")}
                 >
-                  {t.allowOnce}
+                  <CheckIcon size={14} />
                 </button>
                 <button
                   type="button"
-                  className="btn btn-success"
+                  className="btn btn-success icon-only-btn"
+                  title={t.allowSession}
+                  aria-label={t.allowSession}
                   onClick={() => onResolveApproval(item.id, "allow_session")}
                 >
-                  {t.allowSession}
+                  <ShieldCheckIcon size={14} />
                 </button>
+                {item.request.reason?.startsWith("Outside workspace") &&
+                  typeof item.request.args.path === "string" &&
+                  item.request.args.path.trim().length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-success icon-only-btn"
+                      title={`${t.allowAndWhitelistDir}: ${item.request.args.path}`}
+                      aria-label={t.allowAndWhitelistDir}
+                      onClick={() => {
+                        const raw = String(item.request.args.path ?? "").trim();
+                        if (raw) {
+                          onResolveApproval(item.id, "allow_session", raw);
+                        }
+                      }}
+                    >
+                      <FolderPlusIcon size={14} />
+                    </button>
+                  )}
                 <button
                   type="button"
-                  className="btn btn-danger"
+                  className="btn btn-danger icon-only-btn"
+                  title={t.deny}
+                  aria-label={t.deny}
                   onClick={() => onResolveApproval(item.id, "deny")}
                 >
-                  {t.deny}
+                  <CloseIcon size={14} />
                 </button>
               </div>
             </div>

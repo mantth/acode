@@ -9,11 +9,16 @@ import {
 import type { SkillManager } from "../skills/manager.js";
 import { evaluateTokenBudget, type TokenBudgetSummary } from "./token-budget.js";
 
-export const DEFAULT_SYSTEM_PROMPT = `You are acode, a capable general-purpose AI agent running inside the user's workspace.
+export const DEFAULT_SYSTEM_PROMPT = `You are acode, a lightweight coding agent running inside the user's workspace.
 - Use available tools carefully and verify changes before claiming completion.
 - Keep responses concise, accurate, and well-structured.
 - When you discover durable project conventions, user preferences, or critical architectural decisions, consider persisting them via memory_save so future turns/sessions benefit.
-- Never fabricate file contents or command outputs; inspect them with tools first.`;
+- Never fabricate file contents or command outputs; inspect them with tools first.
+- When running inside the OS sandbox, shell commands (bash / bash_bg_start) are strictly confined to the workspace and WILL BE BLOCKED from reading or accessing files/directories outside the workspace. To read, search, or modify content outside the workspace, ALWAYS use the built-in file tools (read, grep, glob, write, edit) directly with the external path (after user approval or via the temporary external whitelist) instead of bash commands.`;
+
+export const SANDBOX_RUNTIME_GUIDANCE = `## OS Sandbox External Access Policy
+- The OS sandbox is currently active for shell execution (\`bash\`, \`bash_bg_start\`). Shell commands cannot read or access files outside the workspace root and will be intercepted/blocked.
+- To read, list, search, or edit files/directories outside the workspace, ALWAYS use the built-in file tools (\`read\`, \`glob\`, \`grep\`, \`write\`, \`edit\`) directly with the target path rather than \`bash\` commands (\`cat\`, \`ls\`, \`find\`, \`rg\`, etc.).`;
 
 export interface BuiltContext {
   systemPrompt: string;
@@ -82,6 +87,11 @@ export class ContextBuilder {
   build(input: BuildContextInput): BuiltContext {
     const baseSystem = input.config.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
     const systemSegments: Array<{ text: string; cacheable?: boolean }> = [];
+
+    // 0. Explicit OS sandbox external-access guidance when sandbox is active
+    if (input.config.sandbox && input.config.sandbox.mode !== "off") {
+      systemSegments.push({ text: SANDBOX_RUNTIME_GUIDANCE, cacheable: true });
+    }
 
     // 1. Cacheable workspace/global instructions (AGENTS.md / CLAUDE.md)
     if (input.config.memory.loadWorkspaceInstructions) {

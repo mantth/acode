@@ -1,4 +1,5 @@
-import { memo, type ReactNode, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
+import { highlightToNodes } from "../utils/highlight";
 import { CheckIcon, CopyIcon } from "./Icons";
 
 interface CodeBlockProps {
@@ -10,6 +11,7 @@ interface CodeBlockProps {
 
 function CodeBlock({ lang, code, copyLabel, copiedLabel }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const highlighted = useMemo(() => highlightToNodes(code, lang), [code, lang]);
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
@@ -21,14 +23,19 @@ function CodeBlock({ lang, code, copyLabel, copiedLabel }: CodeBlockProps) {
   return (
     <div className="md-codeblock">
       <div className="md-codeblock-header">
-        <span className="md-codeblock-lang">{lang || "text"}</span>
-        <button type="button" className="icon-text-btn" onClick={handleCopy}>
+        <span className="md-codeblock-lang">{lang || highlighted.language || "text"}</span>
+        <button
+          type="button"
+          className="icon-btn compact-icon-btn"
+          title={copied ? copiedLabel : copyLabel}
+          aria-label={copied ? copiedLabel : copyLabel}
+          onClick={handleCopy}
+        >
           {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-          <span>{copied ? copiedLabel : copyLabel}</span>
         </button>
       </div>
-      <pre className="md-pre">
-        <code>{code}</code>
+      <pre className="md-pre hljs">
+        <code>{highlighted.nodes}</code>
       </pre>
     </div>
   );

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { guiApi } from "./api/client";
 import { Composer } from "./components/Composer";
-import { MonitorIcon, MoonIcon, PanelLeftIcon, PanelRightIcon, SunIcon } from "./components/Icons";
+import {
+  AcodeLogo,
+  CloseIcon,
+  MonitorIcon,
+  MoonIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  SunIcon,
+} from "./components/Icons";
 import { Inspector } from "./components/Inspector";
 import { MessageList } from "./components/MessageList";
 import { Sidebar } from "./components/Sidebar";
@@ -73,22 +81,31 @@ export function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
 
   const [snapshot, setSnapshot] = useState<GuiStateSnapshot | null>(null);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [connected, setConnected] = useState(false);
 
   const [composerValue, setComposerValue] = useState("");
-  const [draft, setDraft] = useState<StreamingDraft | null>(null);
-  const [liveTools, setLiveTools] = useState<LiveToolActivity[]>([]);
-  const [liveSubAgents, setLiveSubAgents] = useState<LiveSubAgentActivity[]>([]);
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, StreamingDraft>>({});
+  const [liveToolsBySession, setLiveToolsBySession] = useState<Record<string, LiveToolActivity[]>>(
+    {},
+  );
+  const [liveSubAgentsBySession, setLiveSubAgentsBySession] = useState<
+    Record<string, LiveSubAgentActivity[]>
+  >({});
+  const [runningSessionIds, setRunningSessionIds] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [notices, setNotices] = useState<CommandNotice[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
+  const activeSessionIdRef = useRef<string>("");
+  const loadingHistoryRef = useRef(false);
   const uiMessages = getGuiMessages(locale);
 
   // Apply theme preference & react to OS theme changes
@@ -119,9 +136,35 @@ export function App() {
   const refreshState = useCallback(async () => {
     try {
       const next = await guiApi.getState();
-      setSnapshot(next);
+      activeSessionIdRef.current = next.session.sessionId;
+      setSnapshot((prev) => {
+        // If staying on the same session and user already loaded older history, preserve the older prefix
+        if (
+          prev &&
+          prev.session.sessionId === next.session.sessionId &&
+          prev.messages.length > next.messages.length
+        ) {
+          const nextIds = new Set(next.messages.map((m) => m.id));
+          const olderPrefix = prev.messages.filter((m) => !nextIds.has(m.id));
+          if (olderPrefix.length > 0) {
+            const merged = [...olderPrefix, ...next.messages];
+            return {
+              ...next,
+              messages: merged,
+              hasMoreHistory:
+                typeof next.totalMessages === "number"
+                  ? merged.length < next.totalMessages
+                  : Boolean(prev.hasMoreHistory),
+            };
+          }
+        }
+        return next;
+      });
       setMemories(next.memories);
       setPendingApprovals(next.pendingApprovals);
+      setRunningSessionIds(
+        next.runningSessionIds ?? (next.isRunning ? [next.session.sessionId] : []),
+      );
 
       if (!initialLocaleSyncedRef.current) {
         initialLocaleSyncedRef.current = true;
@@ -136,10 +179,28 @@ export function App() {
         saveStoredLocale(next.locale);
       }
 
-      if (!next.isRunning) {
-        setDraft(null);
-        setLiveTools([]);
-        setLiveSubAgents([]);
+      // Clean up live state for sessions that are no longer running
+      const runningSet = new Set(next.runningSessionIds ?? []);
+      if (!next.isRunning && !runningSet.has(next.session.sessionId)) {
+        const sid = next.session.sessionId;
+        setDraftsBySession((prev) => {
+          if (!(sid in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[sid];
+          return copy;
+        });
+        setLiveToolsBySession((prev) => {
+          if (!(sid in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[sid];
+          return copy;
+        });
+        setLiveSubAgentsBySession((prev) => {
+          if (!(sid in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[sid];
+          return copy;
+        });
       }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -162,10 +223,11 @@ export function App() {
     void refreshState();
   }, [refreshState]);
 
-  // Live SSE event stream (batches token deltas every ~50ms to reduce React & Markdown churn)
+  // Live SSE event stream — tracks per-session drafts, tools, and sub-agents concurrently
   useEffect(() => {
     const DRAFT_FLUSH_MS = 50;
-    let draftBuffer: StreamingDraft | null = null;
+    const draftBuffers = new Map<string, StreamingDraft>();
+    const dirtyDraftSessions = new Set<string>();
     let draftFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearDraftFlushTimer = () => {
@@ -175,156 +237,238 @@ export function App() {
       }
     };
 
-    const scheduleDraftFlush = () => {
+    const scheduleDraftFlush = (sessionId: string) => {
+      dirtyDraftSessions.add(sessionId);
       if (draftFlushTimer !== null) return;
       draftFlushTimer = setTimeout(() => {
         draftFlushTimer = null;
-        if (draftBuffer) {
-          setDraft({ ...draftBuffer });
+        if (dirtyDraftSessions.size === 0) return;
+        const updates: Record<string, StreamingDraft> = {};
+        for (const sid of dirtyDraftSessions) {
+          const buf = draftBuffers.get(sid);
+          if (buf) {
+            updates[sid] = { ...buf };
+          }
+        }
+        dirtyDraftSessions.clear();
+        if (Object.keys(updates).length > 0) {
+          setDraftsBySession((prev) => ({ ...prev, ...updates }));
         }
       }, DRAFT_FLUSH_MS);
     };
 
     const handleAgentEvent = (event: AgentEvent) => {
+      const sid = event.sessionId;
       switch (event.type) {
         case "agent_start":
-          setSnapshot((prev) => (prev ? { ...prev, isRunning: true } : prev));
-          setErrorBanner(null);
+          setRunningSessionIds((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
+          setSnapshot((prev) =>
+            prev && prev.session.sessionId === sid ? { ...prev, isRunning: true } : prev,
+          );
+          if (activeSessionIdRef.current === sid) {
+            setErrorBanner(null);
+          }
           break;
 
         case "turn_start":
           setSnapshot((prev) => {
-            if (!prev || prev.session.sessionId !== event.sessionId) return prev;
+            if (!prev || prev.session.sessionId !== sid) return prev;
             if (prev.messages.some((m) => m.id === event.input.id)) return prev;
             return { ...prev, messages: [...prev.messages, event.input] };
           });
           break;
 
-        case "message_start":
-          clearDraftFlushTimer();
-          draftBuffer = {
+        case "message_start": {
+          const fresh: StreamingDraft = {
             messageId: event.messageId,
             provider: event.provider,
             model: event.model,
             thinking: "",
             text: "",
           };
-          setDraft({ ...draftBuffer });
+          draftBuffers.set(sid, fresh);
+          dirtyDraftSessions.delete(sid);
+          setDraftsBySession((prev) => ({ ...prev, [sid]: { ...fresh } }));
           break;
+        }
 
-        case "thinking_delta":
-          if (draftBuffer && draftBuffer.messageId === event.messageId) {
-            draftBuffer.thinking += event.delta;
-            scheduleDraftFlush();
+        case "thinking_delta": {
+          const buf = draftBuffers.get(sid);
+          if (buf && buf.messageId === event.messageId) {
+            buf.thinking += event.delta;
+            scheduleDraftFlush(sid);
           }
           break;
+        }
 
-        case "message_delta":
-          if (draftBuffer && draftBuffer.messageId === event.messageId) {
-            draftBuffer.text += event.delta;
-            scheduleDraftFlush();
+        case "message_delta": {
+          const buf = draftBuffers.get(sid);
+          if (buf && buf.messageId === event.messageId) {
+            buf.text += event.delta;
+            scheduleDraftFlush(sid);
           }
           break;
+        }
 
         case "message_end":
-          clearDraftFlushTimer();
-          draftBuffer = null;
-          setDraft(null);
+          draftBuffers.delete(sid);
+          dirtyDraftSessions.delete(sid);
+          setDraftsBySession((prev) => {
+            if (!(sid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[sid];
+            return copy;
+          });
           setSnapshot((prev) => {
-            if (!prev || prev.session.sessionId !== event.sessionId) return prev;
+            if (!prev || prev.session.sessionId !== sid) return prev;
             if (prev.messages.some((m) => m.id === event.message.id)) return prev;
             return { ...prev, messages: [...prev.messages, event.message] };
           });
           break;
 
         case "tool_start":
-          setLiveTools((prev) => [
-            ...prev.filter((t) => t.toolCallId !== event.toolCallId),
-            {
-              toolCallId: event.toolCallId,
-              toolName: event.toolName,
-              args: event.args,
-              status: "running",
-              output: "",
-            },
-          ]);
+          setLiveToolsBySession((prev) => {
+            const list = prev[sid] ?? [];
+            return {
+              ...prev,
+              [sid]: [
+                ...list.filter((t) => t.toolCallId !== event.toolCallId),
+                {
+                  toolCallId: event.toolCallId,
+                  toolName: event.toolName,
+                  args: event.args,
+                  status: "running",
+                  output: "",
+                },
+              ],
+            };
+          });
           break;
 
         case "tool_update":
-          setLiveTools((prev) =>
-            prev.map((t) => {
-              if (t.toolCallId !== event.toolCallId) return t;
-              const MAX_LIVE_OUTPUT = 64 * 1024;
-              if (t.output.length >= MAX_LIVE_OUTPUT) return t;
-              const remaining = MAX_LIVE_OUTPUT - t.output.length;
-              const chunk =
-                event.chunk.length <= remaining ? event.chunk : event.chunk.slice(0, remaining);
-              return { ...t, output: t.output + chunk };
-            }),
-          );
+          setLiveToolsBySession((prev) => {
+            const list = prev[sid];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [sid]: list.map((t) => {
+                if (t.toolCallId !== event.toolCallId) return t;
+                const MAX_LIVE_OUTPUT = 64 * 1024;
+                if (t.output.length >= MAX_LIVE_OUTPUT) return t;
+                const remaining = MAX_LIVE_OUTPUT - t.output.length;
+                const chunk =
+                  event.chunk.length <= remaining ? event.chunk : event.chunk.slice(0, remaining);
+                return { ...t, output: t.output + chunk };
+              }),
+            };
+          });
           break;
 
         case "tool_end":
-          setLiveTools((prev) =>
-            prev.map((t) =>
-              t.toolCallId === event.toolCallId
-                ? {
-                    ...t,
-                    status: event.result.isError ? "error" : "done",
-                    output: event.result.content,
-                    durationMs: event.durationMs,
-                    truncated: event.result.truncated,
-                    artifactPath: event.result.artifactPath,
-                  }
-                : t,
-            ),
-          );
+          setLiveToolsBySession((prev) => {
+            const list = prev[sid];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [sid]: list.map((t) =>
+                t.toolCallId === event.toolCallId
+                  ? {
+                      ...t,
+                      status: event.result.isError ? "error" : "done",
+                      output: event.result.content,
+                      durationMs: event.durationMs,
+                      truncated: event.result.truncated,
+                      artifactPath: event.result.artifactPath,
+                    }
+                  : t,
+              ),
+            };
+          });
           break;
 
         case "subagent_start":
-          setLiveSubAgents((prev) => [
-            ...prev.filter((s) => s.subSessionId !== event.subSessionId),
-            {
-              subSessionId: event.subSessionId,
-              role: event.role,
-              depth: event.depth,
-              task: event.task,
-              provider: event.provider,
-              model: event.model,
-              status: "running",
-            },
-          ]);
+          setLiveSubAgentsBySession((prev) => {
+            const list = prev[sid] ?? [];
+            return {
+              ...prev,
+              [sid]: [
+                ...list.filter((s) => s.subSessionId !== event.subSessionId),
+                {
+                  subSessionId: event.subSessionId,
+                  role: event.role,
+                  depth: event.depth,
+                  task: event.task,
+                  provider: event.provider,
+                  model: event.model,
+                  status: "running",
+                  worktreePath: event.worktreePath,
+                  worktreeBranch: event.worktreeBranch,
+                },
+              ],
+            };
+          });
           break;
 
         case "subagent_end":
-          setLiveSubAgents((prev) =>
-            prev.map((s) =>
-              s.subSessionId === event.subSessionId
-                ? {
-                    ...s,
-                    status: "done",
-                    stopReason: event.stopReason,
-                    durationMs: event.durationMs,
-                  }
-                : s,
-            ),
-          );
+          setLiveSubAgentsBySession((prev) => {
+            const list = prev[sid];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [sid]: list.map((s) =>
+                s.subSessionId === event.subSessionId
+                  ? {
+                      ...s,
+                      status: "done",
+                      stopReason: event.stopReason,
+                      durationMs: event.durationMs,
+                      worktreePath: event.worktreePath ?? s.worktreePath,
+                      worktreeBranch: event.worktreeBranch ?? s.worktreeBranch,
+                    }
+                  : s,
+              ),
+            };
+          });
           break;
 
         case "todo_updated":
-          setSnapshot((prev) => (prev ? { ...prev, todos: event.items } : prev));
+          setSnapshot((prev) =>
+            prev && prev.session.sessionId === sid ? { ...prev, todos: event.items } : prev,
+          );
           break;
 
         case "agent_end":
-          clearDraftFlushTimer();
-          draftBuffer = null;
-          setSnapshot((prev) => (prev ? { ...prev, isRunning: false } : prev));
-          setDraft(null);
+          draftBuffers.delete(sid);
+          dirtyDraftSessions.delete(sid);
+          setRunningSessionIds((prev) => prev.filter((id) => id !== sid));
+          setDraftsBySession((prev) => {
+            if (!(sid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[sid];
+            return copy;
+          });
+          setLiveToolsBySession((prev) => {
+            if (!(sid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[sid];
+            return copy;
+          });
+          setLiveSubAgentsBySession((prev) => {
+            if (!(sid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[sid];
+            return copy;
+          });
+          setSnapshot((prev) =>
+            prev && prev.session.sessionId === sid ? { ...prev, isRunning: false } : prev,
+          );
           void refreshState();
           break;
 
         case "error":
-          setErrorBanner(event.error);
+          if (activeSessionIdRef.current === sid) {
+            setErrorBanner(event.error);
+          }
           break;
 
         default:
@@ -357,6 +501,19 @@ export function App() {
     };
   }, [refreshState]);
 
+  const activeSessionId = snapshot?.session.sessionId ?? "";
+  const activeDraft = activeSessionId ? (draftsBySession[activeSessionId] ?? null) : null;
+  const activeLiveTools = activeSessionId ? (liveToolsBySession[activeSessionId] ?? []) : [];
+  const activeLiveSubAgents = activeSessionId
+    ? (liveSubAgentsBySession[activeSessionId] ?? [])
+    : [];
+  const activeIsRunning = Boolean(
+    snapshot?.isRunning || (activeSessionId && runningSessionIds.includes(activeSessionId)),
+  );
+  const activePendingApprovals = pendingApprovals.filter(
+    (item) => !activeSessionId || item.request.sessionId === activeSessionId,
+  );
+
   const handleSelectLocale = async (nextLocale: Locale) => {
     setLocale(nextLocale);
     saveStoredLocale(nextLocale);
@@ -369,9 +526,10 @@ export function App() {
 
   const handleSend = async (text: string, images?: ImageContentBlock[]) => {
     setErrorBanner(null);
+    const sid = activeSessionId || undefined;
     try {
       if (text.startsWith("/")) {
-        const res = await guiApi.runCommand(text);
+        const res = await guiApi.runCommand(text, sid);
         setNotices((prev) => [
           ...prev,
           {
@@ -388,9 +546,11 @@ export function App() {
         return;
       }
       setNotices([]);
-      setLiveTools([]);
-      setLiveSubAgents([]);
-      await guiApi.sendPrompt(text, images);
+      if (sid) {
+        setLiveToolsBySession((prev) => ({ ...prev, [sid]: [] }));
+        setLiveSubAgentsBySession((prev) => ({ ...prev, [sid]: [] }));
+      }
+      await guiApi.sendPrompt(text, images, sid);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -398,7 +558,7 @@ export function App() {
 
   const handleSteer = async (text: string) => {
     try {
-      await guiApi.steer(text);
+      await guiApi.steer(text, activeSessionId || undefined);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -406,7 +566,7 @@ export function App() {
 
   const handleFollowUp = async (text: string) => {
     try {
-      await guiApi.followUp(text);
+      await guiApi.followUp(text, activeSessionId || undefined);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -414,32 +574,32 @@ export function App() {
 
   const handleAbort = async () => {
     try {
-      await guiApi.abort();
+      await guiApi.abort(activeSessionId || undefined);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleCreateSession = async () => {
+  const handleCreateSession = async (options?: {
+    workspaceId?: string;
+    workspaceRoot?: string;
+    useWorktree?: boolean;
+  }) => {
     try {
       setNotices([]);
-      setDraft(null);
-      setLiveTools([]);
-      setLiveSubAgents([]);
-      await guiApi.createSession();
+      setErrorBanner(null);
+      await guiApi.createSession(options);
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleSwitchSession = async (sessionId: string) => {
+  const handleSwitchSession = async (sessionId: string, workspaceId?: string) => {
     try {
       setNotices([]);
-      setDraft(null);
-      setLiveTools([]);
-      setLiveSubAgents([]);
-      await guiApi.switchSession(sessionId);
+      setErrorBanner(null);
+      await guiApi.switchSession(sessionId, workspaceId ? { workspaceId } : undefined);
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -449,7 +609,42 @@ export function App() {
   const handleForkSession = async () => {
     try {
       setNotices([]);
-      await guiApi.forkSession();
+      await guiApi.forkSession(undefined, activeSessionId || undefined);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleMergeWorktree = async (sessionId: string, removeAfterMerge: boolean) => {
+    setErrorBanner(null);
+    try {
+      const res = await guiApi.mergeWorktree(sessionId, {
+        removeAfterMerge,
+        deleteBranch: removeAfterMerge,
+      });
+      setNotices((prev) => [
+        ...prev,
+        {
+          id: `wt-merge-${Date.now()}`,
+          command: `git merge ${res.branch}`,
+          lines: [
+            uiMessages.inspector.worktreeMergedNotice(res.branch, res.targetBranch ?? "HEAD"),
+            res.summary,
+          ],
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveWorktree = async (sessionId: string) => {
+    setErrorBanner(null);
+    try {
+      await guiApi.removeWorktree(sessionId, { deleteBranch: true });
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -458,7 +653,7 @@ export function App() {
 
   const handleSelectModel = async (provider: string, model: string) => {
     try {
-      await guiApi.setModel(provider, model);
+      await guiApi.setModel(provider, model, activeSessionId || undefined);
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -467,7 +662,7 @@ export function App() {
 
   const handleSelectThinking = async (level: ThinkingLevel) => {
     try {
-      await guiApi.setThinkingLevel(level);
+      await guiApi.setThinkingLevel(level, activeSessionId || undefined);
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -476,7 +671,7 @@ export function App() {
 
   const handleSelectPermissionMode = async (mode: PermissionMode) => {
     try {
-      await guiApi.setPermissionMode(mode);
+      await guiApi.setPermissionMode(mode, activeSessionId || undefined);
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -485,7 +680,7 @@ export function App() {
 
   const handleToggleSkill = async (name: string, active: boolean) => {
     try {
-      await guiApi.toggleSkill(name, active);
+      await guiApi.toggleSkill(name, active, activeSessionId || undefined);
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -524,10 +719,67 @@ export function App() {
     }
   };
 
-  const handleResolveApproval = async (id: string, decision: ToolApprovalDecision) => {
+  const handleLoadMoreHistory = useCallback(async () => {
+    if (loadingHistoryRef.current) return;
+    if (!snapshot?.hasMoreHistory || snapshot.messages.length === 0) return;
+    const sid = snapshot.session.sessionId;
+    const oldestId = snapshot.messages[0]?.id;
+    if (!oldestId) return;
+
+    loadingHistoryRef.current = true;
+    setLoadingHistory(true);
     try {
-      await guiApi.resolveApproval(id, decision);
+      const res = await guiApi.getOlderMessages(sid, oldestId, 40);
+      setSnapshot((prev) => {
+        if (!prev || prev.session.sessionId !== sid) return prev;
+        const existingIds = new Set(prev.messages.map((m) => m.id));
+        const freshOlder = res.messages.filter((m) => !existingIds.has(m.id));
+        return {
+          ...prev,
+          messages: [...freshOlder, ...prev.messages],
+          hasMoreHistory: res.hasMore && freshOlder.length > 0,
+          totalMessages: res.totalMessages,
+        };
+      });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      loadingHistoryRef.current = false;
+      setLoadingHistory(false);
+    }
+  }, [snapshot]);
+
+  const handleResolveApproval = async (
+    id: string,
+    decision: ToolApprovalDecision,
+    whitelistPath?: string,
+  ) => {
+    try {
+      await guiApi.resolveApproval(id, decision, whitelistPath);
       setPendingApprovals((prev) => prev.filter((item) => item.id !== id));
+      if (whitelistPath) {
+        await refreshState();
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAddExternalPath = async (targetPath: string) => {
+    setErrorBanner(null);
+    try {
+      await guiApi.addTemporaryExternalPath(targetPath);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveExternalPath = async (targetPath: string) => {
+    setErrorBanner(null);
+    try {
+      await guiApi.removeTemporaryExternalPath(targetPath);
+      await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -536,7 +788,7 @@ export function App() {
   const handleCompact = async () => {
     setCompacting(true);
     try {
-      const res = await guiApi.compact();
+      const res = await guiApi.compact(undefined, activeSessionId || undefined);
       setNotices((prev) => [
         ...prev,
         {
@@ -561,7 +813,7 @@ export function App() {
   const session = snapshot?.session;
   const statusClass = !connected
     ? "status-dot disconnected"
-    : snapshot?.isRunning
+    : activeIsRunning
       ? "status-dot running"
       : "status-dot";
 
@@ -579,7 +831,7 @@ export function App() {
           </button>
 
           <div className="brand">
-            <span className="brand-mark">ac</span>
+            <AcodeLogo size={22} />
             <span>acode</span>
           </div>
 
@@ -589,13 +841,11 @@ export function App() {
               workspaceRoot={snapshot.workspaceRoot}
               workspaces={snapshot.workspaces}
               canSwitch={snapshot.canSwitchWorkspace}
-              isRunning={snapshot.isRunning}
+              activeWorktreeBranch={snapshot.session.worktreeBranch}
+              modalOpen={projectModalOpen}
+              onModalOpenChange={setProjectModalOpen}
               onSwitchWorkspace={async (targetPath) => {
                 await guiApi.switchWorkspace(targetPath);
-                setDraft(null);
-                setLiveTools([]);
-                setLiveSubAgents([]);
-                setPendingApprovals([]);
                 setNotices([]);
                 await refreshState();
               }}
@@ -610,6 +860,11 @@ export function App() {
               title={connected ? uiMessages.topbar.connected : uiMessages.topbar.reconnecting}
             />
             <span>{session?.title || uiMessages.topbar.loadingSession}</span>
+            {runningSessionIds.length > 1 && (
+              <span className="pill accent">
+                {uiMessages.sidebar.runningBadge(runningSessionIds.length)}
+              </span>
+            )}
           </div>
         </div>
 
@@ -676,13 +931,19 @@ export function App() {
           <Sidebar
             messages={uiMessages}
             activeSessionId={snapshot.session.sessionId}
+            activeWorkspaceId={snapshot.session.workspaceId}
+            projects={snapshot.projects ?? []}
             sessions={snapshot.sessions}
+            runningSessionIds={runningSessionIds}
+            pendingApprovals={pendingApprovals}
+            canAddProject={snapshot.canSwitchWorkspace}
             hiddenSessionIds={hiddenSessionIds}
             skills={snapshot.skills}
             memories={memories}
             mcpServers={snapshot.mcpServers}
-            onCreateSession={() => void handleCreateSession()}
-            onSwitchSession={(id) => void handleSwitchSession(id)}
+            onOpenAddProject={() => setProjectModalOpen(true)}
+            onCreateSession={(opts) => void handleCreateSession(opts)}
+            onSwitchSession={(id, wsId) => void handleSwitchSession(id, wsId)}
             onHideSession={(id) => {
               const nextHidden = hiddenSessionIds.includes(id)
                 ? hiddenSessionIds
@@ -693,7 +954,7 @@ export function App() {
                 const hiddenSet = new Set(nextHidden);
                 const fallback = snapshot.sessions.find((s) => !hiddenSet.has(s.sessionId));
                 if (fallback) {
-                  void handleSwitchSession(fallback.sessionId);
+                  void handleSwitchSession(fallback.sessionId, fallback.workspaceId);
                 }
               }
             }}
@@ -703,8 +964,10 @@ export function App() {
               saveHiddenSessions(nextHidden);
             }}
             onRestoreHiddenSessions={() => {
-              const currentIds = new Set(snapshot.sessions.map((s) => s.sessionId));
-              const nextHidden = hiddenSessionIds.filter((id) => !currentIds.has(id));
+              const allIds = new Set(
+                (snapshot.projects ?? []).flatMap((p) => p.sessions.map((s) => s.sessionId)),
+              );
+              const nextHidden = hiddenSessionIds.filter((id) => !allIds.has(id));
               setHiddenSessionIds(nextHidden);
               saveHiddenSessions(nextHidden);
             }}
@@ -731,23 +994,33 @@ export function App() {
         <main className="canvas-pane">
           <MessageList
             uiMessages={uiMessages}
+            sessionId={activeSessionId}
             messages={snapshot?.messages ?? []}
-            draft={draft}
-            liveTools={liveTools}
-            liveSubAgents={liveSubAgents}
-            pendingApprovals={pendingApprovals}
+            draft={activeDraft}
+            liveTools={activeLiveTools}
+            liveSubAgents={activeLiveSubAgents}
+            pendingApprovals={activePendingApprovals}
             notices={notices}
-            isRunning={Boolean(snapshot?.isRunning)}
+            isRunning={activeIsRunning}
+            hasMoreHistory={Boolean(snapshot?.hasMoreHistory)}
+            loadingHistory={loadingHistory}
+            onLoadMoreHistory={() => void handleLoadMoreHistory()}
             onStarterPrompt={(prompt) => void handleSend(prompt)}
-            onResolveApproval={(id, dec) => void handleResolveApproval(id, dec)}
+            onResolveApproval={(id, dec, wl) => void handleResolveApproval(id, dec, wl)}
             onInspectSubAgent={(id) => void handleSwitchSession(id)}
           />
 
           {errorBanner && (
             <div className="error-toast" role="alert">
               <span>{errorBanner}</span>
-              <button type="button" className="icon-text-btn" onClick={() => setErrorBanner(null)}>
-                {uiMessages.common.dismiss}
+              <button
+                type="button"
+                className="icon-btn compact-icon-btn"
+                title={uiMessages.common.dismiss}
+                aria-label={uiMessages.common.dismiss}
+                onClick={() => setErrorBanner(null)}
+              >
+                <CloseIcon size={13} />
               </button>
             </div>
           )}
@@ -758,7 +1031,7 @@ export function App() {
               messages={uiMessages}
               value={composerValue}
               onChange={setComposerValue}
-              isRunning={snapshot.isRunning}
+              isRunning={activeIsRunning}
               provider={snapshot.session.provider}
               model={snapshot.session.model}
               models={snapshot.models}
@@ -780,14 +1053,22 @@ export function App() {
         {inspectorOpen && snapshot && (
           <Inspector
             messages={uiMessages}
+            conversationMessages={snapshot.messages}
             session={snapshot.session}
             providerDisplayName={snapshot.providerDisplayName}
             todos={snapshot.todos ?? []}
             subagents={snapshot.subagents}
             tools={snapshot.tools}
+            activeWorktree={snapshot.activeWorktree ?? null}
+            temporaryExternalPaths={snapshot.temporaryExternalPaths ?? []}
+            isRunning={activeIsRunning}
             compacting={compacting}
             onCompact={() => void handleCompact()}
             onSwitchSession={(id) => void handleSwitchSession(id)}
+            onMergeWorktree={handleMergeWorktree}
+            onRemoveWorktree={handleRemoveWorktree}
+            onAddExternalPath={handleAddExternalPath}
+            onRemoveExternalPath={handleRemoveExternalPath}
           />
         )}
       </div>

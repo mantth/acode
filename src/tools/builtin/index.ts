@@ -60,6 +60,12 @@ const BashParams = z.object({
 
 const GlobParams = z.object({
   pattern: z.string().min(1).describe("Simple glob pattern like **/*.ts or src/*.json"),
+  path: z
+    .string()
+    .optional()
+    .describe(
+      "Optional directory relative to workspace (or external directory with approval/whitelist)",
+    ),
   maxResults: z
     .number()
     .int()
@@ -349,19 +355,21 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
 
   const globTool: ToolDefinition<typeof GlobParams> = {
     name: "glob",
-    description: "Find files in the workspace matching a glob pattern (e.g., **/*.ts).",
+    description:
+      "Find files matching a glob pattern (e.g., **/*.ts) inside the workspace or an approved external directory.",
     category: "read",
     parameters: GlobParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof GlobParams>;
       const maxResults = args.maxResults ?? 100;
+      const baseDir = args.path ? resolveToolPath(args.path, ctx) : ctx.workspaceRoot;
       const regex = globToRegExp(args.pattern);
       const allFiles: string[] = [];
-      walkFiles(ctx.workspaceRoot, ctx.workspaceRoot, allFiles, 10_000);
+      walkFiles(baseDir, baseDir, allFiles, 10_000);
 
       const matched: string[] = [];
       for (const absPath of allFiles) {
-        const rel = relative(ctx.workspaceRoot, absPath).replace(/\\/g, "/");
+        const rel = relative(baseDir, absPath).replace(/\\/g, "/");
         if (regex.test(rel)) {
           matched.push(rel);
           if (matched.length >= maxResults) break;

@@ -37,8 +37,8 @@ export class GuiFrontendAdapter implements FrontendAdapter {
       console.log(
         pickText(
           locale,
-          "  acode — A Simple General-Purpose Agent (GUI)",
-          "  acode — 轻量通用智能体 (GUI)",
+          "  acode — A Lightweight Coding Agent (GUI)",
+          "  acode — 轻量编码智能体 (GUI)",
         ),
       );
       console.log(`  ${pickText(locale, "Local URL :", "本地地址 :")} ${info.url}`);

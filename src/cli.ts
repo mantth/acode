@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
+import { createRuntimeContainer } from "./core/runtime-container.js";
 import { SessionRuntime } from "./core/session-runtime.js";
 import {
   normalizePermissionMode,
@@ -112,7 +113,7 @@ function parseCliArgs(argv: string[]): CliArgs {
 
 function printHelp(locale: Locale = "en"): void {
   if (locale === "zh") {
-    console.log(`acode — 通用 TypeScript 智能体
+    console.log(`acode — 轻量编码智能体
 
 用法:
   acode [选项] [提示词]
@@ -138,7 +139,7 @@ function printHelp(locale: Locale = "en"): void {
     return;
   }
 
-  console.log(`acode — General-Purpose TypeScript Agent
+  console.log(`acode — A Lightweight Coding Agent
 
 Usage:
   acode [options] [prompt]
@@ -227,16 +228,15 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   const guiPlugin = createGuiPlugin({
     host: parsed.host,
     port: parsed.port,
-    onSwitchWorkspace: async (nextWorkspaceRoot, current) => {
+    createWorkspaceContainer: async (nextWorkspaceRoot, current) => {
       const nextConfig = buildConfigForWorkspace(nextWorkspaceRoot, {
         locale: current.getLocale(),
         permissionMode: current.getPermissionMode(),
         thinkingLevel: current.getThinkingLevel(),
       });
-      return await SessionRuntime.create({
+      return await createRuntimeContainer({
         workspaceRoot: nextWorkspaceRoot,
         config: nextConfig,
-        reuseLatestSession: true,
         plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
       });
     },

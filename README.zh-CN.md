@@ -1,8 +1,18 @@
-# acode
+<p align="center">
+  <img src="./assets/logo.svg" alt="acode logo" width="84" height="84" />
+</p>
 
-[English](./README.md) | **简体中文**
+<h1 align="center">acode</h1>
 
-一个采用单包模块化架构构建的通用 TypeScript AI 智能体，设计灵感源自 **pi agent** 与 **Claude Code**。
+<p align="center">
+  <strong>轻量编码智能体</strong>
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+一个采用单包模块化 TypeScript 架构构建的轻量编码智能体，设计灵感源自 **pi agent** 与 **Claude Code**。
 
 ## 核心特性
 

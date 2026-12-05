@@ -5,7 +5,7 @@ import type { LLMProvider } from "../llm/types.js";
 import type { MemoryRecord, MemoryScope } from "../storage/sqlite-store.js";
 import type { MemoryManager, MemorySessionScope } from "./manager.js";
 
-const CONSOLIDATION_SYSTEM_PROMPT = `You are a memory consolidation assistant for a coding/general-purpose AI agent.
+const CONSOLIDATION_SYSTEM_PROMPT = `You are a memory consolidation assistant for a lightweight coding agent.
 Given a conversation transcript that is about to be compacted, extract ONLY durable, high-signal facts worth remembering across future turns or sessions.
 
 Output STRICT JSON ONLY (no prose, no explanations) matching this schema:

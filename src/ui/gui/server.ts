@@ -1,10 +1,14 @@
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
+import { closeFdSafely, openSeccompFilterFd, wrapCommandWithSandbox } from "../../core/sandbox.js";
+import { SessionRuntime } from "../../core/session-runtime.js";
 import {
   type AgentEvent,
   type AgentMessage,
@@ -18,6 +22,17 @@ import {
   type ToolApprovalDecision,
   type ToolApprovalRequest,
 } from "../../core/types.js";
+import { computeWorkspaceId, resolveScopedPath } from "../../core/workspace.js";
+import {
+  createGitWorktree,
+  getWorktreeStatus,
+  inspectGitRepo,
+  listGitWorktrees,
+  mergeGitWorktree,
+  removeGitWorktree,
+  type WorktreeListItem,
+  type WorktreeStatusSummary,
+} from "../../core/worktree.js";
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
 import type { AgentController, MCPServerStatus } from "../../plugins/types.js";
@@ -25,6 +40,7 @@ import type {
   MemoryRecord,
   MemoryScope,
   SessionRecord,
+  SqliteStore,
   WorkspaceRecord,
 } from "../../storage/sqlite-store.js";
 import { getSlashSuggestions } from "../tui/slash-hints.js";
@@ -40,7 +56,12 @@ export interface GuiServerOptions {
   authToken?: string;
   /** Require bearer token on /api/* endpoints (default: true) */
   requireAuth?: boolean;
-  /** Optional factory to create a new AgentController when switching workspaces in the GUI */
+  /** Preferred factory to create a RuntimeContainer for an additional project workspace */
+  createWorkspaceContainer?: (
+    workspaceRoot: string,
+    current: AgentController,
+  ) => Promise<RuntimeContainer>;
+  /** Legacy factory to create an AgentController when opening/switching workspaces in the GUI */
   onSwitchWorkspace?: (workspaceRoot: string, current: AgentController) => Promise<AgentController>;
 }
 
@@ -64,13 +85,27 @@ export interface GuiToolSummary {
   description: string;
 }
 
+export interface GuiProjectSummary {
+  workspaceId: string;
+  workspaceRoot: string;
+  name: string;
+  isGitRepo: boolean;
+  gitBranch: string | null;
+  lastAccessedAt: string;
+  sessions: SessionRecord[];
+  runningSessionIds: string[];
+}
+
 export interface GuiStateSnapshot {
   session: SessionRecord;
   workspaceRoot: string;
   workspaces: WorkspaceRecord[];
+  projects: GuiProjectSummary[];
   canSwitchWorkspace: boolean;
   locale: Locale;
   messages: AgentMessage[];
+  totalMessages: number;
+  hasMoreHistory: boolean;
   sessions: SessionRecord[];
   subagents: SessionRecord[];
   thinkingLevel: ThinkingLevel;
@@ -85,11 +120,33 @@ export interface GuiStateSnapshot {
   todos: TodoItem[];
   pendingApprovals: PendingApprovalItem[];
   isRunning: boolean;
+  runningSessionIds: string[];
+  activeWorktree: WorktreeStatusSummary | null;
+  temporaryExternalPaths: string[];
 }
 
 interface PendingApprovalEntry {
   item: PendingApprovalItem;
   resolve: (decision: ToolApprovalDecision) => void;
+}
+
+interface WorkspaceHostEntry {
+  workspaceId: string;
+  workspaceRoot: string;
+  container: RuntimeContainer | null;
+  fallbackController: AgentController | null;
+  /** True when GuiServer created the container/controller and must dispose it on stop() */
+  owned: boolean;
+}
+
+interface SessionSlot {
+  sessionId: string;
+  workspaceId: string;
+  controller: AgentController;
+  /** True when GuiServer created this SessionRuntime via fromContainer and must dispose it */
+  owned: boolean;
+  unsubscribeEventBus: () => void;
+  runningPrompt: Promise<void> | null;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -112,10 +169,14 @@ const VALID_MEMORY_SCOPES: ReadonlySet<string> = new Set(["session", "workspace"
 const VALID_DECISIONS: ReadonlySet<string> = new Set(["allow", "allow_session", "deny"]);
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_PROMPT_IMAGES = 6;
+const INITIAL_HISTORY_LIMIT = 40;
+const MAX_HISTORY_PAGE_LIMIT = 200;
+const MAX_FILE_PREVIEW_BYTES = 512 * 1024;
+const MAX_TERMINAL_OUTPUT_CHARS = 256 * 1024;
+const IGNORED_TREE_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
 
 function resolveDefaultStaticDir(): string {
   const here = fileURLToPath(new URL(".", import.meta.url));
-  // Works from both dist/ui/gui/server.js and src/ui/gui/server.ts
   const candidates = [
     resolve(here, "public"),
     resolve(here, "../../../dist/ui/gui/public"),
@@ -188,9 +249,13 @@ function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
+function isSessionRuntime(controller: AgentController): controller is SessionRuntime {
+  return controller instanceof SessionRuntime;
+}
+
 /**
- * Local HTTP + SSE gateway bridging an AgentController to the Web/Desktop GUI.
- * Binds to 127.0.0.1 by default with per-launch bearer token authentication.
+ * Local HTTP + SSE gateway hosting multiple project workspaces and concurrent sessions
+ * (including git-worktree-isolated parallel agents) for the Web/Desktop GUI.
  */
 export class GuiServer {
   private readonly host: string;
@@ -198,6 +263,10 @@ export class GuiServer {
   private readonly staticDir: string;
   private readonly authToken: string;
   private readonly requireAuth: boolean;
+  private readonly createWorkspaceContainer?: (
+    workspaceRoot: string,
+    current: AgentController,
+  ) => Promise<RuntimeContainer>;
   private readonly onSwitchWorkspace?: (
     workspaceRoot: string,
     current: AgentController,
@@ -205,18 +274,21 @@ export class GuiServer {
 
   private server: Server | null = null;
   private boundPort: number | null = null;
-  private unsubscribeEventBus: (() => void) | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-  private controllerSwapped = false;
+
+  private readonly workspaceEntries = new Map<string, WorkspaceHostEntry>();
+  private readonly sessionSlots = new Map<string, SessionSlot>();
+  private activeWorkspaceId: string;
+  private activeSessionId: string;
 
   private readonly sseClients = new Set<ServerResponse>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly guiModelCache = new Map<string, ListedModel[]>();
   private readonly initialRemoteAttempted = new Set<string>();
-  private runningPrompt: Promise<void> | null = null;
+  private readonly sharedTemporaryExternalPaths = new Set<string>();
 
   constructor(
-    private controller: AgentController,
+    private readonly initialController: AgentController,
     options: GuiServerOptions = {},
   ) {
     this.host = options.host ?? "127.0.0.1";
@@ -224,7 +296,12 @@ export class GuiServer {
     this.staticDir = options.staticDir ? resolve(options.staticDir) : resolveDefaultStaticDir();
     this.authToken = options.authToken ?? randomBytes(24).toString("hex");
     this.requireAuth = options.requireAuth ?? true;
+    this.createWorkspaceContainer = options.createWorkspaceContainer;
     this.onSwitchWorkspace = options.onSwitchWorkspace;
+
+    const initialSession = initialController.getSessionInfo();
+    this.activeWorkspaceId = initialSession.workspaceId;
+    this.activeSessionId = initialSession.sessionId;
   }
 
   get token(): string {
@@ -239,15 +316,116 @@ export class GuiServer {
     return `http://${this.host}:${this.port}`;
   }
 
+  private getActiveSlot(): SessionSlot {
+    const slot = this.sessionSlots.get(this.activeSessionId);
+    if (slot) return slot;
+    const first = this.sessionSlots.values().next().value;
+    if (first) {
+      this.activeSessionId = first.sessionId;
+      this.activeWorkspaceId = first.workspaceId;
+      return first;
+    }
+    throw new HttpError(500, "No active session runtime available");
+  }
+
+  private getActiveController(): AgentController {
+    return this.sessionSlots.get(this.activeSessionId)?.controller ?? this.initialController;
+  }
+
+  private getSharedSqlite(): SqliteStore | null {
+    for (const entry of this.workspaceEntries.values()) {
+      if (entry.container) return entry.container.sqlite;
+    }
+    if (isSessionRuntime(this.initialController)) {
+      return this.initialController.sqlite;
+    }
+    return null;
+  }
+
+  private canOpenWorkspaces(): boolean {
+    return Boolean(this.createWorkspaceContainer || this.onSwitchWorkspace);
+  }
+
+  private registerSessionSlot(controller: AgentController, owned: boolean): SessionSlot {
+    const info = controller.getSessionInfo();
+    const existing = this.sessionSlots.get(info.sessionId);
+    if (existing) {
+      return existing;
+    }
+
+    controller.setApprovalHandler((req) => this.handleApprovalRequest(req));
+    for (const extPath of this.sharedTemporaryExternalPaths) {
+      controller.addTemporaryExternalPath?.(extPath);
+    }
+    const unsubscribeEventBus = controller.eventBus.subscribe((event) => {
+      this.broadcastSse("agent_event", event);
+    });
+
+    const slot: SessionSlot = {
+      sessionId: info.sessionId,
+      workspaceId: info.workspaceId,
+      controller,
+      owned,
+      unsubscribeEventBus,
+      runningPrompt: null,
+    };
+    this.sessionSlots.set(info.sessionId, slot);
+    return slot;
+  }
+
+  private async disposeSessionSlot(sessionId: string): Promise<void> {
+    const slot = this.sessionSlots.get(sessionId);
+    if (!slot) return;
+    this.sessionSlots.delete(sessionId);
+    slot.unsubscribeEventBus();
+    slot.controller.setApprovalHandler(null);
+
+    // Deny any pending approvals belonging to this disposed session
+    for (const [id, entry] of this.pendingApprovals) {
+      if (entry.item.request.sessionId === sessionId) {
+        entry.resolve("deny");
+        this.pendingApprovals.delete(id);
+        this.broadcastSse("approval_resolved", { id, decision: "deny" });
+      }
+    }
+
+    if (slot.owned) {
+      await slot.controller.dispose();
+    }
+  }
+
+  private isSlotRunning(slot: SessionSlot): boolean {
+    return slot.controller.isRunning() || slot.runningPrompt !== null;
+  }
+
+  private listRunningSessionIds(): string[] {
+    const ids: string[] = [];
+    for (const slot of this.sessionSlots.values()) {
+      if (this.isSlotRunning(slot)) {
+        ids.push(slot.sessionId);
+      }
+    }
+    return ids;
+  }
+
   async start(): Promise<{ url: string; host: string; port: number }> {
     if (this.server) {
       return { url: this.url, host: this.host, port: this.port };
     }
 
-    this.controller.setApprovalHandler((req) => this.handleApprovalRequest(req));
-    this.unsubscribeEventBus = this.controller.eventBus.subscribe((event) => {
-      this.broadcastSse("agent_event", event);
-    });
+    const initialInfo = this.initialController.getSessionInfo();
+    const initialRoot = resolve(this.initialController.getWorkspaceRoot());
+    const initialEntry: WorkspaceHostEntry = {
+      workspaceId: initialInfo.workspaceId,
+      workspaceRoot: initialRoot,
+      container: isSessionRuntime(this.initialController) ? this.initialController.container : null,
+      fallbackController: isSessionRuntime(this.initialController) ? null : this.initialController,
+      owned: false,
+    };
+    this.workspaceEntries.set(initialInfo.workspaceId, initialEntry);
+    this.registerSessionSlot(this.initialController, false);
+    this.activeWorkspaceId = initialInfo.workspaceId;
+    this.activeSessionId = initialInfo.sessionId;
 
     const server = createServer((req, res) => {
       void this.handleRequest(req, res).catch((err) => {
@@ -302,13 +480,6 @@ export class GuiServer {
       this.keepaliveTimer = null;
     }
 
-    if (this.unsubscribeEventBus) {
-      this.unsubscribeEventBus();
-      this.unsubscribeEventBus = null;
-    }
-
-    this.controller.setApprovalHandler(null);
-
     // Fail-safe deny any unresolved interactive approvals
     for (const [id, entry] of this.pendingApprovals) {
       entry.resolve("deny");
@@ -335,10 +506,21 @@ export class GuiServer {
       });
     }
 
-    if (this.controllerSwapped) {
-      this.controllerSwapped = false;
-      await this.controller.dispose();
+    // Dispose all owned session slots first, then owned workspace containers
+    const slotIds = [...this.sessionSlots.keys()];
+    for (const sid of slotIds) {
+      await this.disposeSessionSlot(sid);
     }
+
+    for (const entry of this.workspaceEntries.values()) {
+      if (!entry.owned) continue;
+      if (entry.container) {
+        await disposeRuntimeContainer(entry.container);
+      } else if (entry.fallbackController) {
+        await entry.fallbackController.dispose();
+      }
+    }
+    this.workspaceEntries.clear();
   }
 
   private handleApprovalRequest(req: ToolApprovalRequest): Promise<ToolApprovalDecision> {
@@ -389,36 +571,43 @@ export class GuiServer {
     return false;
   }
 
+  private modelCacheKey(workspaceId: string, providerName: string): string {
+    return `${workspaceId}::${providerName}`;
+  }
+
   private async listGuiModelsForProvider(
+    controller: AgentController,
+    workspaceId: string,
     providerName: string,
     fetchRemote: boolean,
     isActiveProvider: boolean,
   ): Promise<ListedModel[]> {
-    const providerCfg = this.controller.config.providers[providerName];
+    const cacheKey = this.modelCacheKey(workspaceId, providerName);
+    const providerCfg = controller.config.providers[providerName];
     const hasUserConfiguredModels = Boolean(providerCfg?.modelsConfigured);
 
     if (fetchRemote) {
-      const fetched = await this.controller.listModels({
+      const fetched = await controller.listModels({
         provider: providerName,
         fetchRemote: true,
       });
       const filtered = hasUserConfiguredModels
         ? fetched
         : fetched.filter((m) => m.source === "remote");
-      this.guiModelCache.set(providerName, filtered);
-      this.initialRemoteAttempted.add(providerName);
+      this.guiModelCache.set(cacheKey, filtered);
+      this.initialRemoteAttempted.add(cacheKey);
       return filtered;
     }
 
-    const cached = this.guiModelCache.get(providerName);
+    const cached = this.guiModelCache.get(cacheKey);
     if (cached) {
       return cached;
     }
 
-    if (isActiveProvider && !this.initialRemoteAttempted.has(providerName)) {
-      this.initialRemoteAttempted.add(providerName);
+    if (isActiveProvider && !this.initialRemoteAttempted.has(cacheKey)) {
+      this.initialRemoteAttempted.add(cacheKey);
       try {
-        const existing = await this.controller.listModels({
+        const existing = await controller.listModels({
           provider: providerName,
           fetchRemote: false,
         });
@@ -426,7 +615,7 @@ export class GuiServer {
           const filtered = hasUserConfiguredModels
             ? existing
             : existing.filter((m) => m.source === "remote");
-          this.guiModelCache.set(providerName, filtered);
+          this.guiModelCache.set(cacheKey, filtered);
           return filtered;
         }
       } catch {
@@ -434,7 +623,7 @@ export class GuiServer {
       }
 
       try {
-        const fetched = await this.controller.listModels({
+        const fetched = await controller.listModels({
           provider: providerName,
           fetchRemote: true,
         });
@@ -442,7 +631,7 @@ export class GuiServer {
           const filtered = hasUserConfiguredModels
             ? fetched
             : fetched.filter((m) => m.source === "remote");
-          this.guiModelCache.set(providerName, filtered);
+          this.guiModelCache.set(cacheKey, filtered);
           return filtered;
         }
       } catch {
@@ -451,7 +640,7 @@ export class GuiServer {
     }
 
     if (hasUserConfiguredModels) {
-      return await this.controller.listModels({
+      return await controller.listModels({
         provider: providerName,
         fetchRemote: false,
       });
@@ -460,14 +649,20 @@ export class GuiServer {
     return [];
   }
 
-  private async listGuiModels(options: {
-    provider?: string;
-    fetchRemote?: boolean;
-  }): Promise<ListedModel[]> {
-    const activeProvider = this.controller.getSessionInfo().provider;
+  private async listGuiModels(
+    controller: AgentController,
+    options: {
+      provider?: string;
+      fetchRemote?: boolean;
+    },
+  ): Promise<ListedModel[]> {
+    const info = controller.getSessionInfo();
+    const activeProvider = info.provider;
 
     if (options.provider) {
       return await this.listGuiModelsForProvider(
+        controller,
+        info.workspaceId,
         options.provider,
         Boolean(options.fetchRemote),
         options.provider === activeProvider,
@@ -475,7 +670,7 @@ export class GuiServer {
     }
 
     const targetProviders: string[] = [activeProvider];
-    for (const [name, cfg] of Object.entries(this.controller.config.providers)) {
+    for (const [name, cfg] of Object.entries(controller.config.providers)) {
       if (name !== activeProvider && cfg.modelsConfigured) {
         targetProviders.push(name);
       }
@@ -485,6 +680,8 @@ export class GuiServer {
     for (const name of targetProviders) {
       const isActive = name === activeProvider;
       const items = await this.listGuiModelsForProvider(
+        controller,
+        info.workspaceId,
         name,
         isActive && Boolean(options.fetchRemote),
         isActive,
@@ -494,10 +691,209 @@ export class GuiServer {
     return results;
   }
 
-  private async buildStateSnapshot(): Promise<GuiStateSnapshot> {
-    const session = this.controller.getSessionInfo();
-    const activeSkills = new Set(this.controller.skills.listActiveForSession(session.sessionId));
-    const skills: GuiSkillItem[] = this.controller.skills.list().map((s) => ({
+  private listAvailableWorkspaces(): WorkspaceRecord[] {
+    const controller = this.getActiveController();
+    const fromDb = controller.listWorkspaces(50);
+    const byId = new Map<string, WorkspaceRecord>();
+    for (const ws of fromDb) {
+      try {
+        if (existsSync(ws.workspaceRoot) && statSync(ws.workspaceRoot).isDirectory()) {
+          byId.set(ws.workspaceId, ws);
+        }
+      } catch {
+        // ignore inaccessible dirs
+      }
+    }
+    for (const entry of this.workspaceEntries.values()) {
+      if (!byId.has(entry.workspaceId)) {
+        const now = new Date().toISOString();
+        byId.set(entry.workspaceId, {
+          workspaceId: entry.workspaceId,
+          workspaceRoot: entry.workspaceRoot,
+          createdAt: now,
+          lastAccessedAt: now,
+        });
+      }
+    }
+    return [...byId.values()];
+  }
+
+  private buildProjectsSummary(workspaces: WorkspaceRecord[]): GuiProjectSummary[] {
+    const sqlite = this.getSharedSqlite();
+    const runningSet = new Set(this.listRunningSessionIds());
+
+    return workspaces.map((ws) => {
+      const entry = this.workspaceEntries.get(ws.workspaceId);
+      let sessions: SessionRecord[] = [];
+      if (entry?.container) {
+        sessions = entry.container.repo.listSessions(50);
+      } else if (sqlite) {
+        sessions = sqlite.listSessions(ws.workspaceId, 50);
+      } else if (entry?.fallbackController) {
+        sessions = entry.fallbackController.listSessions(50);
+      }
+
+      const gitInfo = inspectGitRepo(ws.workspaceRoot);
+      const runningSessionIds = sessions
+        .filter((s) => runningSet.has(s.sessionId))
+        .map((s) => s.sessionId);
+
+      return {
+        workspaceId: ws.workspaceId,
+        workspaceRoot: ws.workspaceRoot,
+        name: basename(ws.workspaceRoot) || ws.workspaceRoot,
+        isGitRepo: gitInfo.isGitRepo,
+        gitBranch: gitInfo.branch,
+        lastAccessedAt: ws.lastAccessedAt,
+        sessions,
+        runningSessionIds,
+      };
+    });
+  }
+
+  private async ensureWorkspaceEntry(workspaceRootInput: string): Promise<WorkspaceHostEntry> {
+    const targetDir = this.expandUserPath(workspaceRootInput);
+    if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
+      throw new HttpError(400, `Directory does not exist: ${targetDir}`);
+    }
+
+    const workspaceId = computeWorkspaceId(targetDir);
+    const existing = this.workspaceEntries.get(workspaceId);
+    if (existing) {
+      return existing;
+    }
+
+    if (!this.canOpenWorkspaces()) {
+      throw new HttpError(501, "Multi-workspace opening is not enabled in this server instance");
+    }
+
+    const current = this.getActiveController();
+    if (this.createWorkspaceContainer) {
+      const container = await this.createWorkspaceContainer(targetDir, current);
+      const entry: WorkspaceHostEntry = {
+        workspaceId: container.workspace.workspaceId,
+        workspaceRoot: container.workspace.workspaceRoot,
+        container,
+        fallbackController: null,
+        owned: true,
+      };
+      this.workspaceEntries.set(entry.workspaceId, entry);
+      return entry;
+    }
+
+    if (this.onSwitchWorkspace) {
+      const nextController = await this.onSwitchWorkspace(targetDir, current);
+      const info = nextController.getSessionInfo();
+      const entry: WorkspaceHostEntry = {
+        workspaceId: info.workspaceId,
+        workspaceRoot: resolve(nextController.getWorkspaceRoot()),
+        container: isSessionRuntime(nextController) ? nextController.container : null,
+        fallbackController: isSessionRuntime(nextController) ? null : nextController,
+        owned: true,
+      };
+      this.workspaceEntries.set(entry.workspaceId, entry);
+      // Register the controller's initial session as an owned slot (we own its container via entry.owned)
+      this.registerSessionSlot(nextController, false);
+      return entry;
+    }
+
+    throw new HttpError(501, "Workspace switching is not enabled in this server instance");
+  }
+
+  private async resolveWorkspaceEntryByIdOrRoot(params: {
+    workspaceId?: string;
+    workspaceRoot?: string;
+  }): Promise<WorkspaceHostEntry> {
+    if (params.workspaceRoot?.trim()) {
+      return await this.ensureWorkspaceEntry(params.workspaceRoot);
+    }
+    if (params.workspaceId?.trim()) {
+      const existing = this.workspaceEntries.get(params.workspaceId);
+      if (existing) return existing;
+      const ws = this.listAvailableWorkspaces().find((w) => w.workspaceId === params.workspaceId);
+      if (ws) {
+        return await this.ensureWorkspaceEntry(ws.workspaceRoot);
+      }
+      throw new HttpError(404, `Workspace "${params.workspaceId}" not found`);
+    }
+    const active = this.workspaceEntries.get(this.activeWorkspaceId);
+    if (!active) {
+      throw new HttpError(500, "Active workspace entry is missing");
+    }
+    return active;
+  }
+
+  private async getOrCreateSessionSlot(
+    sessionId: string,
+    workspaceHint?: { workspaceId?: string; workspaceRoot?: string },
+  ): Promise<SessionSlot> {
+    const existing = this.sessionSlots.get(sessionId);
+    if (existing) return existing;
+
+    // Locate which workspace owns this session
+    let targetWorkspaceId = workspaceHint?.workspaceId;
+    const targetWorkspaceRoot = workspaceHint?.workspaceRoot;
+
+    if (!targetWorkspaceId && !targetWorkspaceRoot) {
+      const sqlite = this.getSharedSqlite();
+      const record = sqlite?.getSession(sessionId) ?? null;
+      if (record) {
+        targetWorkspaceId = record.workspaceId;
+      }
+    }
+
+    const entry = await this.resolveWorkspaceEntryByIdOrRoot({
+      workspaceId: targetWorkspaceId,
+      workspaceRoot: targetWorkspaceRoot,
+    });
+
+    if (entry.container) {
+      const existsInRepo = entry.container.repo.getSession(sessionId);
+      if (!existsInRepo) {
+        throw new HttpError(404, `Session "${sessionId}" not found`);
+      }
+
+      const active = this.getActiveController();
+      const runtime = await SessionRuntime.fromContainer(entry.container, {
+        sessionId,
+        ownsContainer: false,
+      });
+      runtime.setLocale(active.getLocale());
+      runtime.setPermissionMode(active.getPermissionMode());
+      runtime.setThinkingLevel(active.getThinkingLevel());
+      return this.registerSessionSlot(runtime, true);
+    }
+
+    if (entry.fallbackController) {
+      const previousId = entry.fallbackController.getSessionInfo().sessionId;
+      const switched = entry.fallbackController.switchSession(sessionId);
+      const oldSlot = this.sessionSlots.get(previousId);
+      if (oldSlot && previousId !== switched.sessionId) {
+        this.sessionSlots.delete(previousId);
+        oldSlot.sessionId = switched.sessionId;
+        this.sessionSlots.set(switched.sessionId, oldSlot);
+        return oldSlot;
+      }
+      return this.registerSessionSlot(entry.fallbackController, false);
+    }
+
+    throw new HttpError(404, `Session "${sessionId}" not found`);
+  }
+
+  private async resolveTargetSlot(explicitSessionId?: string | null): Promise<SessionSlot> {
+    const sid = explicitSessionId?.trim();
+    if (!sid || sid === this.activeSessionId) {
+      return this.getActiveSlot();
+    }
+    return await this.getOrCreateSessionSlot(sid);
+  }
+
+  private async buildStateSnapshot(targetSessionId?: string | null): Promise<GuiStateSnapshot> {
+    const slot = await this.resolveTargetSlot(targetSessionId);
+    const controller = slot.controller;
+    const session = controller.getSessionInfo();
+    const activeSkills = new Set(controller.skills.listActiveForSession(session.sessionId));
+    const skills: GuiSkillItem[] = controller.skills.list().map((s) => ({
       name: s.name,
       description: s.description,
       scope: s.scope,
@@ -505,45 +901,101 @@ export class GuiServer {
       active: activeSkills.has(s.name),
     }));
 
-    const models = await this.listGuiModels({
+    const models = await this.listGuiModels(controller, {
       fetchRemote: false,
     });
 
-    const memories = this.controller.memory.list(
+    const memories = controller.memory.list(
       { workspaceId: session.workspaceId, sessionId: session.sessionId },
       { limit: 50 },
     );
 
-    const tools: GuiToolSummary[] = this.controller.listTools().map((t) => ({
+    const tools: GuiToolSummary[] = controller.listTools().map((t) => ({
       name: t.name,
       category: t.category,
       description: t.description,
     }));
 
     const workspaces = this.listAvailableWorkspaces();
+    const projects = this.buildProjectsSummary(workspaces);
+    const runningSessionIds = this.listRunningSessionIds();
+
+    let activeWorktree: WorktreeStatusSummary | null = null;
+    if (session.worktreePath) {
+      const mainGit = inspectGitRepo(controller.getWorkspaceRoot());
+      activeWorktree = getWorktreeStatus(session.worktreePath, mainGit.branch);
+    }
+
+    const allMessages = controller.getBranchMessages?.() ?? controller.getActiveMessages();
+    const initialStart = Math.max(0, allMessages.length - INITIAL_HISTORY_LIMIT);
+    const messages = allMessages.slice(initialStart);
 
     return {
       session,
-      workspaceRoot: this.controller.getWorkspaceRoot(),
+      workspaceRoot: controller.getWorkspaceRoot(),
       workspaces,
-      canSwitchWorkspace: Boolean(this.onSwitchWorkspace),
-      locale: this.controller.getLocale(),
-      messages: this.controller.getActiveMessages(),
-      sessions: this.controller.listSessions(50),
-      subagents: this.controller.listSubAgents(30),
-      thinkingLevel: this.controller.getThinkingLevel(),
-      permissionMode: this.controller.getPermissionMode(),
-      providerDisplayName: this.controller.getProviderDisplayName(session.provider),
-      providers: this.controller.listProviders(),
+      projects,
+      canSwitchWorkspace: this.canOpenWorkspaces(),
+      locale: controller.getLocale(),
+      messages,
+      totalMessages: allMessages.length,
+      hasMoreHistory: initialStart > 0,
+      sessions: controller.listSessions(50),
+      subagents: controller.listSubAgents(30),
+      thinkingLevel: controller.getThinkingLevel(),
+      permissionMode: controller.getPermissionMode(),
+      providerDisplayName: controller.getProviderDisplayName(session.provider),
+      providers: controller.listProviders(),
       models,
       skills,
       memories,
-      mcpServers: this.controller.listMcpServers(),
+      mcpServers: controller.listMcpServers(),
       tools,
-      todos: this.controller.getTodos(),
+      todos: controller.getTodos(),
       pendingApprovals: [...this.pendingApprovals.values()].map((e) => e.item),
-      isRunning: this.controller.isRunning() || this.runningPrompt !== null,
+      isRunning: this.isSlotRunning(slot),
+      runningSessionIds,
+      activeWorktree,
+      temporaryExternalPaths: this.listTemporaryExternalPaths(controller),
     };
+  }
+
+  private listTemporaryExternalPaths(controller?: AgentController): string[] {
+    const merged = new Set<string>(this.sharedTemporaryExternalPaths);
+    const target = controller ?? this.getActiveController();
+    for (const p of target.listTemporaryExternalPaths?.() ?? []) {
+      merged.add(p);
+    }
+    return [...merged].sort((a, b) => a.localeCompare(b));
+  }
+
+  private addTemporaryExternalPathAll(rawPath: string): string {
+    const active = this.getActiveController();
+    const canonical = active.addTemporaryExternalPath?.(rawPath) ?? this.expandUserPath(rawPath);
+    this.sharedTemporaryExternalPaths.add(canonical);
+    for (const slot of this.sessionSlots.values()) {
+      slot.controller.addTemporaryExternalPath?.(canonical);
+    }
+    return canonical;
+  }
+
+  private removeTemporaryExternalPathAll(rawPath: string): boolean {
+    let removed = this.sharedTemporaryExternalPaths.delete(rawPath.trim());
+    for (const slot of this.sessionSlots.values()) {
+      if (slot.controller.removeTemporaryExternalPath?.(rawPath)) {
+        removed = true;
+      }
+    }
+    // Also remove canonical form if present
+    try {
+      const expanded = this.expandUserPath(rawPath);
+      if (this.sharedTemporaryExternalPaths.delete(expanded)) {
+        removed = true;
+      }
+    } catch {
+      // ignore
+    }
+    return removed;
   }
 
   private parsePromptImages(raw: unknown): ImageContentBlock[] | undefined {
@@ -582,6 +1034,187 @@ export class GuiServer {
     return parsed;
   }
 
+  private expandUserPath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (trimmed === "~") return homedir();
+    if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+      return join(homedir(), trimmed.slice(2));
+    }
+    return resolve(this.getActiveController().getWorkspaceRoot(), trimmed);
+  }
+
+  private async openOrSwitchWorkspace(
+    rawPath: string,
+    switchTo = true,
+  ): Promise<{
+    workspaceRoot: string;
+    workspaceId: string;
+    session: SessionRecord;
+    switched: boolean;
+  }> {
+    const targetDir = this.expandUserPath(rawPath);
+    const alreadyActiveRoot = this.getActiveController().getWorkspaceRoot();
+    const entry = await this.ensureWorkspaceEntry(targetDir);
+
+    // Pick an existing slot in this workspace, or latest main session, or create a new one
+    let targetSlot: SessionSlot | undefined;
+    for (const slot of this.sessionSlots.values()) {
+      if (slot.workspaceId === entry.workspaceId) {
+        targetSlot = slot;
+        break;
+      }
+    }
+
+    if (!targetSlot) {
+      if (entry.container) {
+        const latest = entry.container.repo
+          .listSessions(50)
+          .find((s) => s.depth === 0 && s.role === "main");
+        const active = this.getActiveController();
+        const runtime = await SessionRuntime.fromContainer(entry.container, {
+          sessionId: latest?.sessionId,
+          reuseLatestSession: !latest,
+          ownsContainer: false,
+        });
+        runtime.setLocale(active.getLocale());
+        runtime.setPermissionMode(active.getPermissionMode());
+        runtime.setThinkingLevel(active.getThinkingLevel());
+        targetSlot = this.registerSessionSlot(runtime, true);
+      } else if (entry.fallbackController) {
+        targetSlot = this.registerSessionSlot(entry.fallbackController, false);
+      }
+    }
+
+    if (!targetSlot) {
+      throw new HttpError(500, "Failed to initialize session for workspace");
+    }
+
+    const switched = targetDir !== alreadyActiveRoot;
+    if (switchTo) {
+      this.activeWorkspaceId = entry.workspaceId;
+      this.activeSessionId = targetSlot.sessionId;
+    }
+
+    this.broadcastSse("state_changed", {
+      reason: switched ? "workspace_switched" : "workspace_opened",
+      workspaceRoot: entry.workspaceRoot,
+      workspaceId: entry.workspaceId,
+      sessionId: targetSlot.sessionId,
+    });
+
+    return {
+      workspaceRoot: entry.workspaceRoot,
+      workspaceId: entry.workspaceId,
+      session: targetSlot.controller.getSessionInfo(),
+      switched,
+    };
+  }
+
+  private getEffectiveRootForController(controller: AgentController): string {
+    return isSessionRuntime(controller)
+      ? controller.getEffectiveWorkspaceRoot()
+      : controller.getWorkspaceRoot();
+  }
+
+  private tryGit(cwd: string, args: string[]): string | null {
+    try {
+      return execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  private async runWorkspaceTerminalCommand(params: {
+    controller: AgentController;
+    command: string;
+    cwd: string;
+    timeoutMs: number;
+  }): Promise<{
+    command: string;
+    cwd: string;
+    output: string;
+    exitCode: number;
+    durationMs: number;
+    timedOut: boolean;
+  }> {
+    const startedAt = Date.now();
+    const spec = wrapCommandWithSandbox(
+      params.command,
+      params.cwd,
+      params.controller.config.sandbox,
+    );
+    const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
+
+    return await new Promise((resolvePromise) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(spec.file, spec.args, {
+          cwd: params.cwd,
+          env: spec.env ?? { ...process.env, PAGER: "cat" },
+          stdio:
+            seccompFd !== undefined
+              ? ["ignore", "pipe", "pipe", seccompFd]
+              : ["ignore", "pipe", "pipe"],
+        });
+      } finally {
+        closeFdSafely(seccompFd);
+      }
+
+      let output = "";
+      let truncated = false;
+      let timedOut = false;
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+      }, params.timeoutMs);
+
+      const appendChunk = (chunk: Buffer) => {
+        if (truncated) return;
+        const text = chunk.toString("utf8");
+        if (output.length + text.length > MAX_TERMINAL_OUTPUT_CHARS) {
+          output += text.slice(0, MAX_TERMINAL_OUTPUT_CHARS - output.length);
+          output += "\n[output truncated]";
+          truncated = true;
+        } else {
+          output += text;
+        }
+      };
+
+      child.stdout?.on("data", appendChunk);
+      child.stderr?.on("data", appendChunk);
+
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolvePromise({
+          command: params.command,
+          cwd: params.cwd,
+          output,
+          exitCode: code ?? (timedOut ? 124 : 1),
+          durationMs: Date.now() - startedAt,
+          timedOut,
+        });
+      });
+
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolvePromise({
+          command: params.command,
+          cwd: params.cwd,
+          output: err.message,
+          exitCode: 1,
+          durationMs: Date.now() - startedAt,
+          timedOut: false,
+        });
+      });
+    });
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", `http://${this.host}:${this.port}`);
@@ -609,86 +1242,6 @@ export class GuiServer {
     this.serveStaticAsset(pathname, method === "HEAD", res);
   }
 
-  private listAvailableWorkspaces(): WorkspaceRecord[] {
-    return this.controller.listWorkspaces(50).filter((w) => {
-      try {
-        return existsSync(w.workspaceRoot) && statSync(w.workspaceRoot).isDirectory();
-      } catch {
-        return false;
-      }
-    });
-  }
-
-  private expandUserPath(rawPath: string): string {
-    const trimmed = rawPath.trim();
-    if (trimmed === "~") return homedir();
-    if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-      return join(homedir(), trimmed.slice(2));
-    }
-    return resolve(this.controller.getWorkspaceRoot(), trimmed);
-  }
-
-  private async switchWorkspace(rawPath: string): Promise<{
-    workspaceRoot: string;
-    session: SessionRecord;
-    switched: boolean;
-  }> {
-    if (!this.onSwitchWorkspace) {
-      throw new HttpError(501, "Workspace switching is not enabled in this server instance");
-    }
-    if (this.controller.isRunning() || this.runningPrompt) {
-      throw new HttpError(409, "Cannot switch workspace while a turn is running");
-    }
-
-    const targetDir = this.expandUserPath(rawPath);
-    if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
-      throw new HttpError(400, `Directory does not exist: ${targetDir}`);
-    }
-
-    if (targetDir === this.controller.getWorkspaceRoot()) {
-      return {
-        workspaceRoot: targetDir,
-        session: this.controller.getSessionInfo(),
-        switched: false,
-      };
-    }
-
-    const oldController = this.controller;
-    const nextController = await this.onSwitchWorkspace(targetDir, oldController);
-
-    if (this.unsubscribeEventBus) {
-      this.unsubscribeEventBus();
-      this.unsubscribeEventBus = null;
-    }
-    oldController.setApprovalHandler(null);
-    for (const [id, entry] of this.pendingApprovals) {
-      entry.resolve("deny");
-      this.pendingApprovals.delete(id);
-    }
-    this.guiModelCache.clear();
-    this.initialRemoteAttempted.clear();
-
-    this.controller = nextController;
-    this.controllerSwapped = true;
-    this.controller.setApprovalHandler((req) => this.handleApprovalRequest(req));
-    this.unsubscribeEventBus = this.controller.eventBus.subscribe((event) => {
-      this.broadcastSse("agent_event", event);
-    });
-
-    await oldController.dispose();
-
-    this.broadcastSse("state_changed", {
-      reason: "workspace_switched",
-      workspaceRoot: targetDir,
-    });
-
-    return {
-      workspaceRoot: targetDir,
-      session: this.controller.getSessionInfo(),
-      switched: true,
-    };
-  }
-
   private async handleApiRequest(
     method: string,
     pathname: string,
@@ -712,32 +1265,272 @@ export class GuiServer {
     }
 
     if (pathname === "/api/state" && method === "GET") {
-      const snapshot = await this.buildStateSnapshot();
+      const sessionId = url.searchParams.get("sessionId");
+      const snapshot = await this.buildStateSnapshot(sessionId);
       sendJson(res, 200, snapshot);
       return;
     }
 
-    if (pathname === "/api/workspaces" && method === "GET") {
+    if (pathname === "/api/messages" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId");
+      const beforeId = url.searchParams.get("beforeId")?.trim() || undefined;
+      const limitRaw = Number.parseInt(
+        url.searchParams.get("limit") ?? String(INITIAL_HISTORY_LIMIT),
+        10,
+      );
+      const limit =
+        Number.isFinite(limitRaw) && limitRaw > 0
+          ? Math.min(limitRaw, MAX_HISTORY_PAGE_LIMIT)
+          : INITIAL_HISTORY_LIMIT;
+
+      const slot = await this.resolveTargetSlot(sessionId);
+      const allMessages =
+        slot.controller.getBranchMessages?.() ?? slot.controller.getActiveMessages();
+      let endIndex = allMessages.length;
+      if (beforeId) {
+        const found = allMessages.findIndex((m) => m.id === beforeId);
+        if (found >= 0) {
+          endIndex = found;
+        }
+      }
+      const startIndex = Math.max(0, endIndex - limit);
+      const messages = allMessages.slice(startIndex, endIndex);
       sendJson(res, 200, {
-        workspaceRoot: this.controller.getWorkspaceRoot(),
-        workspaces: this.listAvailableWorkspaces(),
+        messages,
+        hasMore: startIndex > 0,
+        totalMessages: allMessages.length,
       });
       return;
     }
 
-    if (pathname === "/api/workspace" && method === "POST") {
+    if (pathname === "/api/workspaces" && method === "GET") {
+      const workspaces = this.listAvailableWorkspaces();
+      sendJson(res, 200, {
+        workspaceRoot: this.getActiveController().getWorkspaceRoot(),
+        workspaces,
+        projects: this.buildProjectsSummary(workspaces),
+      });
+      return;
+    }
+
+    if ((pathname === "/api/workspace" || pathname === "/api/projects") && method === "POST") {
       const body = await readJsonBody(req);
       const workspaceRoot = typeof body.workspaceRoot === "string" ? body.workspaceRoot.trim() : "";
       if (!workspaceRoot) {
         throw new HttpError(400, "Missing 'workspaceRoot'");
       }
-      const result = await this.switchWorkspace(workspaceRoot);
+      const switchTo = body.switchTo !== false;
+      const result = await this.openOrSwitchWorkspace(workspaceRoot, switchTo);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === "/api/files/tree" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId");
+      const relPath = url.searchParams.get("path")?.trim() || ".";
+      const showHidden = url.searchParams.get("hidden") === "true";
+      const slot = await this.resolveTargetSlot(sessionId);
+      const root = this.getEffectiveRootForController(slot.controller);
+      let targetDir: string;
+      try {
+        targetDir = resolveScopedPath(relPath, root);
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+      }
+      if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
+        throw new HttpError(400, `Directory does not exist: ${relPath}`);
+      }
+
+      const rawEntries = readdirSync(targetDir, { withFileTypes: true });
+      const entries = rawEntries
+        .filter(
+          (e) =>
+            !IGNORED_TREE_NAMES.has(e.name) &&
+            (showHidden || !e.name.startsWith(".")) &&
+            (e.isDirectory() || e.isFile()),
+        )
+        .map((e) => {
+          const full = join(targetDir, e.name);
+          const rel = relative(root, full).replace(/\\/g, "/");
+          let size: number | undefined;
+          if (e.isFile()) {
+            try {
+              size = statSync(full).size;
+            } catch {
+              size = undefined;
+            }
+          }
+          return {
+            name: e.name,
+            path: full,
+            relativePath: rel,
+            kind: e.isDirectory() ? ("dir" as const) : ("file" as const),
+            size,
+          };
+        })
+        .sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+
+      const currentRel = relative(root, targetDir).replace(/\\/g, "/");
+      const parentRel =
+        currentRel && currentRel !== "."
+          ? dirname(currentRel) === "."
+            ? ""
+            : dirname(currentRel).replace(/\\/g, "/")
+          : null;
+
+      sendJson(res, 200, {
+        root,
+        relativePath: currentRel === "." ? "" : currentRel,
+        parentRelativePath: parentRel,
+        entries,
+      });
+      return;
+    }
+
+    if (pathname === "/api/files/content" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId");
+      const relPath = url.searchParams.get("path")?.trim() || "";
+      if (!relPath) {
+        throw new HttpError(400, "Missing 'path' query parameter");
+      }
+      const slot = await this.resolveTargetSlot(sessionId);
+      const root = this.getEffectiveRootForController(slot.controller);
+      let filePath: string;
+      try {
+        filePath = resolveScopedPath(relPath, root);
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+      }
+      if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+        throw new HttpError(404, `File not found: ${relPath}`);
+      }
+
+      const st = statSync(filePath);
+      const buf = readFileSync(filePath);
+      const slice =
+        buf.length > MAX_FILE_PREVIEW_BYTES ? buf.subarray(0, MAX_FILE_PREVIEW_BYTES) : buf;
+      const isBinary = slice.includes(0);
+      const content = isBinary ? "" : slice.toString("utf8");
+
+      sendJson(res, 200, {
+        path: filePath,
+        relativePath: relative(root, filePath).replace(/\\/g, "/"),
+        content,
+        size: st.size,
+        truncated: buf.length > MAX_FILE_PREVIEW_BYTES,
+        isBinary,
+      });
+      return;
+    }
+
+    if (pathname === "/api/git/diff" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId");
+      const targetPath = url.searchParams.get("path")?.trim() || undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      const root = this.getEffectiveRootForController(slot.controller);
+      const repoInfo = inspectGitRepo(root);
+
+      if (!repoInfo.isGitRepo) {
+        sendJson(res, 200, {
+          isGitRepo: false,
+          branch: null,
+          files: [],
+          selectedPath: null,
+          diff: "",
+        });
+        return;
+      }
+
+      const porcelain = this.tryGit(root, ["status", "--porcelain=v1"]) ?? "";
+      const files: Array<{ path: string; status: string }> = [];
+      for (const rawLine of porcelain.split(/\r?\n/)) {
+        if (!rawLine.trim()) continue;
+        const status = rawLine.slice(0, 2).trim() || "M";
+        let filePath = rawLine.slice(3).trim();
+        if (filePath.includes(" -> ")) {
+          filePath = filePath.split(" -> ").pop()?.trim() ?? filePath;
+        }
+        if (filePath.startsWith('"') && filePath.endsWith('"')) {
+          filePath = filePath.slice(1, -1);
+        }
+        if (filePath) {
+          files.push({ path: filePath, status });
+        }
+      }
+
+      const selectedPath = targetPath ?? files[0]?.path ?? null;
+      let diff = "";
+      if (selectedPath) {
+        const entry = files.find((f) => f.path === selectedPath);
+        if (entry?.status === "??") {
+          try {
+            const abs = resolveScopedPath(selectedPath, root);
+            if (existsSync(abs) && statSync(abs).isFile()) {
+              const raw = readFileSync(abs);
+              if (raw.includes(0)) {
+                diff = `--- /dev/null\n+++ b/${selectedPath}\n@@ -0,0 +1 @@\n+[binary file: ${raw.length} bytes]`;
+              } else {
+                const lines = raw
+                  .subarray(0, MAX_FILE_PREVIEW_BYTES)
+                  .toString("utf8")
+                  .split(/\r?\n/);
+                diff = [
+                  "--- /dev/null",
+                  `+++ b/${selectedPath}`,
+                  `@@ -0,0 +1,${lines.length} @@`,
+                  ...lines.map((l) => `+${l}`),
+                ].join("\n");
+              }
+            }
+          } catch {
+            diff = "";
+          }
+        } else {
+          diff =
+            this.tryGit(root, ["diff", "HEAD", "--", selectedPath]) ??
+            this.tryGit(root, ["diff", "--", selectedPath]) ??
+            "";
+        }
+      }
+
+      sendJson(res, 200, {
+        isGitRepo: true,
+        branch: repoInfo.branch,
+        files,
+        selectedPath,
+        diff,
+      });
+      return;
+    }
+
+    if (pathname === "/api/terminal/exec" && method === "POST") {
+      const body = await readJsonBody(req);
+      const command = typeof body.command === "string" ? body.command.trim() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const timeoutRaw = typeof body.timeoutMs === "number" ? body.timeoutMs : 30_000;
+      const timeoutMs = Math.max(1000, Math.min(120_000, Math.round(timeoutRaw)));
+      if (!command) {
+        throw new HttpError(400, "Missing non-empty 'command'");
+      }
+
+      const slot = await this.resolveTargetSlot(sessionId);
+      const root = this.getEffectiveRootForController(slot.controller);
+      const result = await this.runWorkspaceTerminalCommand({
+        controller: slot.controller,
+        command,
+        cwd: root,
+        timeoutMs,
+      });
       sendJson(res, 200, result);
       return;
     }
 
     if (pathname === "/api/fs/dirs" && method === "GET") {
-      const rawPath = url.searchParams.get("path")?.trim() || this.controller.getWorkspaceRoot();
+      const rawPath =
+        url.searchParams.get("path")?.trim() || this.getActiveController().getWorkspaceRoot();
       const showHidden = url.searchParams.get("hidden") === "true";
       const targetDir = this.expandUserPath(rawPath);
       if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
@@ -758,20 +1551,20 @@ export class GuiServer {
     }
 
     if (pathname === "/api/slash-hints" && method === "GET") {
+      const controller = this.getActiveController();
       const q = url.searchParams.get("q") ?? "/";
       const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "12", 10);
       const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 30) : 12;
       const hintLocale =
         normalizeLocale(url.searchParams.get("lang") ?? url.searchParams.get("locale")) ??
-        this.controller.getLocale();
+        controller.getLocale();
       const result = getSlashSuggestions(
         q,
-        this.controller.listCommands(),
-        this.controller.listProviders(),
+        controller.listCommands(),
+        controller.listProviders(),
         limit,
         hintLocale,
       );
-      // Filter out TUI-only /exit in GUI suggestions
       const items = result.items.filter((item) => item.label !== "/exit");
       sendJson(res, 200, {
         items,
@@ -785,22 +1578,25 @@ export class GuiServer {
       const body = await readJsonBody(req);
       const text = typeof body.text === "string" ? body.text.trim() : "";
       const images = this.parsePromptImages(body.images);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!text && (!images || images.length === 0)) {
         throw new HttpError(400, "Missing non-empty 'text' or 'images'");
       }
 
-      if (this.controller.isRunning() || this.runningPrompt) {
-        this.controller.followUp(text || "[image attached]");
-        sendJson(res, 202, { ok: true, queued: "follow_up" });
+      const slot = await this.resolveTargetSlot(sessionId);
+
+      if (this.isSlotRunning(slot)) {
+        slot.controller.followUp(text || "[image attached]");
+        sendJson(res, 202, { ok: true, queued: "follow_up", sessionId: slot.sessionId });
         return;
       }
 
-      const run = this.controller
+      const run = slot.controller
         .prompt(text, images)
         .catch((err) => {
           const errorEvent: AgentEvent = {
             type: "error",
-            sessionId: this.controller.getSessionInfo().sessionId,
+            sessionId: slot.sessionId,
             error: err instanceof Error ? err.message : String(err),
             recoverable: true,
             timestamp: new Date().toISOString(),
@@ -808,50 +1604,62 @@ export class GuiServer {
           this.broadcastSse("agent_event", errorEvent);
         })
         .finally(() => {
-          this.runningPrompt = null;
-          this.broadcastSse("state_changed", { reason: "prompt_finished" });
+          slot.runningPrompt = null;
+          this.broadcastSse("state_changed", {
+            reason: "prompt_finished",
+            sessionId: slot.sessionId,
+          });
         });
 
-      this.runningPrompt = run;
-      sendJson(res, 202, { ok: true, queued: "prompt" });
+      slot.runningPrompt = run;
+      sendJson(res, 202, { ok: true, queued: "prompt", sessionId: slot.sessionId });
       return;
     }
 
     if (pathname === "/api/steer" && method === "POST") {
       const body = await readJsonBody(req);
       const text = typeof body.text === "string" ? body.text.trim() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!text) throw new HttpError(400, "Missing non-empty 'text'");
-      this.controller.steer(text);
-      sendJson(res, 200, { ok: true });
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.steer(text);
+      sendJson(res, 200, { ok: true, sessionId: slot.sessionId });
       return;
     }
 
     if (pathname === "/api/follow-up" && method === "POST") {
       const body = await readJsonBody(req);
       const text = typeof body.text === "string" ? body.text.trim() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!text) throw new HttpError(400, "Missing non-empty 'text'");
-      this.controller.followUp(text);
-      sendJson(res, 200, { ok: true });
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.followUp(text);
+      sendJson(res, 200, { ok: true, sessionId: slot.sessionId });
       return;
     }
 
     if (pathname === "/api/abort" && method === "POST") {
-      this.controller.abort();
-      sendJson(res, 200, { ok: true });
+      const body = await readJsonBody(req);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.abort();
+      sendJson(res, 200, { ok: true, sessionId: slot.sessionId });
       return;
     }
 
     if (pathname === "/api/command" && method === "POST") {
       const body = await readJsonBody(req);
       const line = typeof body.line === "string" ? body.line.trim() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!line.startsWith("/")) {
         throw new HttpError(400, "Command must start with '/'");
       }
+      const slot = await this.resolveTargetSlot(sessionId);
       const output: string[] = [];
-      const handled = await this.controller.runCommand(line, (msg) => {
+      const handled = await slot.controller.runCommand(line, (msg) => {
         output.push(msg);
       });
-      this.broadcastSse("state_changed", { reason: "command", line });
+      this.broadcastSse("state_changed", { reason: "command", line, sessionId: slot.sessionId });
       sendJson(res, 200, { handled, output });
       return;
     }
@@ -860,10 +1668,81 @@ export class GuiServer {
       const body = await readJsonBody(req);
       const title =
         typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined;
-      const session = this.controller.createNewSession(title);
+      const workspaceId =
+        typeof body.workspaceId === "string" && body.workspaceId.trim()
+          ? body.workspaceId.trim()
+          : undefined;
+      const workspaceRoot =
+        typeof body.workspaceRoot === "string" && body.workspaceRoot.trim()
+          ? body.workspaceRoot.trim()
+          : undefined;
+      const useWorktree = Boolean(body.useWorktree);
+      const worktreeBranch =
+        typeof body.worktreeBranch === "string" && body.worktreeBranch.trim()
+          ? body.worktreeBranch.trim()
+          : undefined;
+      const switchTo = body.switchTo !== false;
+
+      const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId, workspaceRoot });
+      let session: SessionRecord;
+
+      if (entry.container) {
+        let wtPath: string | null = null;
+        let wtBranch: string | null = null;
+        if (useWorktree) {
+          const wt = createGitWorktree({
+            repoRoot: entry.workspaceRoot,
+            worktreesBaseDir: join(entry.container.workspace.workspaceDataDir, "worktrees"),
+            label: title || "session",
+            branch: worktreeBranch,
+          });
+          wtPath = wt.path;
+          wtBranch = wt.branch;
+        }
+
+        const activeCtrl = this.getActiveController();
+        const activeInfo = activeCtrl.getSessionInfo();
+        const sameWorkspace = activeInfo.workspaceId === entry.workspaceId;
+        const provider = sameWorkspace
+          ? activeInfo.provider
+          : entry.container.config.defaultProvider;
+        const model = sameWorkspace ? activeInfo.model : entry.container.config.defaultModel;
+
+        session = entry.container.repo.createSession({
+          title,
+          provider,
+          model,
+          worktreePath: wtPath,
+          worktreeBranch: wtBranch,
+        });
+
+        const runtime = await SessionRuntime.fromContainer(entry.container, {
+          sessionId: session.sessionId,
+          ownsContainer: false,
+        });
+        runtime.setLocale(activeCtrl.getLocale());
+        runtime.setPermissionMode(activeCtrl.getPermissionMode());
+        runtime.setThinkingLevel(activeCtrl.getThinkingLevel());
+        this.registerSessionSlot(runtime, true);
+      } else if (entry.fallbackController) {
+        session = entry.fallbackController.createNewSession(title, {
+          useWorktree,
+          worktreeBranch,
+        });
+        this.registerSessionSlot(entry.fallbackController, false);
+      } else {
+        throw new HttpError(500, "Workspace entry has no controller or container");
+      }
+
+      if (switchTo) {
+        this.activeWorkspaceId = entry.workspaceId;
+        this.activeSessionId = session.sessionId;
+      }
+
       this.broadcastSse("state_changed", {
         reason: "session_created",
         sessionId: session.sessionId,
+        workspaceId: entry.workspaceId,
       });
       sendJson(res, 201, { session });
       return;
@@ -872,11 +1751,25 @@ export class GuiServer {
     if (pathname === "/api/sessions/switch" && method === "POST") {
       const body = await readJsonBody(req);
       const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+      const workspaceId =
+        typeof body.workspaceId === "string" && body.workspaceId.trim()
+          ? body.workspaceId.trim()
+          : undefined;
+      const workspaceRoot =
+        typeof body.workspaceRoot === "string" && body.workspaceRoot.trim()
+          ? body.workspaceRoot.trim()
+          : undefined;
       if (!sessionId) throw new HttpError(400, "Missing 'sessionId'");
-      const session = this.controller.switchSession(sessionId);
+
+      const slot = await this.getOrCreateSessionSlot(sessionId, { workspaceId, workspaceRoot });
+      this.activeWorkspaceId = slot.workspaceId;
+      this.activeSessionId = slot.sessionId;
+      const session = slot.controller.getSessionInfo();
+
       this.broadcastSse("state_changed", {
         reason: "session_switched",
         sessionId: session.sessionId,
+        workspaceId: session.workspaceId,
       });
       sendJson(res, 200, { session });
       return;
@@ -886,22 +1779,106 @@ export class GuiServer {
       const body = await readJsonBody(req);
       const title =
         typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined;
-      const session = this.controller.forkCurrentSession(title);
+      const sourceSessionId =
+        typeof body.sessionId === "string" && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const slot = await this.resolveTargetSlot(sourceSessionId);
+      const entry = this.workspaceEntries.get(slot.workspaceId);
+
+      let forked: SessionRecord;
+      if (entry?.container) {
+        const info = slot.controller.getSessionInfo();
+        forked = entry.container.repo.forkSession({
+          sourceSessionId: info.sessionId,
+          title,
+          provider: info.provider,
+          model: info.model,
+        });
+        const runtime = await SessionRuntime.fromContainer(entry.container, {
+          sessionId: forked.sessionId,
+          ownsContainer: false,
+        });
+        runtime.setLocale(slot.controller.getLocale());
+        runtime.setPermissionMode(slot.controller.getPermissionMode());
+        runtime.setThinkingLevel(slot.controller.getThinkingLevel());
+        this.registerSessionSlot(runtime, true);
+      } else {
+        forked = slot.controller.forkCurrentSession(title);
+      }
+
+      this.activeWorkspaceId = forked.workspaceId;
+      this.activeSessionId = forked.sessionId;
+
       this.broadcastSse("state_changed", {
         reason: "session_forked",
-        sessionId: session.sessionId,
+        sessionId: forked.sessionId,
+        workspaceId: forked.workspaceId,
       });
-      sendJson(res, 201, { session });
+      sendJson(res, 201, { session: forked });
       return;
     }
 
     const sessionDeleteMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
     if (sessionDeleteMatch?.[1] && method === "DELETE") {
       const sessionId = decodeURIComponent(sessionDeleteMatch[1]);
-      const deleted = this.controller.deleteSession(sessionId);
+      const loadedSlot = this.sessionSlots.get(sessionId);
+      if (loadedSlot && this.isSlotRunning(loadedSlot)) {
+        throw new HttpError(409, "Cannot delete a session while it is currently running");
+      }
+
+      const sqlite = this.getSharedSqlite();
+      const record = sqlite?.getSession(sessionId) ?? null;
+      const targetWorkspaceId =
+        loadedSlot?.workspaceId ?? record?.workspaceId ?? this.activeWorkspaceId;
+      const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId: targetWorkspaceId });
+
+      if (loadedSlot?.owned) {
+        await this.disposeSessionSlot(sessionId);
+      }
+
+      let deleted = false;
+      if (entry.container) {
+        const existing = entry.container.repo.getSession(sessionId);
+        deleted = entry.container.repo.deleteSession(sessionId);
+        if (deleted && existing?.worktreePath) {
+          try {
+            removeGitWorktree(entry.workspaceRoot, existing.worktreePath, {
+              branch: existing.worktreeBranch,
+              deleteBranch: false,
+            });
+          } catch {
+            // ignore worktree removal error
+          }
+        }
+      } else if (entry.fallbackController) {
+        deleted = entry.fallbackController.deleteSession(sessionId);
+      }
+
       if (!deleted) {
         throw new HttpError(404, `Session "${sessionId}" not found`);
       }
+
+      if (this.activeSessionId === sessionId) {
+        if (entry.container) {
+          const remaining = entry.container.repo.listSessions(50);
+          const next =
+            remaining.find((s) => s.depth === 0 && s.role === "main") ??
+            remaining[0] ??
+            entry.container.repo.createSession({
+              provider: entry.container.config.defaultProvider,
+              model: entry.container.config.defaultModel,
+            });
+          const nextSlot = await this.getOrCreateSessionSlot(next.sessionId, {
+            workspaceId: entry.workspaceId,
+          });
+          this.activeWorkspaceId = nextSlot.workspaceId;
+          this.activeSessionId = nextSlot.sessionId;
+        } else if (entry.fallbackController) {
+          this.activeSessionId = entry.fallbackController.getSessionInfo().sessionId;
+        }
+      }
+
       this.broadcastSse("state_changed", {
         reason: "session_deleted",
         sessionId,
@@ -909,8 +1886,106 @@ export class GuiServer {
       sendJson(res, 200, {
         deleted: true,
         sessionId,
-        activeSession: this.controller.getSessionInfo(),
+        activeSession: this.getActiveController().getSessionInfo(),
       });
+      return;
+    }
+
+    // --- Git Worktree Management APIs ---
+
+    if (pathname === "/api/worktrees" && method === "GET") {
+      const workspaceId = url.searchParams.get("workspaceId") || this.activeWorkspaceId;
+      const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId });
+      const repoInfo = inspectGitRepo(entry.workspaceRoot);
+      const worktrees: WorktreeListItem[] = listGitWorktrees(entry.workspaceRoot);
+      const sessions = entry.container
+        ? entry.container.repo.listSessions(50)
+        : (this.getSharedSqlite()?.listSessions(entry.workspaceId, 50) ?? []);
+      const sessionWorktrees = sessions
+        .filter((s) => Boolean(s.worktreePath))
+        .map((s) => ({
+          sessionId: s.sessionId,
+          title: s.title,
+          role: s.role,
+          branch: s.worktreeBranch ?? null,
+          status: s.worktreePath ? getWorktreeStatus(s.worktreePath, repoInfo.branch) : null,
+        }));
+      sendJson(res, 200, {
+        workspaceId: entry.workspaceId,
+        workspaceRoot: entry.workspaceRoot,
+        repoInfo,
+        worktrees,
+        sessionWorktrees,
+      });
+      return;
+    }
+
+    if (pathname === "/api/worktrees/merge" && method === "POST") {
+      const body = await readJsonBody(req);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+      const removeAfterMerge = Boolean(body.removeAfterMerge);
+      const deleteBranch = Boolean(body.deleteBranch);
+      if (!sessionId) throw new HttpError(400, "Missing 'sessionId'");
+
+      const loadedSlot = this.sessionSlots.get(sessionId);
+      if (loadedSlot && this.isSlotRunning(loadedSlot)) {
+        throw new HttpError(409, "Cannot merge worktree while its session is running");
+      }
+
+      const sqlite = this.getSharedSqlite();
+      const record = sqlite?.getSession(sessionId) ?? null;
+      if (!record?.worktreeBranch || !record.worktreePath) {
+        throw new HttpError(404, `Session "${sessionId}" does not have an active git worktree`);
+      }
+
+      const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId: record.workspaceId });
+      const result = mergeGitWorktree(entry.workspaceRoot, record.worktreeBranch);
+
+      if (removeAfterMerge) {
+        removeGitWorktree(entry.workspaceRoot, record.worktreePath, {
+          branch: record.worktreeBranch,
+          deleteBranch,
+        });
+        entry.container?.repo.updateSessionWorktree(sessionId, null, null);
+      }
+
+      this.broadcastSse("state_changed", {
+        reason: "worktree_merged",
+        sessionId,
+        branch: record.worktreeBranch,
+      });
+      sendJson(res, 200, { ...result, removed: removeAfterMerge });
+      return;
+    }
+
+    const worktreeDeleteMatch = pathname.match(/^\/api\/worktrees\/([^/]+)$/);
+    if (worktreeDeleteMatch?.[1] && method === "DELETE") {
+      const sessionId = decodeURIComponent(worktreeDeleteMatch[1]);
+      const deleteBranch = url.searchParams.get("deleteBranch") === "true";
+
+      const loadedSlot = this.sessionSlots.get(sessionId);
+      if (loadedSlot && this.isSlotRunning(loadedSlot)) {
+        throw new HttpError(409, "Cannot remove worktree while its session is running");
+      }
+
+      const sqlite = this.getSharedSqlite();
+      const record = sqlite?.getSession(sessionId) ?? null;
+      if (!record?.worktreePath) {
+        throw new HttpError(404, `Session "${sessionId}" does not have an active git worktree`);
+      }
+
+      const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId: record.workspaceId });
+      removeGitWorktree(entry.workspaceRoot, record.worktreePath, {
+        branch: record.worktreeBranch,
+        deleteBranch,
+      });
+      entry.container?.repo.updateSessionWorktree(sessionId, null, null);
+
+      this.broadcastSse("state_changed", {
+        reason: "worktree_removed",
+        sessionId,
+      });
+      sendJson(res, 200, { ok: true, sessionId });
       return;
     }
 
@@ -920,16 +1995,19 @@ export class GuiServer {
         typeof body.instructions === "string" && body.instructions.trim()
           ? body.instructions.trim()
           : undefined;
-      const result = await this.controller.compact(instructions);
-      this.broadcastSse("state_changed", { reason: "compacted" });
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      const result = await slot.controller.compact(instructions);
+      this.broadcastSse("state_changed", { reason: "compacted", sessionId: slot.sessionId });
       sendJson(res, 200, result);
       return;
     }
 
     if (pathname === "/api/models" && method === "GET") {
+      const controller = this.getActiveController();
       const provider = url.searchParams.get("provider") || undefined;
       const fetchRemote = url.searchParams.get("remote") === "true";
-      const models = await this.listGuiModels({
+      const models = await this.listGuiModels(controller, {
         provider,
         fetchRemote,
       });
@@ -941,11 +2019,18 @@ export class GuiServer {
       const body = await readJsonBody(req);
       const provider = typeof body.provider === "string" ? body.provider.trim() : "";
       const model = typeof body.model === "string" ? body.model.trim() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!provider || !model) {
         throw new HttpError(400, "Both 'provider' and 'model' are required");
       }
-      this.controller.setModel(provider, model);
-      this.broadcastSse("state_changed", { reason: "model_changed", provider, model });
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.setModel(provider, model);
+      this.broadcastSse("state_changed", {
+        reason: "model_changed",
+        provider,
+        model,
+        sessionId: slot.sessionId,
+      });
       sendJson(res, 200, { provider, model });
       return;
     }
@@ -953,14 +2038,20 @@ export class GuiServer {
     if (pathname === "/api/thinking" && method === "POST") {
       const body = await readJsonBody(req);
       const level = typeof body.level === "string" ? body.level.trim().toLowerCase() : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!THINKING_LEVELS.includes(level as ThinkingLevel)) {
         throw new HttpError(
           400,
           `Invalid thinking level "${level}". Expected one of: ${THINKING_LEVELS.join(", ")}`,
         );
       }
-      this.controller.setThinkingLevel(level as ThinkingLevel);
-      this.broadcastSse("state_changed", { reason: "thinking_changed", level });
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.setThinkingLevel(level as ThinkingLevel);
+      this.broadcastSse("state_changed", {
+        reason: "thinking_changed",
+        level,
+        sessionId: slot.sessionId,
+      });
       sendJson(res, 200, { level });
       return;
     }
@@ -968,6 +2059,7 @@ export class GuiServer {
     if (pathname === "/api/permission-mode" && method === "POST") {
       const body = await readJsonBody(req);
       const raw = typeof body.mode === "string" ? body.mode : "";
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       const mode = normalizePermissionMode(raw);
       if (!mode) {
         throw new HttpError(
@@ -975,9 +2067,14 @@ export class GuiServer {
           `Invalid permission mode "${raw}". Expected one of: ${PERMISSION_MODES.join(", ")}`,
         );
       }
-      this.controller.setPermissionMode(mode);
-      this.broadcastSse("state_changed", { reason: "permission_mode_changed", mode });
-      sendJson(res, 200, { mode, permissions: this.controller.getEffectivePermissions() });
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.setPermissionMode(mode);
+      this.broadcastSse("state_changed", {
+        reason: "permission_mode_changed",
+        mode,
+        sessionId: slot.sessionId,
+      });
+      sendJson(res, 200, { mode, permissions: slot.controller.getEffectivePermissions() });
       return;
     }
 
@@ -988,7 +2085,9 @@ export class GuiServer {
       if (!locale) {
         throw new HttpError(400, `Invalid locale "${raw}". Expected one of: ${LOCALES.join(", ")}`);
       }
-      this.controller.setLocale(locale);
+      for (const slot of this.sessionSlots.values()) {
+        slot.controller.setLocale(locale);
+      }
       this.broadcastSse("state_changed", { reason: "locale_changed", locale });
       sendJson(res, 200, { locale });
       return;
@@ -998,12 +2097,14 @@ export class GuiServer {
       const body = await readJsonBody(req);
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const active = Boolean(body.active);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       if (!name) throw new HttpError(400, "Missing skill 'name'");
-      const sessionId = this.controller.getSessionInfo().sessionId;
+      const slot = await this.resolveTargetSlot(sessionId);
+      const sid = slot.controller.getSessionInfo().sessionId;
       if (active) {
-        this.controller.skills.activateForSession(sessionId, name);
+        slot.controller.skills.activateForSession(sid, name);
       } else {
-        this.controller.skills.deactivateForSession(sessionId, name);
+        slot.controller.skills.deactivateForSession(sid, name);
       }
       this.broadcastSse("state_changed", { reason: "skill_toggled", name, active });
       sendJson(res, 200, { name, active });
@@ -1011,24 +2112,27 @@ export class GuiServer {
     }
 
     if (pathname === "/api/skills/reload" && method === "POST") {
-      const skills = this.controller.skills.reload();
+      const controller = this.getActiveController();
+      const skills = controller.skills.reload();
       this.broadcastSse("state_changed", { reason: "skills_reloaded" });
       sendJson(res, 200, { count: skills.length });
       return;
     }
 
     if (pathname === "/api/memories" && method === "GET") {
-      const session = this.controller.getSessionInfo();
+      const controller = this.getActiveController();
+      const session = controller.getSessionInfo();
       const q = (url.searchParams.get("q") ?? "").trim();
       const scopeCtx = { workspaceId: session.workspaceId, sessionId: session.sessionId };
       const memories = q
-        ? this.controller.memory.search(q, scopeCtx, { limit: 50 })
-        : this.controller.memory.list(scopeCtx, { limit: 50 });
+        ? controller.memory.search(q, scopeCtx, { limit: 50 })
+        : controller.memory.list(scopeCtx, { limit: 50 });
       sendJson(res, 200, { memories });
       return;
     }
 
     if (pathname === "/api/memories" && method === "POST") {
+      const controller = this.getActiveController();
       const body = await readJsonBody(req);
       const scope = typeof body.scope === "string" ? body.scope.trim() : "workspace";
       const content = typeof body.content === "string" ? body.content.trim() : "";
@@ -1046,8 +2150,8 @@ export class GuiServer {
       const tags = Array.isArray(body.tags)
         ? body.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
         : [];
-      const session = this.controller.getSessionInfo();
-      const record = this.controller.memory.save(
+      const session = controller.getSessionInfo();
+      const record = controller.memory.save(
         {
           scope: scope as MemoryScope,
           content,
@@ -1063,10 +2167,11 @@ export class GuiServer {
     }
 
     if (pathname.startsWith("/api/memories/") && method === "DELETE") {
+      const controller = this.getActiveController();
       const id = decodeURIComponent(pathname.slice("/api/memories/".length));
       if (!id) throw new HttpError(400, "Missing memory id");
-      const session = this.controller.getSessionInfo();
-      const deleted = this.controller.memory.delete(id, {
+      const session = controller.getSessionInfo();
+      const deleted = controller.memory.delete(id, {
         workspaceId: session.workspaceId,
         sessionId: session.sessionId,
       });
@@ -1078,6 +2183,36 @@ export class GuiServer {
       return;
     }
 
+    if (pathname === "/api/external-paths" && method === "GET") {
+      sendJson(res, 200, { paths: this.listTemporaryExternalPaths() });
+      return;
+    }
+
+    if (pathname === "/api/external-paths" && method === "POST") {
+      const body = await readJsonBody(req);
+      const targetPath = typeof body.path === "string" ? body.path.trim() : "";
+      if (!targetPath) {
+        throw new HttpError(400, "Missing non-empty 'path'");
+      }
+      const canonical = this.addTemporaryExternalPathAll(targetPath);
+      const paths = this.listTemporaryExternalPaths();
+      this.broadcastSse("state_changed", { reason: "external_path_added", path: canonical });
+      sendJson(res, 201, { path: canonical, paths });
+      return;
+    }
+
+    if (pathname === "/api/external-paths" && method === "DELETE") {
+      const targetPath = url.searchParams.get("path")?.trim() ?? "";
+      if (!targetPath) {
+        throw new HttpError(400, "Missing 'path' query parameter");
+      }
+      const removed = this.removeTemporaryExternalPathAll(targetPath);
+      const paths = this.listTemporaryExternalPaths();
+      this.broadcastSse("state_changed", { reason: "external_path_removed", path: targetPath });
+      sendJson(res, 200, { removed, paths });
+      return;
+    }
+
     if (pathname.startsWith("/api/approvals/") && method === "POST") {
       const id = decodeURIComponent(pathname.slice("/api/approvals/".length));
       const entry = this.pendingApprovals.get(id);
@@ -1086,8 +2221,19 @@ export class GuiServer {
       }
       const body = await readJsonBody(req);
       const decision = typeof body.decision === "string" ? body.decision.trim() : "";
+      const whitelistPath =
+        typeof body.whitelistPath === "string" && body.whitelistPath.trim()
+          ? body.whitelistPath.trim()
+          : undefined;
       if (!VALID_DECISIONS.has(decision)) {
         throw new HttpError(400, "Invalid decision. Expected: allow, allow_session, deny");
+      }
+      if (whitelistPath && decision !== "deny") {
+        this.addTemporaryExternalPathAll(whitelistPath);
+        this.broadcastSse("state_changed", {
+          reason: "external_path_added",
+          path: whitelistPath,
+        });
       }
       this.pendingApprovals.delete(id);
       entry.resolve(decision as ToolApprovalDecision);
@@ -1119,7 +2265,6 @@ export class GuiServer {
     const relativePath = decodedPath.replace(/^\/+/, "");
     const candidate = resolve(this.staticDir, relativePath);
 
-    // Prevent directory traversal outside staticDir
     const normalizedRoot = this.staticDir.endsWith(sep)
       ? this.staticDir
       : `${this.staticDir}${sep}`;

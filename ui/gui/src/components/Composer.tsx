@@ -18,7 +18,14 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "../types";
-import { RefreshIcon, SendIcon, StopIcon } from "./Icons";
+import {
+  CompassIcon,
+  CornerDownRightIcon,
+  ImageIcon,
+  RefreshIcon,
+  SendIcon,
+  StopIcon,
+} from "./Icons";
 
 interface AttachedImage extends ImageContentBlock {
   id: string;
@@ -397,21 +404,7 @@ export function Composer({
                 disabled={isRunning || attachedImages.length >= MAX_IMAGES}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <svg
-                  width={14}
-                  height={14}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.8}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <circle cx="8.5" cy="8.5" r="1.5" />
-                  <polyline points="21 15 16 10 5 21" />
-                </svg>
+                <ImageIcon size={14} />
               </button>
 
               <select
@@ -477,7 +470,9 @@ export function Composer({
                 <>
                   <button
                     type="button"
-                    className="btn"
+                    className="btn icon-only-btn"
+                    title={t.steer}
+                    aria-label={t.steer}
                     disabled={!value.trim()}
                     onClick={() => {
                       const trimmed = value.trim();
@@ -486,11 +481,13 @@ export function Composer({
                       onChange("");
                     }}
                   >
-                    {t.steer}
+                    <CompassIcon size={14} />
                   </button>
                   <button
                     type="button"
-                    className="btn"
+                    className="btn icon-only-btn"
+                    title={t.followUp}
+                    aria-label={t.followUp}
                     disabled={!value.trim()}
                     onClick={() => {
                       const trimmed = value.trim();
@@ -499,22 +496,28 @@ export function Composer({
                       onChange("");
                     }}
                   >
-                    {t.followUp}
+                    <CornerDownRightIcon size={14} />
                   </button>
-                  <button type="button" className="btn btn-danger" onClick={onAbort}>
-                    <StopIcon size={13} />
-                    <span>{t.stop}</span>
+                  <button
+                    type="button"
+                    className="btn btn-danger icon-only-btn"
+                    title={t.stop}
+                    aria-label={t.stop}
+                    onClick={onAbort}
+                  >
+                    <StopIcon size={14} />
                   </button>
                 </>
               ) : (
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary icon-only-btn"
+                  title={t.send}
+                  aria-label={t.send}
                   disabled={!value.trim() && attachedImages.length === 0}
                   onClick={() => handleSubmit()}
                 >
-                  <SendIcon size={14} />
-                  <span>{t.send}</span>
+                  <SendIcon size={15} />
                 </button>
               )}
             </div>

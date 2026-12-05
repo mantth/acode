@@ -791,7 +791,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     const ruleWidth = Math.min(maxWidth, 96);
     const title = truncateDisplayWidth(
       `${ansi.bold(ansi.cyan("acode"))} ${ansi.dim(
-        pickText(locale, "— A Simple General-Purpose Agent", "— 轻量通用智能体"),
+        pickText(locale, "— A Lightweight Coding Agent", "— 轻量编码智能体"),
       )}`,
       maxWidth,
     );

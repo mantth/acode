@@ -1,34 +1,79 @@
 import { useRef, useState } from "react";
 import type { GuiMessages } from "../i18n";
 import type {
+  GuiProjectSummary,
   GuiSkillItem,
   MCPServerStatus,
   MemoryRecord,
   MemoryScope,
+  PendingApprovalItem,
   SessionRecord,
 } from "../types";
 import {
+  ArrowLeftIcon,
+  BookmarkIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
+  FolderIcon,
+  FolderPlusIcon,
   ForkIcon,
+  GitBranchIcon,
+  PinIcon,
   PlusIcon,
   RefreshIcon,
   RestoreIcon,
+  SaveIcon,
   SearchIcon,
+  ServerIcon,
+  SparkleIcon,
   TrashIcon,
 } from "./Icons";
 
 type SidebarTab = "sessions" | "skills" | "memories" | "mcp";
 
+const COLLAPSED_PROJECTS_KEY = "acode-gui-collapsed-projects";
+
+function readCollapsedProjects(): string[] {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_PROJECTS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveCollapsedProjects(ids: string[]): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface SidebarProps {
   messages: GuiMessages;
   activeSessionId: string;
+  activeWorkspaceId: string;
+  projects: GuiProjectSummary[];
   sessions: SessionRecord[];
+  runningSessionIds: string[];
+  pendingApprovals: PendingApprovalItem[];
+  canAddProject: boolean;
   hiddenSessionIds: string[];
   skills: GuiSkillItem[];
   memories: MemoryRecord[];
   mcpServers: MCPServerStatus[];
-  onCreateSession: () => void;
-  onSwitchSession: (sessionId: string) => void;
+  onOpenAddProject: () => void;
+  onCreateSession: (options?: {
+    workspaceId?: string;
+    workspaceRoot?: string;
+    useWorktree?: boolean;
+  }) => void;
+  onSwitchSession: (sessionId: string, workspaceId?: string) => void;
   onHideSession: (sessionId: string) => void;
   onRestoreSession: (sessionId: string) => void;
   onRestoreHiddenSessions: () => void;
@@ -44,11 +89,17 @@ interface SidebarProps {
 export function Sidebar({
   messages,
   activeSessionId,
+  activeWorkspaceId,
+  projects,
   sessions,
+  runningSessionIds,
+  pendingApprovals,
+  canAddProject,
   hiddenSessionIds,
   skills,
   memories,
   mcpServers,
+  onOpenAddProject,
   onCreateSession,
   onSwitchSession,
   onHideSession,
@@ -64,6 +115,7 @@ export function Sidebar({
 }: SidebarProps) {
   const [tab, setTab] = useState<SidebarTab>("sessions");
   const [showTrash, setShowTrash] = useState(false);
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>(readCollapsedProjects);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState("");
   const [newMemContent, setNewMemContent] = useState("");
@@ -73,8 +125,45 @@ export function Sidebar({
 
   const t = messages.sidebar;
   const hiddenSet = new Set(hiddenSessionIds);
-  const visibleSessions = sessions.filter((s) => !hiddenSet.has(s.sessionId));
-  const trashedSessions = sessions.filter((s) => hiddenSet.has(s.sessionId));
+  const runningSet = new Set(runningSessionIds);
+  const collapsedSet = new Set(collapsedProjectIds);
+
+  const approvalsBySession = new Map<string, number>();
+  for (const item of pendingApprovals) {
+    const sid = item.request.sessionId;
+    approvalsBySession.set(sid, (approvalsBySession.get(sid) ?? 0) + 1);
+  }
+
+  // Gather all sessions across all projects (fallback to active workspace's sessions if projects empty)
+  const effectiveProjects: GuiProjectSummary[] =
+    projects.length > 0
+      ? projects
+      : [
+          {
+            workspaceId: activeWorkspaceId,
+            workspaceRoot: "",
+            name: "Workspace",
+            isGitRepo: false,
+            gitBranch: null,
+            lastAccessedAt: "",
+            sessions,
+            runningSessionIds,
+          },
+        ];
+
+  const allSessions = effectiveProjects.flatMap((p) => p.sessions);
+  const visibleTotalSessions = allSessions.filter((s) => !hiddenSet.has(s.sessionId)).length;
+  const trashedSessions = allSessions.filter((s) => hiddenSet.has(s.sessionId));
+  const projectNameById = new Map(effectiveProjects.map((p) => [p.workspaceId, p.name]));
+  const activeProject = effectiveProjects.find((p) => p.workspaceId === activeWorkspaceId);
+
+  const toggleProjectCollapsed = (workspaceId: string) => {
+    const next = collapsedSet.has(workspaceId)
+      ? collapsedProjectIds.filter((id) => id !== workspaceId)
+      : [...collapsedProjectIds, workspaceId];
+    setCollapsedProjectIds(next);
+    saveCollapsedProjects(next);
+  };
 
   const handlePermanentDelete = async (session: SessionRecord) => {
     if (deletingSessionId) return;
@@ -103,47 +192,89 @@ export function Sidebar({
   return (
     <aside className="sidebar" aria-label={t.ariaLabel}>
       <div className="sidebar-top">
-        <button type="button" className="new-session-btn" onClick={onCreateSession}>
-          <PlusIcon size={15} />
-          <span>{t.newSession}</span>
-        </button>
+        <div className="sidebar-primary-actions">
+          <button
+            type="button"
+            className="new-session-btn"
+            title={t.newSession}
+            aria-label={t.newSession}
+            onClick={() => onCreateSession({ workspaceId: activeWorkspaceId })}
+          >
+            <PlusIcon size={15} />
+          </button>
+          {activeProject?.isGitRepo && (
+            <button
+              type="button"
+              className="new-worktree-btn"
+              title={t.newWorktreeInProjectTitle(activeProject.name)}
+              aria-label={t.newWorktreeInProjectTitle(activeProject.name)}
+              onClick={() =>
+                onCreateSession({
+                  workspaceId: activeWorkspaceId,
+                  useWorktree: true,
+                })
+              }
+            >
+              <GitBranchIcon size={15} />
+            </button>
+          )}
+          {canAddProject && (
+            <button
+              type="button"
+              className="new-worktree-btn"
+              title={t.addProject}
+              aria-label={t.addProject}
+              onClick={onOpenAddProject}
+            >
+              <FolderPlusIcon size={15} />
+            </button>
+          )}
+        </div>
 
         <div className="segmented-tabs" role="tablist">
           <button
             type="button"
             role="tab"
             aria-selected={tab === "sessions"}
+            title={t.tabSessions}
+            aria-label={t.tabSessions}
             className={`segmented-tab-btn${tab === "sessions" ? " active" : ""}`}
             onClick={() => setTab("sessions")}
           >
-            {t.tabSessions}
+            <FolderIcon size={14} />
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "skills"}
+            title={t.tabSkills}
+            aria-label={t.tabSkills}
             className={`segmented-tab-btn${tab === "skills" ? " active" : ""}`}
             onClick={() => setTab("skills")}
           >
-            {t.tabSkills}
+            <SparkleIcon size={14} />
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "memories"}
+            title={t.tabMemory}
+            aria-label={t.tabMemory}
             className={`segmented-tab-btn${tab === "memories" ? " active" : ""}`}
             onClick={() => setTab("memories")}
           >
-            {t.tabMemory}
+            <BookmarkIcon size={14} />
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "mcp"}
+            title={t.tabMcp}
+            aria-label={t.tabMcp}
             className={`segmented-tab-btn${tab === "mcp" ? " active" : ""}`}
             onClick={() => setTab("mcp")}
           >
-            {t.tabMcp}
+            <ServerIcon size={14} />
           </button>
         </div>
       </div>
@@ -158,21 +289,25 @@ export function Sidebar({
                   {trashedSessions.length > 0 && (
                     <button
                       type="button"
-                      className="icon-text-btn"
+                      className="icon-btn compact-icon-btn"
+                      title={t.restoreAllSessions}
+                      aria-label={t.restoreAllSessions}
                       onClick={() => {
                         onRestoreHiddenSessions();
                         setShowTrash(false);
                       }}
                     >
-                      <span>{t.restoreAllSessions}</span>
+                      <RestoreIcon size={13} />
                     </button>
                   )}
                   <button
                     type="button"
-                    className="icon-text-btn"
+                    className="icon-btn compact-icon-btn"
+                    title={t.backToSessions}
+                    aria-label={t.backToSessions}
                     onClick={() => setShowTrash(false)}
                   >
-                    <span>{t.backToSessions}</span>
+                    <ArrowLeftIcon size={13} />
                   </button>
                 </div>
               </div>
@@ -181,16 +316,24 @@ export function Sidebar({
               ) : (
                 trashedSessions.map((s) => {
                   const isSub = s.depth > 0 || s.role !== "main";
+                  const projName = projectNameById.get(s.workspaceId);
+                  const hasStaticBadges = Boolean(projName || isSub);
+                  const hoverTooltip = `${s.title || t.untitledSession}\n${t.msgsCount(s.messageCount)} · ${s.model}`;
                   return (
-                    <div key={s.sessionId} className={`sidebar-row${isSub ? " nested" : ""}`}>
+                    <div
+                      key={s.sessionId}
+                      className={`sidebar-row${isSub ? " nested" : ""}`}
+                      title={hoverTooltip}
+                    >
                       <div className="sidebar-row-select static">
                         <div className="sidebar-row-main">
                           <span className="sidebar-row-title">{s.title || t.untitledSession}</span>
-                          <span className="sidebar-row-meta">
-                            {isSub && <span className="pill accent">{s.role}</span>}
-                            <span>{t.msgsCount(s.messageCount)}</span>
-                            <span className="mono">{s.model}</span>
-                          </span>
+                          {hasStaticBadges && (
+                            <span className="sidebar-row-meta">
+                              {projName && <span className="pill">{projName}</span>}
+                              {isSub && <span className="pill accent">{s.role}</span>}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="sidebar-row-actions">
@@ -222,65 +365,212 @@ export function Sidebar({
           ) : (
             <>
               <div className="sidebar-toolbar">
-                <span className="sidebar-count">{t.sessionCount(visibleSessions.length)}</span>
+                <span className="sidebar-count">
+                  {t.projectCount(effectiveProjects.length, visibleTotalSessions)}
+                </span>
                 <div className="sidebar-toolbar-actions">
                   <button
                     type="button"
-                    className="icon-text-btn"
+                    className="icon-btn compact-icon-btn trash-count-btn"
+                    title={t.trashLabel(trashedSessions.length)}
+                    aria-label={t.trashLabel(trashedSessions.length)}
                     onClick={() => setShowTrash(true)}
                   >
                     <TrashIcon size={13} />
-                    <span>{t.trashLabel(trashedSessions.length)}</span>
+                    {trashedSessions.length > 0 && (
+                      <span className="trash-count-num">{trashedSessions.length}</span>
+                    )}
                   </button>
                   <button
                     type="button"
-                    className="icon-text-btn"
+                    className="icon-btn compact-icon-btn"
                     onClick={onForkSession}
                     title={t.forkTitle}
+                    aria-label={t.forkTitle}
                   >
                     <ForkIcon size={13} />
-                    <span>{t.fork}</span>
                   </button>
                 </div>
               </div>
-              {visibleSessions.length === 0 ? (
-                <div className="empty-hint">{t.noSessions}</div>
-              ) : (
-                visibleSessions.map((s) => {
-                  const isActive = s.sessionId === activeSessionId;
-                  const isSub = s.depth > 0 || s.role !== "main";
+
+              <div className="project-tree">
+                {effectiveProjects.map((project) => {
+                  const isCollapsed = collapsedSet.has(project.workspaceId);
+                  const isActiveProject = project.workspaceId === activeWorkspaceId;
+                  const visibleSessions = project.sessions.filter(
+                    (s) => !hiddenSet.has(s.sessionId),
+                  );
+                  const projectRunningCount = project.sessions.filter((s) =>
+                    runningSet.has(s.sessionId),
+                  ).length;
+                  const projectApprovalCount = project.sessions.reduce(
+                    (sum, s) => sum + (approvalsBySession.get(s.sessionId) ?? 0),
+                    0,
+                  );
+
                   return (
                     <div
-                      key={s.sessionId}
-                      className={`sidebar-row${isActive ? " active" : ""}${isSub ? " nested" : ""}`}
+                      key={project.workspaceId}
+                      className={`project-group${isActiveProject ? " active-project" : ""}`}
                     >
-                      <button
-                        type="button"
-                        className="sidebar-row-select"
-                        onClick={() => onSwitchSession(s.sessionId)}
-                      >
-                        <div className="sidebar-row-main">
-                          <span className="sidebar-row-title">{s.title || t.untitledSession}</span>
-                          <span className="sidebar-row-meta">
-                            {isSub && <span className="pill accent">{s.role}</span>}
-                            <span>{t.msgsCount(s.messageCount)}</span>
-                            <span className="mono">{s.model}</span>
-                          </span>
+                      <div className="project-header">
+                        <button
+                          type="button"
+                          className="project-header-toggle"
+                          title={
+                            isCollapsed
+                              ? `${t.expandProjectTitle} (${project.workspaceRoot})`
+                              : `${t.collapseProjectTitle} (${project.workspaceRoot})`
+                          }
+                          aria-expanded={!isCollapsed}
+                          onClick={() => toggleProjectCollapsed(project.workspaceId)}
+                        >
+                          {isCollapsed ? (
+                            <ChevronRightIcon size={13} className="project-chevron" />
+                          ) : (
+                            <ChevronDownIcon size={13} className="project-chevron" />
+                          )}
+                          <FolderIcon size={13} className="project-folder-icon" />
+                          <span className="project-name">{project.name}</span>
+                          {project.gitBranch && (
+                            <span className="project-branch mono" title={project.gitBranch}>
+                              {project.gitBranch}
+                            </span>
+                          )}
+                          {projectRunningCount > 0 && (
+                            <span
+                              className="project-running-badge"
+                              title={t.runningBadge(projectRunningCount)}
+                            >
+                              <span className="status-dot running" />
+                              <span>{projectRunningCount}</span>
+                            </span>
+                          )}
+                          {projectApprovalCount > 0 && (
+                            <span
+                              className="pill warning"
+                              title={t.approvalWaitingBadge(projectApprovalCount)}
+                            >
+                              !{projectApprovalCount}
+                            </span>
+                          )}
+                        </button>
+
+                        <div className="project-header-actions">
+                          <button
+                            type="button"
+                            className="project-action-btn"
+                            title={t.newSessionInProjectTitle(project.name)}
+                            aria-label={t.newSessionInProjectTitle(project.name)}
+                            onClick={() =>
+                              onCreateSession({
+                                workspaceId: project.workspaceId,
+                                workspaceRoot: project.workspaceRoot,
+                              })
+                            }
+                          >
+                            <PlusIcon size={13} />
+                          </button>
+                          {project.isGitRepo && (
+                            <button
+                              type="button"
+                              className="project-action-btn"
+                              title={t.newWorktreeInProjectTitle(project.name)}
+                              aria-label={t.newWorktreeInProjectTitle(project.name)}
+                              onClick={() =>
+                                onCreateSession({
+                                  workspaceId: project.workspaceId,
+                                  workspaceRoot: project.workspaceRoot,
+                                  useWorktree: true,
+                                })
+                              }
+                            >
+                              <GitBranchIcon size={13} />
+                            </button>
+                          )}
                         </div>
-                      </button>
-                      <button
-                        type="button"
-                        className="sidebar-row-hide"
-                        title={t.hideSessionTitle}
-                        aria-label={t.hideSessionTitle}
-                        onClick={() => onHideSession(s.sessionId)}
-                      >
-                        <CloseIcon size={13} />
-                      </button>
+                      </div>
+
+                      {!isCollapsed && (
+                        <div className="project-sessions">
+                          {visibleSessions.length === 0 ? (
+                            <div className="empty-hint compact">{t.noSessions}</div>
+                          ) : (
+                            visibleSessions.map((s) => {
+                              const isActive = s.sessionId === activeSessionId;
+                              const isSub = s.depth > 0 || s.role !== "main";
+                              const isRunning = runningSet.has(s.sessionId);
+                              const pendingCount = approvalsBySession.get(s.sessionId) ?? 0;
+                              const hasStaticBadges = Boolean(
+                                isSub || s.worktreeBranch || pendingCount > 0,
+                              );
+                              const hoverTooltip = `${s.title || t.untitledSession}\n${t.msgsCount(s.messageCount)} · ${s.model}`;
+
+                              return (
+                                <div
+                                  key={s.sessionId}
+                                  className={`sidebar-row${isActive ? " active" : ""}${isSub ? " nested" : ""}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="sidebar-row-select"
+                                    title={hoverTooltip}
+                                    onClick={() =>
+                                      onSwitchSession(s.sessionId, project.workspaceId)
+                                    }
+                                  >
+                                    <div className="sidebar-row-main">
+                                      <span className="sidebar-row-title-line">
+                                        {isRunning && (
+                                          <span
+                                            className="status-dot running"
+                                            title={t.runningBadge(1)}
+                                          />
+                                        )}
+                                        <span className="sidebar-row-title">
+                                          {s.title || t.untitledSession}
+                                        </span>
+                                      </span>
+                                      {hasStaticBadges && (
+                                        <span className="sidebar-row-meta">
+                                          {isSub && <span className="pill accent">{s.role}</span>}
+                                          {s.worktreeBranch && (
+                                            <span
+                                              className="pill worktree mono"
+                                              title={s.worktreePath ?? s.worktreeBranch}
+                                            >
+                                              <GitBranchIcon size={10} />
+                                              <span>{s.worktreeBranch}</span>
+                                            </span>
+                                          )}
+                                          {pendingCount > 0 && (
+                                            <span className="pill warning">
+                                              {t.approvalWaitingBadge(pendingCount)}
+                                            </span>
+                                          )}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="sidebar-row-hide"
+                                    title={t.hideSessionTitle}
+                                    aria-label={t.hideSessionTitle}
+                                    onClick={() => onHideSession(s.sessionId)}
+                                  >
+                                    <CloseIcon size={13} />
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
-                })
-              )}
+                })}
+              </div>
             </>
           ))}
 
@@ -288,9 +578,14 @@ export function Sidebar({
           <>
             <div className="sidebar-toolbar">
               <span className="sidebar-count">{t.skillsDiscovered(skills.length)}</span>
-              <button type="button" className="icon-text-btn" onClick={onReloadSkills}>
+              <button
+                type="button"
+                className="icon-btn compact-icon-btn"
+                title={t.reload}
+                aria-label={t.reload}
+                onClick={onReloadSkills}
+              >
                 <RefreshIcon size={13} />
-                <span>{t.reload}</span>
               </button>
             </div>
             {skills.length === 0 ? (
@@ -302,10 +597,12 @@ export function Sidebar({
                     <span className="sidebar-card-title">{skill.name}</span>
                     <button
                       type="button"
-                      className={`pin-btn${skill.active ? " active" : ""}`}
+                      className={`icon-btn compact-icon-btn${skill.active ? " active" : ""}`}
+                      title={skill.active ? t.pinned : t.pin}
+                      aria-label={skill.active ? t.pinned : t.pin}
                       onClick={() => onToggleSkill(skill.name, !skill.active)}
                     >
-                      {skill.active ? t.pinned : t.pin}
+                      <PinIcon size={13} />
                     </button>
                   </div>
                   <div className="sidebar-card-desc">{skill.description}</div>
@@ -364,11 +661,13 @@ export function Sidebar({
                 </select>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary icon-only-btn"
+                  title={messages.common.save}
+                  aria-label={messages.common.save}
                   disabled={!newMemContent.trim() || savingMem}
                   onClick={() => void handleSaveMemory()}
                 >
-                  {messages.common.save}
+                  <SaveIcon size={14} />
                 </button>
               </div>
             </div>

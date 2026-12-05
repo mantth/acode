@@ -51,10 +51,19 @@ export interface GuiMessages {
   sidebar: {
     ariaLabel: string;
     newSession: string;
+    newWorktreeSession: string;
+    addProject: string;
     tabSessions: string;
     tabSkills: string;
     tabMemory: string;
     tabMcp: string;
+    projectCount: (projects: number, sessions: number) => string;
+    runningBadge: (n: number) => string;
+    approvalWaitingBadge: (n: number) => string;
+    newSessionInProjectTitle: (name: string) => string;
+    newWorktreeInProjectTitle: (name: string) => string;
+    expandProjectTitle: string;
+    collapseProjectTitle: string;
     sessionCount: (n: number) => string;
     forkTitle: string;
     fork: string;
@@ -95,6 +104,8 @@ export interface GuiMessages {
     starterPrompts: StarterPromptItem[];
     assistantFallback: string;
     tokensInOut: (input: string, output: string) => string;
+    cacheHitBadge: (rate: string) => string;
+    cacheHitTooltip: (cached: string, totalPrompt: string, write?: string) => string;
     streaming: string;
     thinkingStreaming: string;
     thoughtProcess: string;
@@ -106,6 +117,7 @@ export interface GuiMessages {
     toolFullArtifact: (path: string) => string;
     toolEmptyOutput: string;
     toolProcessSummary: (count: number, toolNames: string[], errorCount: number) => string;
+    earlierStepsHidden: (n: number) => string;
     subAgentPrefix: string;
     subAgentRunning: string;
     subAgentDone: string;
@@ -113,8 +125,11 @@ export interface GuiMessages {
     approvalRequired: (toolName: string) => string;
     allowOnce: string;
     allowSession: string;
+    allowAndWhitelistDir: string;
     deny: string;
     commandOutput: string;
+    loadOlderHistoryTitle: string;
+    loadingOlderHistory: string;
   };
   composer: {
     slashPaletteAria: string;
@@ -150,6 +165,13 @@ export interface GuiMessages {
     role: string;
     inputTokens: string;
     outputTokens: string;
+    cacheHitRate: string;
+    cacheHitSummaryTooltip: (
+      latestRate: string,
+      sessionRate: string,
+      cached: string,
+      total: string,
+    ) => string;
     backToParent: string;
     tasks: (done: number, total: number) => string;
     noTasks: string;
@@ -157,11 +179,48 @@ export interface GuiMessages {
     noSubAgents: string;
     tools: (n: number) => string;
     toolCategoryLabel: (category: string) => string;
+    worktreeHeading: string;
+    worktreeBranch: string;
+    worktreeBase: string;
+    worktreeDirtyFiles: (n: number) => string;
+    worktreeAheadCommits: (n: number) => string;
+    worktreeClean: string;
+    worktreeMergeBtn: string;
+    worktreeMergeAndCleanBtn: string;
+    worktreeRemoveBtn: string;
+    worktreeConfirmRemove: (branch: string) => string;
+    worktreeMergedNotice: (branch: string, target: string) => string;
+    externalWhitelistHeading: (n: number) => string;
+    externalWhitelistPlaceholder: string;
+    externalWhitelistAddTitle: string;
+    externalWhitelistRemoveTitle: string;
+    externalWhitelistEmpty: string;
+    tabOverview: string;
+    tabFiles: string;
+    tabDiff: string;
+    tabTerminal: string;
+    filesRefreshTitle: string;
+    filesParentTitle: string;
+    filesEmptyDir: string;
+    filesSelectHint: string;
+    filesBinaryHint: string;
+    filesTruncatedHint: string;
+    diffRefreshTitle: string;
+    diffModeSplitTitle: string;
+    diffModeUnifiedTitle: string;
+    diffNotGitRepo: string;
+    diffNoChanges: string;
+    diffEmptySelection: string;
+    resizeHandleTitle: string;
+    terminalPlaceholder: string;
+    terminalRunTitle: string;
+    terminalClearTitle: string;
+    terminalEmptyHint: string;
   };
 }
 
 const EN_MESSAGES: GuiMessages = {
-  documentTitle: "acode — A Simple General-Purpose Agent",
+  documentTitle: "acode — A Lightweight Coding Agent",
   topbar: {
     toggleSidebar: "Toggle left sidebar",
     toggleInspector: "Toggle right inspector",
@@ -208,10 +267,19 @@ const EN_MESSAGES: GuiMessages = {
   sidebar: {
     ariaLabel: "Workspace sidebar",
     newSession: "New Session",
-    tabSessions: "Sessions",
+    newWorktreeSession: "Worktree",
+    addProject: "Open Project",
+    tabSessions: "Projects",
     tabSkills: "Skills",
     tabMemory: "Memory",
     tabMcp: "MCP",
+    projectCount: (p, s) => `${p} projects · ${s} sessions`,
+    runningBadge: (n) => `${n} running`,
+    approvalWaitingBadge: (n) => `${n} approval`,
+    newSessionInProjectTitle: (name) => `New session in ${name}`,
+    newWorktreeInProjectTitle: (name) => `New isolated git worktree session in ${name}`,
+    expandProjectTitle: "Expand project sessions",
+    collapseProjectTitle: "Collapse project sessions",
     sessionCount: (n) => `${n} sessions`,
     forkTitle: "Fork active session",
     fork: "Fork",
@@ -252,7 +320,7 @@ const EN_MESSAGES: GuiMessages = {
     toolsCount: (n) => `${n} tools`,
   },
   messageList: {
-    welcomeSubtitlePrefix: "A Simple General-Purpose Agent — type a task or press ",
+    welcomeSubtitlePrefix: "A Lightweight Coding Agent — type a task or press ",
     welcomeSubtitleSuffix: " for commands.",
     starterPrompts: [
       {
@@ -277,6 +345,11 @@ const EN_MESSAGES: GuiMessages = {
     ],
     assistantFallback: "assistant",
     tokensInOut: (input, output) => `${input} in · ${output} out`,
+    cacheHitBadge: (rate) => `cache ${rate}`,
+    cacheHitTooltip: (cached, totalPrompt, write) =>
+      write
+        ? `Turn prompt cache hit: ${cached} / ${totalPrompt} input tokens (cache write: ${write})`
+        : `Turn prompt cache hit: ${cached} / ${totalPrompt} input tokens`,
     streaming: "streaming",
     thinkingStreaming: "Thinking...",
     thoughtProcess: "Thought process",
@@ -293,6 +366,7 @@ const EN_MESSAGES: GuiMessages = {
       const errs = errorCount > 0 ? ` · ${errorCount} failed` : "";
       return `${base}${names}${errs}`;
     },
+    earlierStepsHidden: (n) => `${n} earlier items hidden (click to show all)`,
     subAgentPrefix: "Sub-Agent:",
     subAgentRunning: "running",
     subAgentDone: "done",
@@ -300,8 +374,11 @@ const EN_MESSAGES: GuiMessages = {
     approvalRequired: (toolName) => `Approval Required: ${toolName}`,
     allowOnce: "Allow Once",
     allowSession: "Allow for Session",
+    allowAndWhitelistDir: "Allow & add external path to temporary whitelist",
     deny: "Deny",
     commandOutput: "command output",
+    loadOlderHistoryTitle: "Load older messages",
+    loadingOlderHistory: "Loading older messages...",
   },
   composer: {
     slashPaletteAria: "Slash command suggestions",
@@ -353,6 +430,9 @@ const EN_MESSAGES: GuiMessages = {
     role: "Role",
     inputTokens: "Input Tokens",
     outputTokens: "Output Tokens",
+    cacheHitRate: "Cache Hit",
+    cacheHitSummaryTooltip: (latestRate, sessionRate, cached, total) =>
+      `Latest turn: ${latestRate} · Session avg: ${sessionRate} (${cached} / ${total} prompt tokens)`,
     backToParent: "Back to Parent Session",
     tasks: (done, total) => `Tasks (${done}/${total})`,
     noTasks: "No active tasks yet.",
@@ -360,11 +440,49 @@ const EN_MESSAGES: GuiMessages = {
     noSubAgents: "No child sub-agents in this session yet.",
     tools: (n) => `Tools (${n})`,
     toolCategoryLabel: (category) => category,
+    worktreeHeading: "Git Worktree Isolation",
+    worktreeBranch: "Branch",
+    worktreeBase: "Base",
+    worktreeDirtyFiles: (n) => `${n} changed`,
+    worktreeAheadCommits: (n) => `${n} ahead`,
+    worktreeClean: "Clean working tree",
+    worktreeMergeBtn: "Merge",
+    worktreeMergeAndCleanBtn: "Merge & Remove",
+    worktreeRemoveBtn: "Remove",
+    worktreeConfirmRemove: (branch) =>
+      `Remove git worktree for branch "${branch}"? Uncommitted changes in the worktree directory will be discarded.`,
+    worktreeMergedNotice: (branch, target) => `Merged "${branch}" into "${target}".`,
+    externalWhitelistHeading: (n) => `External Whitelist (${n})`,
+    externalWhitelistPlaceholder: "/path/to/external/dir or ~/file",
+    externalWhitelistAddTitle: "Add external file or directory to temporary whitelist",
+    externalWhitelistRemoveTitle: "Remove from temporary whitelist",
+    externalWhitelistEmpty: "No temporary external paths whitelisted.",
+    tabOverview: "Overview",
+    tabFiles: "Files",
+    tabDiff: "Git Diff",
+    tabTerminal: "Terminal",
+    filesRefreshTitle: "Refresh files",
+    filesParentTitle: "Parent directory",
+    filesEmptyDir: "Directory is empty.",
+    filesSelectHint: "Select a file to preview.",
+    filesBinaryHint: "Binary file preview is not supported.",
+    filesTruncatedHint: "File truncated at 512 KB.",
+    diffRefreshTitle: "Refresh git diff",
+    diffModeSplitTitle: "Switch to split diff",
+    diffModeUnifiedTitle: "Switch to unified diff",
+    diffNotGitRepo: "Current workspace is not a git repository.",
+    diffNoChanges: "No uncommitted changes.",
+    diffEmptySelection: "No diff output for this file.",
+    resizeHandleTitle: "Drag to resize panel (double-click to reset)",
+    terminalPlaceholder: "Run shell command in workspace...",
+    terminalRunTitle: "Run command",
+    terminalClearTitle: "Clear terminal output",
+    terminalEmptyHint: "Run commands in the active workspace.",
   },
 };
 
 const ZH_MESSAGES: GuiMessages = {
-  documentTitle: "acode — 轻量通用智能体",
+  documentTitle: "acode — 轻量编码智能体",
   topbar: {
     toggleSidebar: "切换左侧边栏",
     toggleInspector: "切换右侧检查面板",
@@ -411,20 +529,29 @@ const ZH_MESSAGES: GuiMessages = {
   sidebar: {
     ariaLabel: "工作区侧边栏",
     newSession: "新建会话",
-    tabSessions: "会话",
+    newWorktreeSession: "Worktree",
+    addProject: "打开项目",
+    tabSessions: "项目",
     tabSkills: "技能",
     tabMemory: "记忆",
     tabMcp: "MCP",
-    sessionCount: (n) => `${n} 个会话`,
+    projectCount: (p, s) => `${p} 项目 · ${s} 会话`,
+    runningBadge: (n) => `${n} 运行中`,
+    approvalWaitingBadge: (n) => `${n} 待审批`,
+    newSessionInProjectTitle: (name) => `在 ${name} 中新建会话`,
+    newWorktreeInProjectTitle: (name) => `在 ${name} 中新建独立 git worktree 会话`,
+    expandProjectTitle: "展开项目会话",
+    collapseProjectTitle: "折叠项目会话",
+    sessionCount: (n) => `${n} 会话`,
     forkTitle: "派生当前会话",
     fork: "派生",
     noSessions: "暂无会话。",
     untitledSession: "未命名会话",
-    msgsCount: (n) => `${n} 条消息`,
+    msgsCount: (n) => `${n} 条`,
     hideSessionTitle: "移入回收站（不会删除会话数据）",
-    restoreHiddenSessions: (n) => `恢复已隐藏 (${n})`,
+    restoreHiddenSessions: (n) => `恢复 (${n})`,
     trashLabel: (n) => `回收站 (${n})`,
-    trashCount: (n) => `回收站共 ${n} 个会话`,
+    trashCount: (n) => `回收站 (${n})`,
     trashEmpty: "回收站为空。",
     backToSessions: "返回",
     restoreSessionTitle: "恢复会话到侧栏",
@@ -455,7 +582,7 @@ const ZH_MESSAGES: GuiMessages = {
     toolsCount: (n) => `${n} 个工具`,
   },
   messageList: {
-    welcomeSubtitlePrefix: "轻量通用智能体 — 输入任务，或键入 ",
+    welcomeSubtitlePrefix: "轻量编码智能体 — 输入任务，或键入 ",
     welcomeSubtitleSuffix: " 查看斜杠命令。",
     starterPrompts: [
       {
@@ -479,6 +606,11 @@ const ZH_MESSAGES: GuiMessages = {
     ],
     assistantFallback: "助手",
     tokensInOut: (input, output) => `输入 ${input} · 输出 ${output}`,
+    cacheHitBadge: (rate) => `缓存 ${rate}`,
+    cacheHitTooltip: (cached, totalPrompt, write) =>
+      write
+        ? `本轮提示词缓存命中：${cached} / ${totalPrompt} 输入 Token（写入缓存：${write}）`
+        : `本轮提示词缓存命中：${cached} / ${totalPrompt} 输入 Token`,
     streaming: "输出中",
     thinkingStreaming: "思考中...",
     thoughtProcess: "思考过程",
@@ -494,6 +626,7 @@ const ZH_MESSAGES: GuiMessages = {
       const errs = errorCount > 0 ? ` · ${errorCount} 项失败` : "";
       return `工具调用过程（${count} 次${names}${errs}）`;
     },
+    earlierStepsHidden: (n) => `已隐藏更早的 ${n} 条思考/工具过程（点击展开全部）`,
     subAgentPrefix: "子智能体：",
     subAgentRunning: "运行中",
     subAgentDone: "已完成",
@@ -501,8 +634,11 @@ const ZH_MESSAGES: GuiMessages = {
     approvalRequired: (toolName) => `需要权限审批：${toolName}`,
     allowOnce: "允许本次",
     allowSession: "本会话允许",
+    allowAndWhitelistDir: "允许并将该外部路径加入临时白名单",
     deny: "拒绝",
     commandOutput: "命令输出",
+    loadOlderHistoryTitle: "加载更早的历史消息",
+    loadingOlderHistory: "正在加载更早历史...",
   },
   composer: {
     slashPaletteAria: "斜杠命令提示",
@@ -514,7 +650,7 @@ const ZH_MESSAGES: GuiMessages = {
     remoteTag: " (远程)",
     refreshRemoteModelsTitle: "从提供商 API 刷新远程模型列表",
     thinkingLevelAria: "思考强度",
-    thinkingPrefix: "思考：",
+    thinkingPrefix: "思考:",
     thinkingLabels: {
       off: "关闭",
       low: "低",
@@ -523,7 +659,7 @@ const ZH_MESSAGES: GuiMessages = {
       xhigh: "极高",
     },
     permissionModeAria: "权限模式",
-    permissionModePrefix: "权限：",
+    permissionModePrefix: "权限:",
     permissionModeLabels: {
       default: "默认",
       "read-only": "只读",
@@ -554,6 +690,9 @@ const ZH_MESSAGES: GuiMessages = {
     role: "角色",
     inputTokens: "输入 Token",
     outputTokens: "输出 Token",
+    cacheHitRate: "缓存命中率",
+    cacheHitSummaryTooltip: (latestRate, sessionRate, cached, total) =>
+      `本轮命中：${latestRate} · 会话累计：${sessionRate}（${cached} / ${total} 输入 Token）`,
     backToParent: "返回父会话",
     tasks: (done, total) => `任务 (${done}/${total})`,
     noTasks: "当前会话暂无任务清单。",
@@ -572,6 +711,44 @@ const ZH_MESSAGES: GuiMessages = {
       };
       return map[category] ?? category;
     },
+    worktreeHeading: "Git Worktree",
+    worktreeBranch: "分支",
+    worktreeBase: "基准",
+    worktreeDirtyFiles: (n) => `${n} 变更`,
+    worktreeAheadCommits: (n) => `领先 ${n} 提交`,
+    worktreeClean: "工作区干净",
+    worktreeMergeBtn: "合并到主分支",
+    worktreeMergeAndCleanBtn: "合并并清理",
+    worktreeRemoveBtn: "移除 Worktree",
+    worktreeConfirmRemove: (branch) =>
+      `确定移除分支「${branch}」对应的 git worktree 吗？该 worktree 中未提交的修改将被丢弃。`,
+    worktreeMergedNotice: (branch, target) => `已将「${branch}」合并到「${target}」。`,
+    externalWhitelistHeading: (n) => `外部白名单 (${n})`,
+    externalWhitelistPlaceholder: "/path/to/external/dir 或 ~/file",
+    externalWhitelistAddTitle: "将外部目录或文件加入临时白名单（后续直接访问）",
+    externalWhitelistRemoveTitle: "从临时白名单移除",
+    externalWhitelistEmpty: "暂无外部临时白名单路径。",
+    tabOverview: "概览",
+    tabFiles: "文件",
+    tabDiff: "文件 Diff",
+    tabTerminal: "终端",
+    filesRefreshTitle: "刷新文件列表",
+    filesParentTitle: "返回上级目录",
+    filesEmptyDir: "当前目录为空。",
+    filesSelectHint: "选择左侧文件以预览代码。",
+    filesBinaryHint: "暂不支持预览二进制文件。",
+    filesTruncatedHint: "文件超过 512 KB，已截断显示。",
+    diffRefreshTitle: "刷新 Git Diff",
+    diffModeSplitTitle: "切换为左右对比 (Split Diff)",
+    diffModeUnifiedTitle: "切换为合并视图 (Unified Diff)",
+    diffNotGitRepo: "当前工作区不是 Git 仓库。",
+    diffNoChanges: "当前工作区无未提交变更。",
+    diffEmptySelection: "该文件暂无差异内容。",
+    resizeHandleTitle: "拖拽调整宽度（双击重置）",
+    terminalPlaceholder: "在当前工作区执行命令...",
+    terminalRunTitle: "执行命令",
+    terminalClearTitle: "清空终端输出",
+    terminalEmptyHint: "在当前工作区运行命令并查看输出。",
   },
 };
 

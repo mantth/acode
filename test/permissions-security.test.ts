@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
+import { ContextBuilder, SANDBOX_RUNTIME_GUIDANCE } from "../src/context/builder.js";
 import { analyzeBashCommand } from "../src/core/bash-policy.js";
 import { SessionRuntime } from "../src/core/session-runtime.js";
 import type { ToolApprovalDecision, ToolApprovalRequest } from "../src/core/types.js";
 import { inspectScopedPath, resolveScopedPath } from "../src/core/workspace.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
+import { builtinCommandsPlugin } from "../src/plugins/builtin-commands.js";
 import type { AgentPlugin } from "../src/plugins/types.js";
+import { createGuiServer } from "../src/ui/gui/server.js";
 
 describe("Workspace Permissions, Symlink Escape Guard, External R/W & Bash Policy", () => {
   const tempDirs: string[] = [];
@@ -565,6 +568,160 @@ describe("Workspace Permissions, Symlink Escape Guard, External R/W & Bash Polic
       });
       expect(backWrite.allowed).toBe(false);
     } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("supports temporary external path whitelist (dir/file), /allow-path, GUI API, and sandbox system prompt rule", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-ext-wl-"));
+    tempDirs.push(tmpBase);
+
+    const homeDir = join(tmpBase, "home");
+    const wsRoot = join(tmpBase, "workspace");
+    const extDir = join(tmpBase, "external-docs");
+    const extSingleFile = join(tmpBase, "single-note.txt");
+    mkdirSync(wsRoot, { recursive: true });
+    mkdirSync(extDir, { recursive: true });
+    const extDocFile = join(extDir, "guide.md");
+    writeFileSync(extDocFile, "# External Guide\n", "utf8");
+    writeFileSync(extSingleFile, "SINGLE_EXTERNAL_CONTENT\n", "utf8");
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      homeDir,
+      overrides: {
+        defaultModel: "test-model",
+        sandbox: { mode: "auto", allowNetwork: false },
+      },
+    });
+
+    // 1. System prompt includes explicit OS sandbox external-access guidance
+    const builder = new ContextBuilder();
+    const built = builder.build({
+      config,
+      workspaceRoot: wsRoot,
+      homeDir,
+      workspaceId: "ws-test",
+      sessionId: "sess-test",
+      messages: [],
+      compactionSummary: null,
+      tools: [],
+    });
+    expect(built.systemPrompt).toContain("built-in file tools");
+    expect(built.systemPrompt).toContain("bash");
+    expect(built.systemSegments.some((s) => s.text.includes(SANDBOX_RUNTIME_GUIDANCE))).toBe(true);
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      plugins: [builtinCommandsPlugin],
+    });
+
+    const server = createGuiServer(runtime, { host: "127.0.0.1", port: 0 });
+    const { url } = await server.start();
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      const sid = runtime.getSessionInfo().sessionId;
+      const wid = runtime.workspace.workspaceId;
+
+      // Without approval handler, external read fails closed before whitelisting
+      runtime.setApprovalHandler(null);
+      const blocked = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "wl-1",
+        toolName: "read",
+        category: "read",
+        args: { path: extDocFile },
+      });
+      expect(blocked.allowed).toBe(false);
+
+      // Add external directory via GUI API POST /api/external-paths
+      const addRes = await fetch(`${url}/api/external-paths`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ path: extDir }),
+      });
+      expect(addRes.status).toBe(201);
+
+      // Now read & glob inside extDir are allowed directly with allowOutsideWorkspace: true
+      const allowedRead = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "wl-2",
+        toolName: "read",
+        category: "read",
+        args: { path: extDocFile },
+      });
+      expect(allowedRead.allowed).toBe(true);
+      expect(allowedRead.allowOutsideWorkspace).toBe(true);
+
+      const globRes = await runtime.toolRegistry.execute(
+        "glob",
+        { pattern: "*.md", path: extDir },
+        {
+          sessionId: sid,
+          workspaceId: wid,
+          workspaceRoot: wsRoot,
+          scratchDir: runtime.workspace.scratchRootDir,
+          allowOutsideWorkspace: true,
+          signal: new AbortController().signal,
+        },
+      );
+      expect(globRes.content).toContain("guide.md");
+
+      // Add a single external file via /allow-path slash command
+      const cmdLines: string[] = [];
+      await runtime.runCommand(`/allow-path ${extSingleFile}`, (m) => cmdLines.push(m));
+      expect(cmdLines.join("\n")).toContain("whitelist");
+
+      const allowedSingle = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "wl-3",
+        toolName: "read",
+        category: "read",
+        args: { path: extSingleFile },
+      });
+      expect(allowedSingle.allowed).toBe(true);
+      expect(allowedSingle.allowOutsideWorkspace).toBe(true);
+
+      // In read-only mode, writes to whitelisted external directory are STILL denied
+      runtime.setPermissionMode("read-only");
+      const roExtWrite = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "wl-4",
+        toolName: "write",
+        category: "write",
+        args: { path: extDocFile, content: "nope" },
+      });
+      expect(roExtWrite.allowed).toBe(false);
+
+      // Remove extDir via DELETE /api/external-paths -> blocked again
+      const delRes = await fetch(`${url}/api/external-paths?path=${encodeURIComponent(extDir)}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      expect(delRes.status).toBe(200);
+
+      const blockedAgain = await runtime.authorizer.authorize({
+        sessionId: sid,
+        workspaceId: wid,
+        toolCallId: "wl-5",
+        toolName: "read",
+        category: "read",
+        args: { path: extDocFile },
+      });
+      expect(blockedAgain.allowed).toBe(false);
+    } finally {
+      await server.stop();
       await runtime.dispose();
     }
   });

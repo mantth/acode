@@ -94,6 +94,8 @@ export interface SessionRecord {
   parentSessionId: string | null;
   depth: number;
   role: string;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
   messageCount: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -183,19 +185,89 @@ export interface WorkspaceRecord {
   lastAccessedAt: string;
 }
 
+export interface GuiProjectSummary {
+  workspaceId: string;
+  workspaceRoot: string;
+  name: string;
+  isGitRepo: boolean;
+  gitBranch: string | null;
+  lastAccessedAt: string;
+  sessions: SessionRecord[];
+  runningSessionIds: string[];
+}
+
+export interface WorktreeStatusSummary {
+  path: string;
+  branch: string | null;
+  baseBranch: string | null;
+  exists: boolean;
+  dirtyCount: number;
+  aheadCount: number;
+  changedFiles: string[];
+}
+
 export interface DirectoryListing {
   currentPath: string;
   parentPath: string | null;
   dirs: Array<{ name: string; path: string }>;
 }
 
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  relativePath: string;
+  kind: "dir" | "file";
+  size?: number;
+}
+
+export interface WorkspaceFileTreeResponse {
+  root: string;
+  relativePath: string;
+  parentRelativePath: string | null;
+  entries: WorkspaceFileEntry[];
+}
+
+export interface WorkspaceFileContentResponse {
+  path: string;
+  relativePath: string;
+  content: string;
+  size: number;
+  truncated: boolean;
+  isBinary: boolean;
+}
+
+export interface GitDiffFileEntry {
+  path: string;
+  status: string;
+}
+
+export interface GitDiffResponse {
+  isGitRepo: boolean;
+  branch: string | null;
+  files: GitDiffFileEntry[];
+  selectedPath: string | null;
+  diff: string;
+}
+
+export interface TerminalExecResponse {
+  command: string;
+  cwd: string;
+  output: string;
+  exitCode: number;
+  durationMs: number;
+  timedOut: boolean;
+}
+
 export interface GuiStateSnapshot {
   session: SessionRecord;
   workspaceRoot: string;
   workspaces: WorkspaceRecord[];
+  projects: GuiProjectSummary[];
   canSwitchWorkspace: boolean;
   locale: Locale;
   messages: AgentMessage[];
+  totalMessages?: number;
+  hasMoreHistory?: boolean;
   sessions: SessionRecord[];
   subagents: SessionRecord[];
   thinkingLevel: ThinkingLevel;
@@ -210,6 +282,9 @@ export interface GuiStateSnapshot {
   todos: TodoItem[];
   pendingApprovals: PendingApprovalItem[];
   isRunning: boolean;
+  runningSessionIds: string[];
+  activeWorktree: WorktreeStatusSummary | null;
+  temporaryExternalPaths?: string[];
 }
 
 export interface LiveToolActivity {
@@ -233,6 +308,8 @@ export interface LiveSubAgentActivity {
   status: "running" | "done";
   stopReason?: string;
   durationMs?: number;
+  worktreePath?: string;
+  worktreeBranch?: string;
 }
 
 export interface StreamingDraft {
@@ -322,6 +399,8 @@ export type AgentEvent =
       task: string;
       provider: string;
       model: string;
+      worktreePath?: string;
+      worktreeBranch?: string;
       timestamp: string;
     }
   | {
@@ -333,6 +412,8 @@ export type AgentEvent =
       stopReason: string;
       durationMs: number;
       usage?: TokenUsage;
+      worktreePath?: string;
+      worktreeBranch?: string;
       timestamp: string;
     }
   | {

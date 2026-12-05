@@ -24,6 +24,8 @@ export interface SessionRecord {
   parentSessionId: string | null;
   depth: number;
   role: string;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
   messageCount: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -106,6 +108,8 @@ export class SqliteStore {
         parent_session_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         role TEXT NOT NULL DEFAULT 'main',
+        worktree_path TEXT,
+        worktree_branch TEXT,
         message_count INTEGER NOT NULL DEFAULT 0,
         total_input_tokens INTEGER NOT NULL DEFAULT 0,
         total_output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -220,6 +224,12 @@ export class SqliteStore {
     if (!existing.has("role")) {
       this.db.exec(`ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'main'`);
     }
+    if (!existing.has("worktree_path")) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN worktree_path TEXT`);
+    }
+    if (!existing.has("worktree_branch")) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN worktree_branch TEXT`);
+    }
   }
 
   upsertWorkspace(workspaceId: string, workspaceRoot: string): void {
@@ -260,9 +270,10 @@ export class SqliteStore {
         `INSERT INTO sessions (
           session_id, workspace_id, title, jsonl_path, active_leaf_id,
           provider, model, parent_session_id, depth, role,
+          worktree_path, worktree_branch,
           message_count, total_input_tokens, total_output_tokens,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
       )
       .run(
         record.sessionId,
@@ -275,6 +286,8 @@ export class SqliteStore {
         record.parentSessionId,
         record.depth,
         record.role,
+        record.worktreePath ?? null,
+        record.worktreeBranch ?? null,
         record.createdAt,
         record.updatedAt,
       );
@@ -351,6 +364,8 @@ export class SqliteStore {
       title?: string;
       provider?: string;
       model?: string;
+      worktreePath?: string | null;
+      worktreeBranch?: string | null;
       incrementMessages?: number;
       addInputTokens?: number;
       addOutputTokens?: number;
@@ -367,6 +382,8 @@ export class SqliteStore {
           title = ?,
           provider = ?,
           model = ?,
+          worktree_path = ?,
+          worktree_branch = ?,
           message_count = message_count + ?,
           total_input_tokens = total_input_tokens + ?,
           total_output_tokens = total_output_tokens + ?,
@@ -378,6 +395,10 @@ export class SqliteStore {
         updates.title ?? current.title,
         updates.provider ?? current.provider,
         updates.model ?? current.model,
+        updates.worktreePath !== undefined ? updates.worktreePath : (current.worktreePath ?? null),
+        updates.worktreeBranch !== undefined
+          ? updates.worktreeBranch
+          : (current.worktreeBranch ?? null),
         updates.incrementMessages ?? 0,
         updates.addInputTokens ?? 0,
         updates.addOutputTokens ?? 0,
@@ -655,6 +676,8 @@ export class SqliteStore {
       parentSessionId: row.parent_session_id ? String(row.parent_session_id) : null,
       depth: Number(row.depth ?? 0),
       role: String(row.role ?? "main"),
+      worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+      worktreeBranch: row.worktree_branch ? String(row.worktree_branch) : null,
       messageCount: Number(row.message_count ?? 0),
       totalInputTokens: Number(row.total_input_tokens ?? 0),
       totalOutputTokens: Number(row.total_output_tokens ?? 0),

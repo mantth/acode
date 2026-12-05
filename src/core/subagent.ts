@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { z } from "zod";
 import type { AgentConfig } from "../config/types.js";
 import type { LLMProviderRegistry } from "../llm/registry.js";
@@ -18,6 +19,12 @@ import {
   type ToolDefinition,
 } from "./types.js";
 import { getSessionScratchDir, type WorkspaceContext } from "./workspace.js";
+import {
+  createGitWorktree,
+  getWorktreeStatus,
+  removeGitWorktree,
+  type WorktreeInfo,
+} from "./worktree.js";
 
 export interface SubAgentRunOptions {
   task: string;
@@ -29,6 +36,12 @@ export interface SubAgentRunOptions {
   thinkingLevel?: ThinkingLevel;
   allowedTools?: string[];
   readOnly?: boolean;
+  /** Isolate this sub-agent in its own dedicated git worktree + branch for safe parallel edits */
+  useWorktree?: boolean;
+  /** Optional explicit git branch name when useWorktree is true */
+  worktreeBranch?: string;
+  /** Remove the git worktree after completion (default: false so parent/user can inspect & merge) */
+  cleanupWorktree?: boolean;
   maxInnerSteps?: number;
   maxToolCallsPerTurn?: number;
   signal?: AbortSignal;
@@ -54,6 +67,8 @@ export interface SubAgentRunResult {
   toolCallCount: number;
   durationMs: number;
   usage?: TokenUsage;
+  worktreePath?: string;
+  worktreeBranch?: string;
   error?: string;
 }
 
@@ -86,6 +101,7 @@ function buildSubAgentSystemDirective(options: {
   depth: number;
   readOnly: boolean;
   contextSummary?: string;
+  worktree?: WorktreeInfo | null;
 }): string {
   const lines = [
     `# Sub-Agent Execution Context`,
@@ -96,6 +112,12 @@ function buildSubAgentSystemDirective(options: {
   if (options.readOnly) {
     lines.push(
       `- You are running in READ-ONLY mode and cannot modify files or execute shell commands.`,
+    );
+  }
+  if (options.worktree) {
+    lines.push(
+      `- You are isolated in a dedicated git worktree at "${options.worktree.path}" on branch "${options.worktree.branch}" (branched from ${options.worktree.baseBranch ?? options.worktree.headCommit}).`,
+      `- Your edits will not conflict with other parallel agents. Commit your changes on this branch if appropriate, or leave them clean for the parent agent to review and merge.`,
     );
   }
   if (options.contextSummary?.trim()) {
@@ -166,6 +188,22 @@ export class SubAgentManager {
     // Validate provider before creating session
     this.deps.providerRegistry.get(providerName);
 
+    // Optional git worktree isolation for parallel write-capable agents
+    let worktree: WorktreeInfo | null = null;
+    if (options.useWorktree && !readOnly) {
+      worktree = createGitWorktree({
+        repoRoot: this.deps.workspace.workspaceRoot,
+        worktreesBaseDir: join(this.deps.workspace.workspaceDataDir, "worktrees"),
+        label: role,
+        branch: options.worktreeBranch,
+      });
+    }
+
+    const effectiveWorkspaceRoot = worktree?.path ?? this.deps.workspace.workspaceRoot;
+    const effectiveAuthorizer = worktree
+      ? this.deps.authorizer.forkForWorkspaceRoot(effectiveWorkspaceRoot)
+      : this.deps.authorizer;
+
     const session = this.deps.repo.createSession({
       title: options.title ?? `[${role}] ${options.task.replace(/\s+/g, " ").slice(0, 56)}`,
       provider: providerName,
@@ -173,6 +211,8 @@ export class SubAgentManager {
       parentSessionId: parentCtx.parentSessionId,
       depth: nextDepth,
       role,
+      worktreePath: worktree?.path ?? null,
+      worktreeBranch: worktree?.branch ?? null,
     });
 
     const subSessionId = session.sessionId;
@@ -193,6 +233,7 @@ export class SubAgentManager {
       depth: nextDepth,
       readOnly,
       contextSummary: options.contextSummary,
+      worktree,
     });
 
     let lastObservedInputTokens: number | undefined;
@@ -220,7 +261,7 @@ export class SubAgentManager {
     const loop = new AgentLoop({
       sessionId: subSessionId,
       workspaceId,
-      workspaceRoot: this.deps.workspace.workspaceRoot,
+      workspaceRoot: effectiveWorkspaceRoot,
       scratchDir,
       maxInnerSteps: options.maxInnerSteps ?? roleCfg?.maxInnerSteps ?? subCfg.defaultMaxInnerSteps,
       maxToolCallsPerTurn:
@@ -270,7 +311,7 @@ export class SubAgentManager {
           workspaceId,
         });
       },
-      onBeforeToolCall: (req) => this.deps.authorizer.authorize(req),
+      onBeforeToolCall: (req) => effectiveAuthorizer.authorize(req),
       onAfterToolCall: (req, result) => this.deps.pluginHost.runAfterToolCall(req, result),
     });
 
@@ -297,6 +338,7 @@ export class SubAgentManager {
       task: options.task,
       provider: providerName,
       model,
+      ...(worktree ? { worktreePath: worktree.path, worktreeBranch: worktree.branch } : {}),
       timestamp: new Date().toISOString(),
     });
 
@@ -310,6 +352,13 @@ export class SubAgentManager {
       this.activeControllers.delete(subSessionId);
       options.signal?.removeEventListener("abort", onParentAbort);
       childEventBus.clear();
+      if (worktree && options.cleanupWorktree) {
+        removeGitWorktree(this.deps.workspace.workspaceRoot, worktree.path, {
+          branch: worktree.branch,
+          deleteBranch: true,
+        });
+        this.deps.repo.updateSessionWorktree(subSessionId, null, null);
+      }
     }
 
     const durationMs = Date.now() - startedAt;
@@ -323,8 +372,17 @@ export class SubAgentManager {
       stopReason,
       durationMs,
       usage: aggregateUsage,
+      ...(worktree && !options.cleanupWorktree
+        ? { worktreePath: worktree.path, worktreeBranch: worktree.branch }
+        : {}),
       timestamp: new Date().toISOString(),
     });
+
+    let worktreeNote = "";
+    if (worktree && !options.cleanupWorktree) {
+      const wtStatus = getWorktreeStatus(worktree.path, worktree.baseBranch);
+      worktreeNote = `\n[worktree branch=${worktree.branch} | path=${worktree.path} | dirty=${wtStatus.dirtyCount} | ahead=${wtStatus.aheadCount}]`;
+    }
 
     return {
       subSessionId,
@@ -334,14 +392,17 @@ export class SubAgentManager {
       provider: providerName,
       model,
       output:
-        lastAssistantText ||
-        (errorMessage
-          ? `Sub-agent failed: ${errorMessage}`
-          : "(sub-agent returned no text output)"),
+        (lastAssistantText ||
+          (errorMessage
+            ? `Sub-agent failed: ${errorMessage}`
+            : "(sub-agent returned no text output)")) + worktreeNote,
       stopReason,
       toolCallCount,
       durationMs,
       usage: aggregateUsage,
+      ...(worktree && !options.cleanupWorktree
+        ? { worktreePath: worktree.path, worktreeBranch: worktree.branch }
+        : {}),
       error: errorMessage,
     };
   }
@@ -441,6 +502,20 @@ const SingleSubAgentParams = z.object({
     .boolean()
     .optional()
     .describe("Force read-only tool restrictions (defaults to true when role is 'research')"),
+  useWorktree: z
+    .boolean()
+    .optional()
+    .describe(
+      "Isolate this write-capable sub-agent in its own dedicated git worktree + branch for conflict-free parallel collaboration",
+    ),
+  worktreeBranch: z
+    .string()
+    .optional()
+    .describe("Optional explicit git branch name when useWorktree is true"),
+  cleanupWorktree: z
+    .boolean()
+    .optional()
+    .describe("Auto-remove the git worktree after completion (default: false)"),
   maxInnerSteps: z
     .number()
     .int()

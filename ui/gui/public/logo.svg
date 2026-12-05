@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>acode</title>
+  <defs>
+    <linearGradient id="acode-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="55%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+    <linearGradient id="acode-sheen" x1="16" y1="12" x2="96" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="acode-accent" x1="66" y1="78" x2="100" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#e0f2fe" />
+    </linearGradient>
+  </defs>
+
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#acode-bg)" />
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#acode-sheen)" />
+  <rect
+    x="7.5"
+    y="7.5"
+    width="113"
+    height="113"
+    rx="26.5"
+    stroke="#ffffff"
+    stroke-opacity="0.18"
+    stroke-width="3"
+  />
+
+  <!-- Stylized coding chevron + 'A' monogram -->
+  <path
+    d="M34 90L56 36C57.6 32.2 62.4 32.2 64 36L79 73"
+    stroke="#ffffff"
+    stroke-width="11"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M44 71H68"
+    stroke="#ffffff"
+    stroke-opacity="0.92"
+    stroke-width="9.5"
+    stroke-linecap="round"
+  />
+  <!-- Terminal cursor underscore / coding spark -->
+  <rect x="72" y="83" width="24" height="10" rx="5" fill="url(#acode-accent)" />
+</svg>
