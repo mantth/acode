@@ -697,8 +697,12 @@ pre,
 }
 
 .memory-form textarea {
-  resize: vertical;
+  /* Height is driven by the auto-grow effect in Sidebar; keep no manual resize handle. */
+  resize: none;
+  overflow-y: auto;
   min-height: 52px;
+  max-height: 180px;
+  line-height: 1.45;
   border: 1px solid var(--border-hairline);
   border-radius: 6px;
   padding: 6px 8px;
@@ -714,8 +718,13 @@ pre,
 .memory-form-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Push the save button to the right regardless of how many selects precede it. */
+.memory-form-row .icon-only-btn {
+  margin-left: auto;
 }
 
 .mini-select {
@@ -3624,4 +3633,129 @@ details.settings-hint[open] > summary {
     z-index: 30;
     box-shadow: var(--shadow-float);
   }
+}
+
+/* ---- Memory cards (compact teaser + full-content dialog) ---- */
+
+.memory-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.memory-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.memory-card-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pill-scope {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.pill-category {
+  background: color-mix(in srgb, var(--accent, #4c8dff) 14%, transparent);
+  color: var(--accent, #4c8dff);
+}
+
+.pill-tag {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.memory-card-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  width: 100%;
+}
+
+.memory-card-preview:hover .memory-card-text {
+  color: var(--text-primary);
+}
+
+.memory-card-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.memory-card-preview:hover .memory-card-more {
+  text-decoration: underline;
+}
+
+.memory-card-more {
+  font-size: 11px;
+  color: var(--accent, #4c8dff);
+  flex-shrink: 0;
+}
+
+.memory-modal-card {
+  width: min(92vw, 720px);
+  max-height: 86vh;
+}
+
+.memory-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.memory-modal-body {
+  font-size: 13px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.memory-modal-body .md-codeblock {
+  max-width: 100%;
+}
+
+.memory-modal-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.memory-modal-tags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: auto;
 }

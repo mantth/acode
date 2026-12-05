@@ -709,7 +709,11 @@ export function App() {
     }
   };
 
-  const handleSaveMemory = async (input: { scope: MemoryScope; content: string }) => {
+  const handleSaveMemory = async (input: {
+    scope: MemoryScope;
+    content: string;
+    category?: string;
+  }) => {
     await guiApi.saveMemory(input);
     await refreshState();
   };

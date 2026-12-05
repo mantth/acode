@@ -101,6 +101,18 @@ export interface GuiMessages {
     memoryScopeLabels: Record<MemoryScope, string>;
     noMemories: string;
     deleteMemoryTitle: string;
+    viewMemoryFull: string;
+    memoryDetailTitle: string;
+    copyBtn: string;
+    copiedBtn: string;
+    closeBtn: string;
+    importanceLabel: (level: number) => string;
+    memoryCategoryLabels: Record<
+      "general" | "architecture" | "decision" | "preference" | "todo" | "note",
+      string
+    >;
+    memoryCategoryFieldLabel: string;
+    memoryScopeFieldLabel: string;
     serversCount: (n: number) => string;
     noMcpServers: string;
     mcpConnected: string;
@@ -333,6 +345,22 @@ const EN_MESSAGES: GuiMessages = {
     },
     noMemories: "No memories found.",
     deleteMemoryTitle: "Delete memory",
+    viewMemoryFull: "View full",
+    memoryDetailTitle: "Memory",
+    copyBtn: "Copy",
+    copiedBtn: "Copied",
+    closeBtn: "Close",
+    importanceLabel: (level: number) => `importance ${level}/5`,
+    memoryCategoryLabels: {
+      general: "general",
+      architecture: "architecture",
+      decision: "decision",
+      preference: "preference",
+      todo: "todo",
+      note: "note",
+    },
+    memoryCategoryFieldLabel: "Category",
+    memoryScopeFieldLabel: "Scope",
     serversCount: (n) => `${n} servers`,
     noMcpServers: "No MCP servers configured.",
     mcpConnected: "Connected",
@@ -606,6 +634,22 @@ const ZH_MESSAGES: GuiMessages = {
     },
     noMemories: "未找到记忆。",
     deleteMemoryTitle: "删除记忆",
+    viewMemoryFull: "查看完整内容",
+    memoryDetailTitle: "记忆详情",
+    copyBtn: "复制",
+    copiedBtn: "已复制",
+    closeBtn: "关闭",
+    importanceLabel: (level: number) => `重要度 ${level}/5`,
+    memoryCategoryLabels: {
+      general: "通用",
+      architecture: "架构",
+      decision: "决策",
+      preference: "偏好",
+      todo: "待办",
+      note: "备注",
+    },
+    memoryCategoryFieldLabel: "分类",
+    memoryScopeFieldLabel: "范围",
     serversCount: (n) => `${n} 个服务`,
     noMcpServers: "暂未配置 MCP 服务。",
     mcpConnected: "已连接",

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { GuiMessages } from "../i18n";
 import type {
   GuiProjectSummary,
@@ -9,6 +9,7 @@ import type {
   PendingApprovalItem,
   SessionRecord,
 } from "../types";
+import { MEMORY_CATEGORIES, memoryCategoryLabel } from "../utils/memory";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
@@ -29,6 +30,7 @@ import {
   SparkleIcon,
   TrashIcon,
 } from "./Icons";
+import { MemoryList } from "./MemoryList";
 
 type SidebarTab = "sessions" | "skills" | "memories" | "mcp";
 
@@ -83,7 +85,11 @@ interface SidebarProps {
   onToggleSkill: (name: string, active: boolean) => void;
   onReloadSkills: () => void;
   onSearchMemories: (query: string) => void;
-  onSaveMemory: (input: { scope: MemoryScope; content: string }) => Promise<void>;
+  onSaveMemory: (input: {
+    scope: MemoryScope;
+    content: string;
+    category?: string;
+  }) => Promise<void>;
   onDeleteMemory: (id: string) => void;
 }
 
@@ -124,6 +130,8 @@ export function Sidebar({
   const [memQuery, setMemQuery] = useState("");
   const [newMemContent, setNewMemContent] = useState("");
   const [newMemScope, setNewMemScope] = useState<MemoryScope>("workspace");
+  const [newMemCategory, setNewMemCategory] = useState("general");
+  const memoryTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [savingMem, setSavingMem] = useState(false);
   const searchComposingRef = useRef(false);
 
@@ -198,12 +206,24 @@ export function Sidebar({
     if (!trimmed || savingMem) return;
     setSavingMem(true);
     try {
-      await onSaveMemory({ scope: newMemScope, content: trimmed });
+      await onSaveMemory({ scope: newMemScope, content: trimmed, category: newMemCategory });
       setNewMemContent("");
+      setNewMemCategory("general");
     } finally {
       setSavingMem(false);
     }
   };
+
+  // Grow the composer with its content so a long note stays readable while typing, while
+  // keeping a ceiling so the sidebar list is not pushed off-screen. The measurement happens
+  // after render, so it must re-run on every draft change (the value is read by the DOM).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: newMemContent is the trigger
+  useEffect(() => {
+    const el = memoryTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [newMemContent]);
 
   return (
     <aside className="sidebar" aria-label={t.ariaLabel}>
@@ -683,19 +703,43 @@ export function Sidebar({
 
             <div className="memory-form">
               <textarea
+                ref={memoryTextareaRef}
                 placeholder={t.memoryNotePlaceholder}
                 value={newMemContent}
+                rows={2}
                 onChange={(e) => setNewMemContent(e.target.value)}
+                onKeyDown={(e) => {
+                  // Ctrl/Cmd+Enter saves without leaving the keyboard.
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveMemory();
+                  }
+                }}
               />
               <div className="memory-form-row">
                 <select
                   className="mini-select"
+                  title={t.memoryScopeFieldLabel}
+                  aria-label={t.memoryScopeFieldLabel}
                   value={newMemScope}
                   onChange={(e) => setNewMemScope(e.target.value as MemoryScope)}
                 >
                   <option value="session">{t.memoryScopeLabels.session}</option>
                   <option value="workspace">{t.memoryScopeLabels.workspace}</option>
                   <option value="global">{t.memoryScopeLabels.global}</option>
+                </select>
+                <select
+                  className="mini-select"
+                  title={t.memoryCategoryFieldLabel}
+                  aria-label={t.memoryCategoryFieldLabel}
+                  value={newMemCategory}
+                  onChange={(e) => setNewMemCategory(e.target.value)}
+                >
+                  {MEMORY_CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {memoryCategoryLabel(category, t.memoryCategoryLabels)}
+                    </option>
+                  ))}
                 </select>
                 <button
                   type="button"
@@ -713,24 +757,7 @@ export function Sidebar({
             {memories.length === 0 ? (
               <div className="empty-hint">{t.noMemories}</div>
             ) : (
-              memories.map((m) => (
-                <div key={m.id} className="sidebar-card">
-                  <div className="sidebar-card-head">
-                    <span className="pill accent">
-                      {m.scope}/{m.category}
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={t.deleteMemoryTitle}
-                      onClick={() => onDeleteMemory(m.id)}
-                    >
-                      <TrashIcon size={13} />
-                    </button>
-                  </div>
-                  <div className="sidebar-card-desc">{m.content}</div>
-                </div>
-              ))
+              <MemoryList messages={t} memories={memories} onDeleteMemory={onDeleteMemory} />
             )}
           </>
         )}
