@@ -42,13 +42,63 @@ const MAX_BUFFER_CHARS = 256 * 1024;
 const MAX_RUNNING_PROCESSES = 12;
 const MAX_TRACKED_PROCESSES = 32;
 
-function killProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+/**
+ * Kills a background process and everything it spawned.
+ *
+ * On Windows there is no process group to signal (negative PIDs are unsupported), so killing the
+ * shell wrapper alone leaves the real command running as an orphan — the pipes stay open, `close`
+ * never fires, and the entry looks busy forever while a stray process keeps burning CPU.
+ * `taskkill /T` walks the tree instead. The returned promise resolves once the kill has been
+ * issued, so callers that need the exit event can await it rather than racing it.
+ */
+function killProcessTree(
+  child: ChildProcessWithoutNullStreams,
+  signal: NodeJS.Signals,
+): Promise<void> {
   const pid = child.pid;
-  if (pid && process.platform !== "win32") {
+
+  if (pid && process.platform === "win32") {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      try {
+        const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        killer.once("exit", done);
+        killer.once("error", () => {
+          // taskkill unavailable: fall back to a direct signal.
+          try {
+            child.kill(signal);
+          } catch {
+            // Already gone.
+          }
+          done();
+        });
+        // Never let a hung taskkill block the caller.
+        const timer = setTimeout(done, 2_000);
+        timer.unref?.();
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          // Already gone.
+        }
+        done();
+      }
+    });
+  }
+
+  if (pid) {
     try {
       // Negative PID signals the entire process group created with detached: true
       process.kill(-pid, signal);
-      return;
+      return Promise.resolve();
     } catch {
       // Fall through to direct child kill
     }
@@ -58,6 +108,7 @@ function killProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.S
   } catch {
     // Process already exited
   }
+  return Promise.resolve();
 }
 
 /**
@@ -277,7 +328,7 @@ export class BackgroundProcessManager {
     }
 
     if (entry.status === "running") {
-      killProcessTree(entry.child, signal);
+      await killProcessTree(entry.child, signal);
       await new Promise<void>((resolve) => {
         if (entry.status === "exited") {
           resolve();
@@ -285,7 +336,7 @@ export class BackgroundProcessManager {
         }
         const forceTimer = setTimeout(() => {
           if (entry.status === "running") {
-            killProcessTree(entry.child, "SIGKILL");
+            void killProcessTree(entry.child, "SIGKILL");
           }
           setTimeout(() => {
             entry.waiters.delete(onExit);
