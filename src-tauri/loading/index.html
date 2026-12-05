@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>acode</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --card: #ffffff;
+        --border: rgba(15, 23, 42, 0.1);
+        --accent: #38bdf8;
+        --err-bg: rgba(239, 68, 68, 0.08);
+        --err-fg: #dc2626;
+        --err-border: rgba(239, 68, 68, 0.28);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0b1120;
+          --fg: #f1f5f9;
+          --muted: #94a3b8;
+          --card: #111827;
+          --border: rgba(148, 163, 184, 0.16);
+          --err-bg: rgba(239, 68, 68, 0.14);
+          --err-fg: #fca5a5;
+          --err-border: rgba(248, 113, 113, 0.35);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC",
+          "Microsoft YaHei", sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+
+      .wrap {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 24px;
+        text-align: center;
+      }
+
+      .logo {
+        width: 64px;
+        height: 64px;
+        filter: drop-shadow(0 8px 20px rgba(56, 189, 248, 0.2));
+      }
+
+      .title {
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      .status-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .spinner {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        border: 2px solid var(--border);
+        border-top-color: var(--accent);
+        animation: spin 0.8s linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .error-box {
+        display: none;
+        max-width: 560px;
+        width: 100%;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: var(--err-bg);
+        border: 1px solid var(--err-border);
+        color: var(--err-fg);
+        font-size: 12px;
+        line-height: 1.5;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <svg
+        class="logo"
+        viewBox="0 0 64 64"
+        fill="none"
+        role="img"
+        aria-label="acode"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <title>acode</title>
+        <defs>
+          <linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1E293B" />
+            <stop offset="100%" stop-color="#0F172A" />
+          </linearGradient>
+          <linearGradient id="accent" x1="16" y1="18" x2="48" y2="46" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38BDF8" />
+            <stop offset="100%" stop-color="#818CF8" />
+          </linearGradient>
+        </defs>
+        <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#bg)" />
+        <rect
+          x="5"
+          y="5"
+          width="54"
+          height="54"
+          rx="14"
+          stroke="url(#accent)"
+          stroke-opacity="0.35"
+          stroke-width="1.5"
+        />
+        <path
+          d="M19 23L29 32L19 41"
+          stroke="url(#accent)"
+          stroke-width="4.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M34 41H45"
+          stroke="#E2E8F0"
+          stroke-width="4.5"
+          stroke-linecap="round"
+        />
+      </svg>
+      <div class="title">acode</div>
+      <div class="status-row" id="status-row">
+        <span class="spinner" id="spinner"></span>
+        <span id="status-text">Starting local acode backend…</span>
+      </div>
+      <div class="error-box" id="error-box"></div>
+    </div>
+    <script>
+      window.__acodeShowError = (message) => {
+        var spinner = document.getElementById("spinner");
+        var statusText = document.getElementById("status-text");
+        var errorBox = document.getElementById("error-box");
+        if (spinner) spinner.style.display = "none";
+        if (statusText) statusText.textContent = "Failed to start acode backend";
+        if (errorBox) {
+          errorBox.style.display = "block";
+          errorBox.textContent = String(message || "Unknown error");
+        }
+      };
+    </script>
+  </body>
+</html>

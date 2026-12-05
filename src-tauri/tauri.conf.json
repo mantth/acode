@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm build",
     "beforeBuildCommand": "pnpm build",
-    "frontendDist": "../dist/ui/gui/public"
+    "frontendDist": "loading"
   },
   "app": {
     "windows": [
