@@ -301,7 +301,7 @@ export class SubAgentManager {
           thinkingLevel: resolvedThinkingLevel,
           tools: scopedTools.toLLMSchemas(),
           signal,
-          leadingSegments: [{ text: subDirective, cacheable: false }],
+          leadingSegments: [{ text: subDirective, cacheable: true }],
           lastObservedInputTokens,
           onCompacted: () => {
             lastObservedInputTokens = undefined;

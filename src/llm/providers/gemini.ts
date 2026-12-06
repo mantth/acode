@@ -3,6 +3,7 @@ import { type StopReason, type TokenUsage, thinkingLevelToBudgetTokens } from ".
 import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../types.js";
+import { partitionSystemSegments } from "./prompt-cache.js";
 
 export interface GeminiProviderOptions {
   name?: string;
@@ -38,21 +39,12 @@ interface GeminiStreamChunk {
   };
 }
 
-function buildSystemInstruction(
+function convertMessagesToGemini(
   request: LLMRequest,
-): { parts: Array<{ text: string }> } | undefined {
-  const parts: Array<{ text: string }> = [];
-  if (request.systemPrompt) parts.push({ text: request.systemPrompt });
-  if (request.systemSegments) {
-    for (const seg of request.systemSegments) {
-      if (seg.text.trim()) parts.push({ text: seg.text });
-    }
-  }
-  return parts.length > 0 ? { parts } : undefined;
-}
-
-function convertMessagesToGemini(request: LLMRequest): GeminiContent[] {
+  dynamicReminder: string | null,
+): { contents: GeminiContent[]; fallbackSystemReminder: string | null } {
   const contents: GeminiContent[] = [];
+  let lastUserIdx = -1;
 
   for (const msg of request.messages) {
     if (msg.role === "system") continue;
@@ -66,7 +58,10 @@ function convertMessagesToGemini(request: LLMRequest): GeminiContent[] {
           parts.push({ inlineData: { mimeType: b.mediaType, data: b.data } });
         }
       }
-      if (parts.length > 0) contents.push({ role: "user", parts });
+      if (parts.length > 0) {
+        lastUserIdx = contents.length;
+        contents.push({ role: "user", parts });
+      }
       continue;
     }
 
@@ -104,7 +99,17 @@ function convertMessagesToGemini(request: LLMRequest): GeminiContent[] {
     }
   }
 
-  return contents;
+  let fallbackSystemReminder: string | null = null;
+  if (dynamicReminder) {
+    const lastUser = lastUserIdx >= 0 ? contents[lastUserIdx] : undefined;
+    if (lastUser) {
+      lastUser.parts.push({ text: dynamicReminder });
+    } else {
+      fallbackSystemReminder = dynamicReminder;
+    }
+  }
+
+  return { contents, fallbackSystemReminder };
 }
 
 /**
@@ -166,13 +171,17 @@ export class GeminiProvider implements LLMProvider {
   }
 
   async *stream(request: LLMRequest): AsyncIterable<LLMStreamEvent> {
+    const { stableParts, dynamicReminder } = partitionSystemSegments(request);
+    const { contents, fallbackSystemReminder } = convertMessagesToGemini(request, dynamicReminder);
     const body: Record<string, unknown> = {
-      contents: convertMessagesToGemini(request),
+      contents,
     };
 
-    const sys = buildSystemInstruction(request);
-    if (sys) {
-      body.systemInstruction = sys;
+    const sysParts = fallbackSystemReminder
+      ? [...stableParts, fallbackSystemReminder]
+      : stableParts;
+    if (sysParts.length > 0) {
+      body.systemInstruction = { parts: sysParts.map((text) => ({ text })) };
     }
 
     const thinkingBudget =

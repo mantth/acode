@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
-import { createUserMessage } from "../src/core/types.js";
+import { type AgentMessage, createUserMessage } from "../src/core/types.js";
 import {
   detectProviderFromBaseUrl,
   resolveProviderDisplayName,
@@ -11,6 +11,7 @@ import { OpenAICompatProvider } from "../src/llm/providers/openai-compat.js";
 import { OpenAIResponsesProvider } from "../src/llm/providers/openai-responses.js";
 import { LLMProviderRegistry } from "../src/llm/registry.js";
 import type { LLMStreamEvent } from "../src/llm/types.js";
+import { ToolRegistry } from "../src/tools/registry.js";
 
 function createSseResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
@@ -535,5 +536,147 @@ describe("LLM Providers (native fetch + SSE)", () => {
     );
     expect(resolveProviderDisplayName("openai", "https://api.openai.com/v1")).toBe("OpenAI");
     expect(resolveProviderDisplayName("custom-local", undefined)).toBe("custom-local");
+  });
+
+  it("keeps messages[0]/system prefix byte-stable by placing cacheable:false segments on the latest user message", async () => {
+    const capturedOpenAI: Array<Record<string, unknown>> = [];
+    const openai = new OpenAICompatProvider({
+      name: "deepseek",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "k",
+      fetchImpl: async (_u, init) => {
+        capturedOpenAI.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return createSseResponse([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 10, prompt_cache_hit_tokens: 920 } })}\n\n`,
+          "data: [DONE]\n\n",
+        ]);
+      },
+    });
+
+    const makeAssistant = (id: string, text: string): AgentMessage => ({
+      id,
+      role: "assistant",
+      content: [{ type: "text", text }],
+      createdAt: new Date().toISOString(),
+    });
+
+    const history: AgentMessage[] = [
+      createUserMessage("u1", "First question"),
+      makeAssistant("a1", "First answer"),
+      createUserMessage("u2", "Second question"),
+    ];
+
+    const events1: LLMStreamEvent[] = [];
+    for await (const ev of openai.stream({
+      model: "deepseek-chat",
+      systemPrompt: "Static system prompt",
+      systemSegments: [
+        { text: "AGENTS.md instructions", cacheable: true },
+        { text: "Recalled memory A + ATeam inbox #1", cacheable: false },
+      ],
+      messages: history,
+    })) {
+      events1.push(ev);
+    }
+
+    // Turn 2 with DIFFERENT dynamic memory/inbox content: messages[0..2] must remain 100% identical!
+    for await (const _ of openai.stream({
+      model: "deepseek-chat",
+      systemPrompt: "Static system prompt",
+      systemSegments: [
+        { text: "AGENTS.md instructions", cacheable: true },
+        { text: "Recalled memory B (completely changed)", cacheable: false },
+      ],
+      messages: [
+        ...history,
+        makeAssistant("a2", "Second answer"),
+        createUserMessage("u3", "Third question"),
+      ],
+    })) {
+      // drain
+    }
+
+    const msgs1 = capturedOpenAI[0]?.messages as Array<{ role: string; content: string }>;
+    const msgs2 = capturedOpenAI[1]?.messages as Array<{ role: string; content: string }>;
+    // System message contains ONLY stable segments (no dynamic memory/ATeam text)
+    expect(msgs1[0]).toEqual(msgs2[0]);
+    expect(msgs1[0]?.content).toContain("AGENTS.md instructions");
+    expect(msgs1[0]?.content).not.toContain("Recalled memory");
+    // Prior conversation prefix (u1, a1) is byte-identical across turns
+    expect(msgs1[1]).toEqual(msgs2[1]);
+    expect(msgs1[2]).toEqual(msgs2[2]);
+    // Dynamic segment is attached to the latest user message of each request
+    expect(msgs1[3]?.content).toContain("Second question");
+    expect(msgs1[3]?.content).toContain("<system-reminder>");
+    expect(msgs1[3]?.content).toContain("Recalled memory A");
+    expect(msgs2[5]?.content).toContain("Third question");
+    expect(msgs2[5]?.content).toContain("Recalled memory B");
+    // DeepSeek top-level prompt_cache_hit_tokens fallback is captured
+    const done1 = events1.find((e) => e.type === "done");
+    expect(done1?.type === "done" && done1.usage?.cacheReadTokens).toBe(920);
+
+    // Anthropic: dynamic reminder stays out of `system`, history gets cache_control breakpoint
+    let capturedAnthropic: Record<string, unknown> = {};
+    const anthropic = new AnthropicProvider({
+      apiKey: "k",
+      fetchImpl: async (_u, init) => {
+        capturedAnthropic = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return createSseResponse([]);
+      },
+    });
+    for await (const _ of anthropic.stream({
+      model: "claude-sonnet-4-20250514",
+      systemPrompt: "Static base",
+      systemSegments: [
+        { text: "AGENTS.md", cacheable: true },
+        { text: "Dynamic memory", cacheable: false },
+      ],
+      messages: history,
+    })) {
+      // drain
+    }
+    const antSys = capturedAnthropic.system as Array<{
+      text: string;
+      cache_control?: { type: string };
+    }>;
+    expect(antSys.map((b) => b.text)).toEqual(["Static base", "AGENTS.md"]);
+    expect(antSys[0]?.cache_control).toBeUndefined();
+    expect(antSys[1]?.cache_control).toEqual({ type: "ephemeral" });
+    const antMsgs = capturedAnthropic.messages as Array<{
+      role: string;
+      content: Array<{ type: string; text?: string; cache_control?: { type: string } }>;
+    }>;
+    // Penultimate message (a1) gets ephemeral cache breakpoint
+    expect(antMsgs[1]?.content[0]?.cache_control).toEqual({ type: "ephemeral" });
+    // Latest user message carries the dynamic reminder block
+    expect(antMsgs[2]?.content.some((b) => b.text?.includes("Dynamic memory"))).toBe(true);
+  });
+
+  it("ToolRegistry.toLLMSchemas keeps deterministic sorted order after MCP re-registration", () => {
+    const reg = new ToolRegistry();
+    const dummy = (name: string, category: "read" | "mcp" | "custom") => ({
+      name,
+      description: name,
+      category,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ content: "ok" }),
+    });
+
+    reg.register(dummy("read", "read"));
+    reg.register(dummy("mcp__z__tool", "mcp"));
+    reg.register(dummy("mcp__a__tool", "mcp"));
+    reg.register(dummy("spawn_subagent", "custom"));
+    const orderBefore = reg.toLLMSchemas().map((t) => t.name);
+
+    // Simulate MCP disconnect + reconnect registering tools in reverse order after spawn_subagent
+    reg.unregister("mcp__z__tool");
+    reg.unregister("mcp__a__tool");
+    reg.register(dummy("mcp__a__tool", "mcp"));
+    reg.register(dummy("mcp__z__tool", "mcp"));
+    const orderAfter = reg.toLLMSchemas().map((t) => t.name);
+
+    expect(orderBefore).toEqual(["mcp__a__tool", "mcp__z__tool", "read", "spawn_subagent"]);
+    expect(orderAfter).toEqual(orderBefore);
   });
 });

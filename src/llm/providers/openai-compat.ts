@@ -3,6 +3,7 @@ import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream, safeJsonParseObject } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent, RemoteModelInfo } from "../types.js";
 import { fetchOpenAICompatModels } from "./openai-models.js";
+import { partitionSystemSegments } from "./prompt-cache.js";
 
 export interface OpenAICompatProviderOptions {
   name?: string;
@@ -45,29 +46,22 @@ interface OpenAIStreamChunk {
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    prompt_cache_hit_tokens?: number;
     prompt_tokens_details?: {
       cached_tokens?: number;
     };
   };
 }
 
-function buildSystemText(request: LLMRequest): string | undefined {
-  const parts: string[] = [];
-  if (request.systemPrompt) parts.push(request.systemPrompt);
-  if (request.systemSegments) {
-    for (const seg of request.systemSegments) {
-      if (seg.text.trim()) parts.push(seg.text);
-    }
-  }
-  return parts.length > 0 ? parts.join("\n\n") : undefined;
-}
-
 function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
   const out: OpenAIChatMessage[] = [];
-  const systemText = buildSystemText(request);
-  if (systemText) {
-    out.push({ role: "system", content: systemText });
+  const { stableParts, dynamicReminder } = partitionSystemSegments(request);
+  const stableSystemText = stableParts.length > 0 ? stableParts.join("\n\n") : undefined;
+  if (stableSystemText) {
+    out.push({ role: "system", content: stableSystemText });
   }
+
+  let lastUserIdx = -1;
 
   for (const msg of request.messages) {
     if (msg.role === "system") {
@@ -86,6 +80,7 @@ function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
           .filter((b) => b.type === "text")
           .map((b) => b.text)
           .join("\n");
+        lastUserIdx = out.length;
         out.push({ role: "user", content: text });
         continue;
       }
@@ -100,6 +95,7 @@ function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
           });
         }
       }
+      lastUserIdx = out.length;
       out.push({ role: "user", content: parts });
       continue;
     }
@@ -142,6 +138,29 @@ function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
           });
         }
       }
+    }
+  }
+
+  // Attach dynamic per-turn segments to the latest user message instead of messages[0],
+  // preserving the byte-identical prefix cache across all prior conversation turns.
+  if (dynamicReminder) {
+    if (lastUserIdx >= 0) {
+      const target = out[lastUserIdx];
+      if (target) {
+        if (typeof target.content === "string") {
+          target.content = target.content
+            ? `${target.content}\n\n${dynamicReminder}`
+            : dynamicReminder;
+        } else if (Array.isArray(target.content)) {
+          target.content.push({ type: "text", text: dynamicReminder });
+        } else {
+          target.content = dynamicReminder;
+        }
+      }
+    } else if (out[0]?.role === "system" && typeof out[0].content === "string") {
+      out[0].content = `${out[0].content}\n\n${dynamicReminder}`;
+    } else {
+      out.unshift({ role: "system", content: dynamicReminder });
     }
   }
 
@@ -253,7 +272,8 @@ export class OpenAICompatProvider implements LLMProvider {
         usage = {
           inputTokens,
           outputTokens,
-          cacheReadTokens: chunk.usage.prompt_tokens_details?.cached_tokens,
+          cacheReadTokens:
+            chunk.usage.prompt_tokens_details?.cached_tokens ?? chunk.usage.prompt_cache_hit_tokens,
           totalTokens: chunk.usage.total_tokens ?? inputTokens + outputTokens,
         };
         yield { type: "usage", usage };

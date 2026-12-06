@@ -3,6 +3,7 @@ import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream, safeJsonParseObject } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent, RemoteModelInfo } from "../types.js";
 import { fetchOpenAICompatModels } from "./openai-models.js";
+import { partitionSystemSegments } from "./prompt-cache.js";
 
 export interface OpenAIResponsesProviderOptions {
   name?: string;
@@ -38,19 +39,12 @@ type ResponsesInputItem =
       output: string;
     };
 
-function buildInstructions(request: LLMRequest): string | undefined {
-  const parts: string[] = [];
-  if (request.systemPrompt) parts.push(request.systemPrompt);
-  if (request.systemSegments) {
-    for (const seg of request.systemSegments) {
-      if (seg.text.trim()) parts.push(seg.text);
-    }
-  }
-  return parts.length > 0 ? parts.join("\n\n") : undefined;
-}
-
-function convertMessagesToResponsesInput(request: LLMRequest): ResponsesInputItem[] {
+function convertMessagesToResponsesInput(
+  request: LLMRequest,
+  dynamicReminder: string | null,
+): { items: ResponsesInputItem[]; fallbackInstructionReminder: string | null } {
   const items: ResponsesInputItem[] = [];
+  let lastUserIdx = -1;
 
   for (const msg of request.messages) {
     if (msg.role === "system") {
@@ -79,6 +73,7 @@ function convertMessagesToResponsesInput(request: LLMRequest): ResponsesInputIte
       if (contentParts.length === 0) {
         contentParts.push({ type: "input_text", text: "" });
       }
+      lastUserIdx = items.length;
       items.push({
         type: "message",
         role: "user",
@@ -127,7 +122,23 @@ function convertMessagesToResponsesInput(request: LLMRequest): ResponsesInputIte
     }
   }
 
-  return items;
+  let fallbackInstructionReminder: string | null = null;
+  if (dynamicReminder) {
+    const target = lastUserIdx >= 0 ? items[lastUserIdx] : undefined;
+    if (target && target.type === "message" && target.role === "user") {
+      if (Array.isArray(target.content)) {
+        target.content.push({ type: "input_text", text: dynamicReminder });
+      } else {
+        target.content = target.content
+          ? `${target.content}\n\n${dynamicReminder}`
+          : dynamicReminder;
+      }
+    } else {
+      fallbackInstructionReminder = dynamicReminder;
+    }
+  }
+
+  return { items, fallbackInstructionReminder };
 }
 
 function mapThinkingBudgetToEffort(budgetTokens: number): "low" | "medium" | "high" | "xhigh" {
@@ -171,16 +182,23 @@ export class OpenAIResponsesProvider implements LLMProvider {
   }
 
   async *stream(request: LLMRequest): AsyncIterable<LLMStreamEvent> {
+    const { stableParts, dynamicReminder } = partitionSystemSegments(request);
+    const { items, fallbackInstructionReminder } = convertMessagesToResponsesInput(
+      request,
+      dynamicReminder,
+    );
     const body: Record<string, unknown> = {
       model: request.model,
-      input: convertMessagesToResponsesInput(request),
+      input: items,
       stream: true,
       store: this.store,
     };
 
-    const instructions = buildInstructions(request);
-    if (instructions) {
-      body.instructions = instructions;
+    const instructionParts = fallbackInstructionReminder
+      ? [...stableParts, fallbackInstructionReminder]
+      : stableParts;
+    if (instructionParts.length > 0) {
+      body.instructions = instructionParts.join("\n\n");
     }
 
     if (request.maxTokens !== undefined) {

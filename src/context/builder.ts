@@ -77,16 +77,24 @@ export interface BuildContextInput {
   maxOutputTokens?: number;
 }
 
+const MICRO_PRUNE_BUCKET_SIZE = 16;
+
 /**
  * Micro-prunes old, oversized tool results from earlier turns while keeping recent turns intact.
- * Preserves the exact message structure so provider APIs remain valid.
+ * Quantizes the pruning cutoff to fixed buckets so the conversation prefix stays byte-stable
+ * across multiple consecutive tool steps instead of invalidating KV cache on every single step.
  */
 function microPruneOldToolResults(
   messages: AgentMessage[],
   keepRecentCount: number,
   maxOldToolChars = 1200,
 ): AgentMessage[] {
-  const cutoff = Math.max(0, messages.length - keepRecentCount);
+  const rawCutoff = Math.max(0, messages.length - keepRecentCount);
+  const cutoff =
+    rawCutoff >= MICRO_PRUNE_BUCKET_SIZE
+      ? Math.floor(rawCutoff / MICRO_PRUNE_BUCKET_SIZE) * MICRO_PRUNE_BUCKET_SIZE
+      : rawCutoff;
+  if (cutoff === 0) return messages;
   return messages.map((msg, idx) => {
     if (idx >= cutoff || msg.role !== "tool") return msg;
     let changed = false;
@@ -186,11 +194,11 @@ export class ContextBuilder {
       }
     }
 
-    // 4. L1 Session compaction summary (if branch was compacted)
+    // 4. L1 Session compaction summary (stable across all subsequent turns until next compaction)
     if (input.compactionSummary) {
       systemSegments.push({
         text: `# Compacted Session History Summary\n\n${input.compactionSummary}`,
-        cacheable: false,
+        cacheable: true,
       });
     }
 
@@ -213,8 +221,8 @@ export class ContextBuilder {
       lastObservedInputTokens: input.lastObservedInputTokens,
     });
 
-    // If over 65% of budget, apply non-destructive micro-pruning on old large tool results first
-    if (budget.estimatedUsedTokens >= budget.availableInputBudget * 0.65) {
+    // If over 72% of budget, apply bucketed micro-pruning on old large tool results first
+    if (budget.estimatedUsedTokens >= budget.availableInputBudget * 0.72) {
       messages = microPruneOldToolResults(messages, input.config.context.keepRecentEntries);
       budget = evaluateTokenBudget({
         contextWindow,

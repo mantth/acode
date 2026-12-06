@@ -41,11 +41,15 @@ export class ToolRegistry {
   }
 
   toLLMSchemas(): LLMToolSchema[] {
-    return this.list().map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: this.extractJsonSchema(tool),
-    }));
+    // Deterministic name-sorted order so MCP reconnects or tool re-registrations
+    // never shuffle tool schemas and bust provider KV prefix caches.
+    return this.list()
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: this.extractJsonSchema(tool),
+      }));
   }
 
   async execute(

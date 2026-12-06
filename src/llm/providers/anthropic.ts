@@ -2,6 +2,7 @@ import { type StopReason, type TokenUsage, thinkingLevelToBudgetTokens } from ".
 import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream, safeJsonParseObject } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../types.js";
+import { partitionSystemSegments } from "./prompt-cache.js";
 
 export interface AnthropicProviderOptions {
   name?: string;
@@ -22,30 +23,35 @@ interface AnthropicMessage {
   content: Array<Record<string, unknown>>;
 }
 
-function buildSystemBlocks(request: LLMRequest): AnthropicSystemBlock[] {
-  const blocks: AnthropicSystemBlock[] = [];
-  if (request.systemPrompt) {
-    blocks.push({
-      type: "text",
-      text: request.systemPrompt,
-      cache_control: { type: "ephemeral" },
-    });
-  }
-  if (request.systemSegments) {
-    for (const seg of request.systemSegments) {
-      if (!seg.text.trim()) continue;
-      blocks.push({
-        type: "text",
-        text: seg.text,
-        ...(seg.cacheable ? { cache_control: { type: "ephemeral" as const } } : {}),
-      });
-    }
-  }
-  return blocks;
+function buildSystemBlocks(stableParts: string[]): AnthropicSystemBlock[] {
+  return stableParts.map((text, idx) => ({
+    type: "text",
+    text,
+    ...(idx === stableParts.length - 1 ? { cache_control: { type: "ephemeral" as const } } : {}),
+  }));
 }
 
-function convertMessagesToAnthropic(request: LLMRequest): AnthropicMessage[] {
+function attachCacheControlToLastEligibleBlock(msg: AnthropicMessage | undefined): boolean {
+  if (!msg) return false;
+  for (let i = msg.content.length - 1; i >= 0; i--) {
+    const block = msg.content[i];
+    if (!block) continue;
+    if (block.type === "thinking") continue;
+    if (block.type === "text" && typeof block.text === "string" && block.text.length === 0) {
+      continue;
+    }
+    block.cache_control = { type: "ephemeral" };
+    return true;
+  }
+  return false;
+}
+
+function convertMessagesToAnthropic(
+  request: LLMRequest,
+  dynamicReminder: string | null,
+): { messages: AnthropicMessage[]; fallbackSystemReminder: string | null } {
   const out: AnthropicMessage[] = [];
+  let lastUserMsgIdx = -1;
 
   for (const msg of request.messages) {
     if (msg.role === "system") continue;
@@ -67,6 +73,7 @@ function convertMessagesToAnthropic(request: LLMRequest): AnthropicMessage[] {
         }
       }
       if (blocks.length > 0) {
+        lastUserMsgIdx = out.length;
         out.push({ role: "user", content: blocks });
       }
       continue;
@@ -119,7 +126,30 @@ function convertMessagesToAnthropic(request: LLMRequest): AnthropicMessage[] {
     }
   }
 
-  return out;
+  // Place cache breakpoints on conversation history before appending dynamic tail reminders
+  // (system + tools use at most 2 breakpoints, leaving 2 for history within Anthropic's 4-breakpoint cap).
+  if (out.length >= 2) {
+    attachCacheControlToLastEligibleBlock(out[out.length - 2]);
+  }
+  const hasTrailingToolResult =
+    out.length >= 1 &&
+    out[out.length - 1]?.role === "user" &&
+    out[out.length - 1]?.content.some((b) => b.type === "tool_result");
+  if (hasTrailingToolResult) {
+    attachCacheControlToLastEligibleBlock(out[out.length - 1]);
+  }
+
+  let fallbackSystemReminder: string | null = null;
+  if (dynamicReminder) {
+    const lastUser = lastUserMsgIdx >= 0 ? out[lastUserMsgIdx] : undefined;
+    if (lastUser) {
+      lastUser.content.push({ type: "text", text: dynamicReminder });
+    } else {
+      fallbackSystemReminder = dynamicReminder;
+    }
+  }
+
+  return { messages: out, fallbackSystemReminder };
 }
 
 function mapStopReason(reason: string | undefined, hasToolCalls: boolean): StopReason {
@@ -151,8 +181,15 @@ export class AnthropicProvider implements LLMProvider {
   }
 
   async *stream(request: LLMRequest): AsyncIterable<LLMStreamEvent> {
-    const systemBlocks = buildSystemBlocks(request);
-    const messages = convertMessagesToAnthropic(request);
+    const { stableParts, dynamicReminder } = partitionSystemSegments(request);
+    const systemBlocks = buildSystemBlocks(stableParts);
+    const { messages, fallbackSystemReminder } = convertMessagesToAnthropic(
+      request,
+      dynamicReminder,
+    );
+    if (fallbackSystemReminder) {
+      systemBlocks.push({ type: "text", text: fallbackSystemReminder });
+    }
 
     const thinkingBudget =
       request.thinkingLevel === "off"
