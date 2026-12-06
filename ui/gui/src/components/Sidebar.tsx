@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { GuiMessages } from "../i18n";
 import type {
   GuiProjectSummary,
   GuiSkillItem,
+  Locale,
   MCPServerStatus,
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PluginAction,
+  PluginPanel,
   SessionRecord,
 } from "../types";
 import { MEMORY_CATEGORIES, memoryCategoryLabel } from "../utils/memory";
@@ -31,13 +34,40 @@ import {
   TrashIcon,
 } from "./Icons";
 import { MemoryList } from "./MemoryList";
+import { PluginPanelView } from "./PluginPanelView";
 
 type SidebarTab = "sessions" | "skills" | "memories" | "mcp";
 
 const COLLAPSED_PROJECTS_KEY = "acode-gui-collapsed-projects";
 const SIDEBAR_WIDTH_KEY = "acode-gui-sidebar-width";
+const PLUGIN_DOCK_HEIGHT_KEY = "acode-gui-sidebar-plugin-dock-height";
 const MIN_SIDEBAR_WIDTH = 220;
 const DEFAULT_SIDEBAR_WIDTH = 276;
+const MIN_PLUGIN_DOCK_HEIGHT = 140;
+const DEFAULT_PLUGIN_DOCK_HEIGHT = 270;
+
+function readStoredPluginDockHeight(): number | null {
+  try {
+    const raw = window.localStorage.getItem(PLUGIN_DOCK_HEIGHT_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= MIN_PLUGIN_DOCK_HEIGHT ? Math.round(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredPluginDockHeight(height: number | null): void {
+  try {
+    if (height === null) {
+      window.localStorage.removeItem(PLUGIN_DOCK_HEIGHT_KEY);
+    } else {
+      window.localStorage.setItem(PLUGIN_DOCK_HEIGHT_KEY, String(Math.round(height)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readStoredSidebarWidth(): number | null {
   try {
@@ -83,6 +113,7 @@ function saveCollapsedProjects(ids: string[]): void {
 }
 
 interface SidebarProps {
+  locale: Locale;
   messages: GuiMessages;
   activeSessionId: string;
   activeWorkspaceId: string;
@@ -95,6 +126,13 @@ interface SidebarProps {
   skills: GuiSkillItem[];
   memories: MemoryRecord[];
   mcpServers: MCPServerStatus[];
+  pluginPanels?: PluginPanel[];
+  requestedPluginPanelId?: string | null;
+  onClearRequestedPluginPanel?: () => void;
+  onPluginAction?: (action: PluginAction) => void;
+  onSendText?: (text: string) => void;
+  onRefreshState?: () => void;
+  isRunning?: boolean;
   onOpenAddProject: () => void;
   onCreateSession: (options?: {
     workspaceId?: string;
@@ -124,6 +162,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
+  locale,
   messages,
   activeSessionId,
   activeWorkspaceId,
@@ -136,6 +175,13 @@ export function Sidebar({
   skills,
   memories,
   mcpServers,
+  pluginPanels = [],
+  requestedPluginPanelId,
+  onClearRequestedPluginPanel,
+  onPluginAction,
+  onSendText,
+  onRefreshState,
+  isRunning = false,
   onOpenAddProject,
   onCreateSession,
   onSwitchSession,
@@ -172,6 +218,68 @@ export function Sidebar({
   const memoryTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [savingMem, setSavingMem] = useState(false);
   const searchComposingRef = useRef(false);
+
+  const sidebarPluginPanels = useMemo(
+    () => pluginPanels.filter((p) => p.placement === "sidebar"),
+    [pluginPanels],
+  );
+  const [activePluginPanelId, setActivePluginPanelId] = useState<string | null>(null);
+  const [dockOpen, setDockOpen] = useState(true);
+  const [dockHeight, setDockHeight] = useState<number>(
+    () => readStoredPluginDockHeight() ?? DEFAULT_PLUGIN_DOCK_HEIGHT,
+  );
+  const [resizingDock, setResizingDock] = useState(false);
+
+  useEffect(() => {
+    if (sidebarPluginPanels.length === 0) {
+      setActivePluginPanelId(null);
+      return;
+    }
+    if (!activePluginPanelId || !sidebarPluginPanels.some((p) => p.id === activePluginPanelId)) {
+      setActivePluginPanelId(sidebarPluginPanels[0]?.id ?? null);
+    }
+  }, [sidebarPluginPanels, activePluginPanelId]);
+
+  useEffect(() => {
+    if (!requestedPluginPanelId) return;
+    if (sidebarPluginPanels.some((p) => p.id === requestedPluginPanelId)) {
+      setActivePluginPanelId(requestedPluginPanelId);
+      setDockOpen(true);
+      onClearRequestedPluginPanel?.();
+    }
+  }, [requestedPluginPanelId, sidebarPluginPanels, onClearRequestedPluginPanel]);
+
+  const activePluginPanel =
+    sidebarPluginPanels.find((p) => p.id === activePluginPanelId) ?? sidebarPluginPanels[0] ?? null;
+
+  const handleDockResizeStart = (e: React.MouseEvent<HTMLHRElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = dockHeight;
+    setResizingDock(true);
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+
+    let latestHeight = startHeight;
+    const onMove = (ev: MouseEvent) => {
+      const maxHeight = Math.min(Math.floor(window.innerHeight * 0.62), 560);
+      latestHeight = Math.max(
+        MIN_PLUGIN_DOCK_HEIGHT,
+        Math.min(maxHeight, startHeight + (startY - ev.clientY)),
+      );
+      setDockHeight(latestHeight);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      setResizingDock(false);
+      saveStoredPluginDockHeight(latestHeight);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const t = messages.sidebar;
   const hiddenSet = new Set(hiddenSessionIds);
@@ -1001,6 +1109,85 @@ export function Sidebar({
           </>
         )}
       </div>
+
+      {sidebarPluginPanels.length > 0 && activePluginPanel && (
+        <section
+          className={`sidebar-plugin-dock${dockOpen ? " open" : " collapsed"}${resizingDock ? " resizing" : ""}`}
+          style={dockOpen ? { height: `${dockHeight}px` } : undefined}
+          aria-label={activePluginPanel.titleI18n?.[locale] ?? activePluginPanel.title}
+        >
+          {dockOpen && (
+            <hr
+              className="sidebar-plugin-dock-resize"
+              aria-orientation="horizontal"
+              aria-label={messages.inspector.resizeHandleTitle}
+              title={messages.inspector.resizeHandleTitle}
+              onMouseDown={handleDockResizeStart}
+              onDoubleClick={() => {
+                setDockHeight(DEFAULT_PLUGIN_DOCK_HEIGHT);
+                saveStoredPluginDockHeight(null);
+              }}
+            />
+          )}
+          <div className="sidebar-plugin-dock-header">
+            <div className="sidebar-plugin-dock-tabs" role="tablist">
+              {sidebarPluginPanels.map((panel) => {
+                const panelTitle = panel.titleI18n?.[locale] ?? panel.title;
+                const isSelected = panel.id === activePluginPanel.id;
+                return (
+                  <button
+                    key={panel.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected && dockOpen}
+                    title={panelTitle}
+                    className={`sidebar-plugin-dock-tab${isSelected && dockOpen ? " active" : ""}`}
+                    onClick={() => {
+                      if (isSelected) {
+                        setDockOpen((prev) => !prev);
+                      } else {
+                        setActivePluginPanelId(panel.id);
+                        setDockOpen(true);
+                      }
+                    }}
+                  >
+                    <SparkleIcon size={12} className="sidebar-plugin-dock-icon" />
+                    <span className="sidebar-plugin-dock-title">{panelTitle}</span>
+                    {panel.badge && <span className="plugin-tab-badge">{panel.badge}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="icon-btn compact-icon-btn"
+              title={dockOpen ? t.collapseProjectTitle : t.expandProjectTitle}
+              aria-label={dockOpen ? t.collapseProjectTitle : t.expandProjectTitle}
+              aria-expanded={dockOpen}
+              onClick={() => setDockOpen((prev) => !prev)}
+            >
+              <ChevronDownIcon
+                size={13}
+                className={`sidebar-plugin-dock-chevron${dockOpen ? "" : " collapsed"}`}
+              />
+            </button>
+          </div>
+          {dockOpen && (
+            <div className="sidebar-plugin-dock-body">
+              <PluginPanelView
+                panel={activePluginPanel}
+                locale={locale}
+                messages={messages}
+                isRunning={isRunning}
+                hideHeader
+                onAction={(act) => onPluginAction?.(act)}
+                onSendText={(txt) => onSendText?.(txt)}
+                onStateRefresh={onRefreshState}
+              />
+            </div>
+          )}
+        </section>
+      )}
 
       {pendingDeleteProject && (
         <div

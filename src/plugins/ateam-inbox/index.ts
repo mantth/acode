@@ -1,5 +1,5 @@
 import { pickText } from "../../i18n/index.js";
-import type { AgentPlugin, PluginAPI } from "../types.js";
+import type { AgentPlugin, MCPServerStatus, PluginAPI } from "../types.js";
 
 export interface ATeamInboxItem {
   deliveryId: string;
@@ -57,31 +57,35 @@ function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
   for (const entry of rawItems) {
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
+    const delivery =
+      rec.delivery && typeof rec.delivery === "object"
+        ? (rec.delivery as Record<string, unknown>)
+        : undefined;
     const msg =
       rec.message && typeof rec.message === "object"
         ? (rec.message as Record<string, unknown>)
         : rec;
     const deliveryId = String(
-      rec.delivery_id ?? rec.deliveryId ?? rec.id ?? msg.id ?? msg.message_id ?? "",
+      delivery?.id ?? rec.delivery_id ?? rec.deliveryId ?? rec.id ?? msg.id ?? msg.message_id ?? "",
     ).trim();
     if (!deliveryId) continue;
 
-    const seqRaw = rec.seq ?? msg.seq;
+    const seqRaw = delivery?.message_seq ?? rec.seq ?? msg.seq;
     const seq = typeof seqRaw === "number" && Number.isFinite(seqRaw) ? seqRaw : undefined;
     const senderRaw =
+      msg.sender_name ??
       msg.from_agent_name ??
       msg.from_name ??
-      msg.sender_name ??
       msg.from_agent_id ??
       msg.sender ??
       rec.from_agent_name ??
       rec.sender;
-    const topicRaw = msg.topic ?? msg.subject ?? msg.type ?? rec.topic;
+    const topicRaw = msg.title ?? msg.topic ?? msg.subject ?? msg.kind ?? msg.type ?? rec.topic;
     const contentRaw =
-      msg.content ?? msg.body ?? msg.text ?? msg.summary ?? rec.content ?? rec.body ?? "";
+      msg.body ?? msg.content ?? msg.text ?? msg.summary ?? rec.content ?? rec.body ?? "";
     const content =
       typeof contentRaw === "string" ? contentRaw.trim() : JSON.stringify(contentRaw ?? "").trim();
-    const createdAtRaw = msg.created_at ?? msg.createdAt ?? rec.created_at;
+    const createdAtRaw = msg.created_at ?? msg.createdAt ?? delivery?.created_at ?? rec.created_at;
 
     items.push({
       deliveryId,
@@ -179,7 +183,41 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   const seenApprovalIdsByServer = new Map<string, Set<string>>();
   const latestItemsByServer = new Map<string, ATeamInboxItem[]>();
   const latestApprovalsByServer = new Map<string, ATeamPendingApproval[]>();
+  const knownServers = new Map<string, DiscoveredATeamServer>();
+  const serverErrors = new Map<string, string>();
   let lastPollAt: string | null = null;
+
+  const matchesServerName = (statusName: string, serverName: string): boolean =>
+    statusName === serverName || statusName.replace(/[^a-zA-Z0-9_-]/g, "_") === serverName;
+
+  const findMcpStatus = (serverName: string): MCPServerStatus | undefined => {
+    if (!apiRef) return undefined;
+    return apiRef.listMcpStatus().find((s) => matchesServerName(s.name, serverName));
+  };
+
+  const ensureServerConnected = async (
+    serverName: string,
+    forceProbe = false,
+  ): Promise<{ connected: boolean; error?: string }> => {
+    if (!apiRef) return { connected: false, error: "Plugin is not initialized." };
+    const current = findMcpStatus(serverName);
+    if (!current) {
+      // No MCPManager entry (e.g. direct ToolRegistry mock in unit tests)
+      return { connected: true };
+    }
+    if (current.connected && !forceProbe) {
+      return { connected: true };
+    }
+    const updatedList = await apiRef.checkMcpConnection(current.name, { autoReconnect: true });
+    const updated = updatedList.find((s) => matchesServerName(s.name, serverName));
+    if (updated?.connected) {
+      serverErrors.delete(serverName);
+      return { connected: true };
+    }
+    const errText = updated?.error ?? current.error ?? "MCP server is disconnected";
+    serverErrors.set(serverName, errText);
+    return { connected: false, error: errText };
+  };
 
   const discoverServers = (): DiscoveredATeamServer[] => {
     if (!apiRef) return [];
@@ -194,24 +232,58 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       const serverName = match[1];
       const approvalsName = `mcp__${serverName}__list_pending_approvals`;
       const ackName = `mcp__${serverName}__ack_message`;
-      found.push({
+      const entry: DiscoveredATeamServer = {
         serverName,
         pollToolName: tool.name,
         ...(toolNames.has(approvalsName) ? { approvalsToolName: approvalsName } : {}),
         ...(toolNames.has(ackName) ? { ackToolName: ackName } : {}),
-      });
+      };
+      found.push(entry);
+      knownServers.set(serverName, entry);
     }
     return found;
   };
 
+  const listTrackedServers = (): DiscoveredATeamServer[] => {
+    const active = discoverServers();
+    const byName = new Map(active.map((s) => [s.serverName, s]));
+    // Keep previously discovered ATeam servers visible while disconnected so user can see status & reconnect
+    for (const [name, cached] of knownServers.entries()) {
+      if (!byName.has(name)) {
+        const mcpStatus = findMcpStatus(name);
+        if (mcpStatus) {
+          byName.set(name, cached);
+        }
+      }
+    }
+    return [...byName.values()];
+  };
+
   const syncStatusAndPanel = () => {
     if (!apiRef) return;
-    const servers = discoverServers();
+    const servers = listTrackedServers();
     const totalMessages = [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0);
     const totalApprovals = [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0);
     const total = totalMessages + totalApprovals;
-    if (total === 0) {
+    const disconnectedServers = servers.filter((srv) => {
+      const st = findMcpStatus(srv.serverName);
+      return st ? !st.connected : false;
+    });
+
+    if (total === 0 && disconnectedServers.length === 0) {
       apiRef.removeStatusItem("ateam-inbox");
+    } else if (disconnectedServers.length > 0 && total === 0) {
+      apiRef.setStatusItem({
+        id: "ateam-inbox",
+        label: "ATeam Offline",
+        labelI18n: { zh: "ATeam 断联" },
+        tooltip: `ATeam MCP disconnected (${disconnectedServers.map((s) => s.serverName).join(", ")}) — click to open panel & reconnect`,
+        tooltipI18n: {
+          zh: `ATeam MCP 已断开（${disconnectedServers.map((s) => s.serverName).join("、")}）— 点击打开面板重连`,
+        },
+        tone: "danger",
+        action: { kind: "open_panel", payload: "ateam-inbox" },
+      });
     } else {
       apiRef.setStatusItem({
         id: "ateam-inbox",
@@ -221,7 +293,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
         tooltipI18n: {
           zh: `${totalMessages} 条未消费消息，${totalApprovals} 条待审批 — 点击打开面板`,
         },
-        tone: totalApprovals > 0 ? "warning" : "accent",
+        tone: disconnectedServers.length > 0 ? "danger" : totalApprovals > 0 ? "warning" : "accent",
         action: { kind: "open_panel", payload: "ateam-inbox" },
       });
     }
@@ -233,11 +305,16 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 
     const cardsHtml: string[] = [];
     for (const srv of servers) {
+      const mcpStatus = findMcpStatus(srv.serverName);
+      const isConnected = mcpStatus ? mcpStatus.connected : true;
+      const errMsg = !isConnected
+        ? (mcpStatus?.error ?? serverErrors.get(srv.serverName) ?? "MCP connection lost")
+        : serverErrors.get(srv.serverName);
       const items = latestItemsByServer.get(srv.serverName) ?? [];
       const approvals = latestApprovalsByServer.get(srv.serverName) ?? [];
       const itemsMarkup =
         items.length === 0
-          ? `<div class="empty">No unconsumed messages.</div>`
+          ? `<div class="empty">${isConnected ? "No unconsumed messages." : "Disconnected from MCP server."}</div>`
           : items
               .map((item) => {
                 const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} from ${item.sender ?? "teammate"}, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
@@ -280,12 +357,23 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
               })
               .join("");
 
+      const errBanner = errMsg
+        ? `<div class="srv-err">
+            <span>${escapeHtml(errMsg)}</span>
+            <button class="btn" data-reconnect-server="${escapeHtml(srv.serverName)}">Reconnect</button>
+          </div>`
+        : "";
+
       cardsHtml.push(
         `<section class="srv">
           <div class="srv-head">
-            <strong>${escapeHtml(srv.serverName)}</strong>
+            <span class="srv-name">
+              <span class="dot ${isConnected ? "ok" : "err"}" title="${isConnected ? "Connected" : "Disconnected"}"></span>
+              <strong>${escapeHtml(srv.serverName)}</strong>
+            </span>
             <span class="meta">${items.length} msg · ${approvals.length} approval</span>
           </div>
+          ${errBanner}
           ${itemsMarkup}
           ${approvalsMarkup}
         </section>`,
@@ -294,23 +382,30 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 
     const html = `
 <style>
-  body { padding: 10px 12px; }
-  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+  body { padding: 8px 10px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
   .meta { font-size: 11px; color: var(--text-muted); font-family: ui-monospace, monospace; }
-  .btn { height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 11.5px; cursor: pointer; }
-  .btn:hover { background: var(--bg-hover); }
+  .btn { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 11.5px; cursor: pointer; }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
-  .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-  .srv-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); }
+  .err-box { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; word-break: break-word; }
+  .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+  .srv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text-secondary); }
+  .srv-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.ok { background: var(--success, #16a34a); }
+  .dot.err { background: var(--danger, #dc2626); }
+  .srv-err { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; }
   .subhead { font-size: 11px; font-weight: 600; color: var(--warning); margin-top: 4px; }
-  .card { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-surface); display: flex; flex-direction: column; gap: 6px; }
+  .card { padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-surface); display: flex; flex-direction: column; gap: 5px; }
   .card.warn { border-color: var(--warning); }
-  .card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .card-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .sender { font-weight: 600; font-size: 12px; }
-  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .body { font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
   .row-actions { display: flex; gap: 6px; }
-  .empty { font-size: 12px; color: var(--text-muted); padding: 6px 2px; }
+  .empty { font-size: 12px; color: var(--text-muted); padding: 4px 2px; }
 </style>
 <div class="toolbar">
   <span class="meta">${running ? `Polling ${Math.round(pollIntervalMs / 1000)}s` : "Paused"} · Auto: ${autoConsume ? "ON" : "OFF"}</span>
@@ -319,14 +414,42 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     <button class="btn" id="btn-refresh">Refresh</button>
   </div>
 </div>
+<div id="err-box" class="err-box" hidden></div>
 ${cardsHtml.join("")}
 <script>
+  var errBox = document.getElementById("err-box");
+  function showError(msg) {
+    if (!errBox) return;
+    errBox.textContent = msg || "Action failed";
+    errBox.hidden = false;
+  }
+  function clearError() {
+    if (!errBox) return;
+    errBox.hidden = true;
+    errBox.textContent = "";
+  }
   document.getElementById("btn-refresh")?.addEventListener("click", function (e) {
-    var b = e.currentTarget; b.disabled = true;
-    window.acodePanel.invoke("refresh").finally(function () { b.disabled = false; });
+    var b = e.currentTarget; b.disabled = true; clearError();
+    window.acodePanel.invoke("refresh")
+      .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
+      .finally(function () { b.disabled = false; });
   });
   document.getElementById("btn-auto")?.addEventListener("click", function () {
-    window.acodePanel.invoke("toggle_auto");
+    clearError();
+    window.acodePanel.invoke("toggle_auto")
+      .catch(function (err) { showError(err && err.message ? err.message : String(err)); });
+  });
+  document.querySelectorAll("[data-reconnect-server]").forEach(function (el) {
+    el.addEventListener("click", function () {
+      el.disabled = true; clearError();
+      window.acodePanel.invoke("reconnect", {
+        serverName: el.getAttribute("data-reconnect-server")
+      })
+        .catch(function (err) {
+          el.disabled = false;
+          showError(err && err.message ? err.message : String(err));
+        });
+    });
   });
   document.querySelectorAll("[data-prompt]").forEach(function (el) {
     el.addEventListener("click", function () {
@@ -335,11 +458,15 @@ ${cardsHtml.join("")}
   });
   document.querySelectorAll("[data-ack-id]").forEach(function (el) {
     el.addEventListener("click", function () {
-      el.disabled = true;
+      el.disabled = true; clearError();
       window.acodePanel.invoke("ack", {
         serverName: el.getAttribute("data-ack-server"),
         deliveryId: el.getAttribute("data-ack-id")
-      });
+      })
+        .catch(function (err) {
+          el.disabled = false;
+          showError(err && err.message ? err.message : String(err));
+        });
     });
   });
 </script>`;
@@ -348,12 +475,35 @@ ${cardsHtml.join("")}
       id: "ateam-inbox",
       title: "ATeam Inbox",
       titleI18n: { zh: "ATeam 收件箱" },
-      placement: "inspector",
-      badge: total > 0 ? String(total) : undefined,
+      placement: "sidebar",
+      badge: total > 0 ? String(total) : disconnectedServers.length > 0 ? "!" : undefined,
       html,
       onAction: async ({ action, payload }) => {
         if (action === "refresh") {
+          for (const srv of listTrackedServers()) {
+            const st = findMcpStatus(srv.serverName);
+            if (st && !st.connected) {
+              await ensureServerConnected(srv.serverName, true);
+            }
+          }
           return await pollOnce(false);
+        }
+        if (action === "reconnect") {
+          const serverName = typeof payload?.serverName === "string" ? payload.serverName : "";
+          const check = serverName
+            ? await ensureServerConnected(serverName, true)
+            : { connected: true };
+          if (!serverName && apiRef) {
+            await apiRef.checkMcpConnection(undefined, { autoReconnect: true });
+          }
+          await pollOnce(false);
+          syncStatusAndPanel();
+          if (serverName && !check.connected) {
+            throw new Error(
+              `MCP server "${serverName}" reconnect failed: ${check.error ?? "disconnected"}`,
+            );
+          }
+          return { reconnected: true, serverName: serverName || "all" };
         }
         if (action === "toggle_auto") {
           autoConsume = !autoConsume;
@@ -363,16 +513,53 @@ ${cardsHtml.join("")}
         if (action === "ack") {
           const serverName = typeof payload?.serverName === "string" ? payload.serverName : "";
           const deliveryId = typeof payload?.deliveryId === "string" ? payload.deliveryId : "";
-          const srv = discoverServers().find((s) => s.serverName === serverName);
-          if (!srv?.ackToolName || !deliveryId || !apiRef) {
+          if (!serverName || !deliveryId || !apiRef) {
             throw new Error("Unable to acknowledge message: missing server or deliveryId.");
+          }
+          const conn = await ensureServerConnected(serverName, false);
+          if (!conn.connected) {
+            syncStatusAndPanel();
+            throw new Error(
+              `MCP server "${serverName}" is disconnected: ${conn.error ?? "unable to reach server"}`,
+            );
+          }
+          const srv = discoverServers().find((s) => s.serverName === serverName);
+          if (!srv?.ackToolName) {
+            const probe = await ensureServerConnected(serverName, true);
+            syncStatusAndPanel();
+            throw new Error(
+              probe.connected
+                ? `Ack tool is unavailable on MCP server "${serverName}".`
+                : `MCP server "${serverName}" is disconnected: ${probe.error ?? "reconnect failed"}`,
+            );
           }
           const res = await apiRef.executeTool(
             srv.ackToolName,
             { delivery_id: deliveryId },
             AbortSignal.timeout(10_000),
           );
-          if (res.isError) throw new Error(res.content);
+          if (res.isError) {
+            // Probe connection in case the error was caused by a dropped MCP session
+            const probe = await ensureServerConnected(serverName, true);
+            serverErrors.set(
+              serverName,
+              probe.connected ? res.content : (probe.error ?? res.content),
+            );
+            syncStatusAndPanel();
+            throw new Error(res.content);
+          }
+          serverErrors.delete(serverName);
+          // Optimistically remove the acknowledged delivery so UI updates immediately even if a background poll is in-flight
+          const prevItems = latestItemsByServer.get(serverName) ?? [];
+          const nextItems = prevItems.filter((item) => item.deliveryId !== deliveryId);
+          latestItemsByServer.set(serverName, nextItems);
+          if (
+            nextItems.length === 0 &&
+            (latestApprovalsByServer.get(serverName)?.length ?? 0) === 0
+          ) {
+            apiRef.dismissNotification(`ateam-inbox:${serverName}`);
+          }
+          syncStatusAndPanel();
           await pollOnce(false);
           return { acked: deliveryId };
         }
@@ -407,7 +594,13 @@ ${cardsHtml.join("")}
           { peek: true, limit: 25 },
           AbortSignal.timeout(10_000),
         );
-        const items = pollRes.isError ? [] : parsePollInboxOutput(pollRes.content);
+        if (pollRes.isError) {
+          serverErrors.set(srv.serverName, pollRes.content);
+          await ensureServerConnected(srv.serverName, true);
+          continue;
+        }
+        serverErrors.delete(srv.serverName);
+        const items = parsePollInboxOutput(pollRes.content);
         latestItemsByServer.set(srv.serverName, items);
 
         let approvals: ATeamPendingApproval[] = [];
@@ -553,6 +746,7 @@ ${cardsHtml.join("")}
       startPolling();
 
       unsubscribeMcp = api.onMcpStatusChange(() => {
+        syncStatusAndPanel();
         if (running && discoverServers().length > 0) {
           void pollOnce(true).catch(() => {});
         }

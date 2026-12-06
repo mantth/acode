@@ -234,7 +234,7 @@ export class PluginHost {
           plugin: pluginName,
           title: input.title,
           ...(input.titleI18n ? { titleI18n: input.titleI18n } : {}),
-          placement: input.placement ?? "inspector",
+          placement: input.placement ?? "sidebar",
           ...(input.badge !== undefined ? { badge: input.badge } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),
           ...(input.markdown !== undefined ? { markdown: input.markdown } : {}),
@@ -260,6 +260,27 @@ export class PluginHost {
           signal: signal ?? AbortSignal.timeout(15_000),
         };
         return await this.toolRegistry.execute(name, args, ctx);
+      },
+      listMcpStatus: () => this.runtimeCtx.mcpManager?.listStatus() ?? [],
+      checkMcpConnection: async (
+        serverName?: string,
+        options?: { autoReconnect?: boolean },
+      ): Promise<MCPServerStatus[]> => {
+        const mcp = this.runtimeCtx.mcpManager;
+        if (!mcp) return [];
+        const autoReconnect = options?.autoReconnect ?? true;
+        if (!serverName) {
+          return await mcp.probeAll({ autoReconnect });
+        }
+        const statuses = mcp.listStatus();
+        const target = statuses.find(
+          (s) => s.name === serverName || s.name.replace(/[^a-zA-Z0-9_-]/g, "_") === serverName,
+        );
+        if (!target) {
+          return statuses;
+        }
+        await mcp.probeServer(target.name, { autoReconnect });
+        return mcp.listStatus();
       },
       onMcpStatusChange: (listener: (statuses: MCPServerStatus[]) => void) => {
         if (!this.runtimeCtx.mcpManager) return () => {};

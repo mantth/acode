@@ -126,6 +126,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
   const [tab, setTab] = useState<SettingsTab>("general");
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [jsonText, setJsonText] = useState("{}");
+  const [externalRootsText, setExternalRootsText] = useState("");
   const [selectedProvider, setSelectedProvider] = useState("openai");
   const [newProviderName, setNewProviderName] = useState("");
   const [newModelId, setNewModelId] = useState("");
@@ -137,6 +138,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
       const cloned = cloneJson(raw ?? {});
       setDraft(cloned);
       setJsonText(JSON.stringify(cloned, null, 2));
+      const mergedPermissions = getNested(cloned, resp.effectiveConfig, "permissions");
+      setExternalRootsText(
+        Array.isArray(mergedPermissions.allowedExternalRoots)
+          ? (mergedPermissions.allowedExternalRoots as string[]).join("\n")
+          : "",
+      );
       const effectiveDefault = asString(
         cloned.defaultProvider ?? resp.effectiveConfig.defaultProvider,
         "openai",
@@ -447,7 +454,14 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                     try {
                       const parsed: unknown = JSON.parse(jsonText);
                       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-                        setDraft(parsed as Record<string, unknown>);
+                        const nextDraft = parsed as Record<string, unknown>;
+                        setDraft(nextDraft);
+                        const mergedPerms = getNested(nextDraft, effective, "permissions");
+                        setExternalRootsText(
+                          Array.isArray(mergedPerms.allowedExternalRoots)
+                            ? (mergedPerms.allowedExternalRoots as string[]).join("\n")
+                            : "",
+                        );
                         setError(null);
                       }
                     } catch {
@@ -962,17 +976,39 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       <textarea
                         rows={3}
                         className="mono"
-                        value={
-                          Array.isArray(permissionsMerged.allowedExternalRoots)
-                            ? (permissionsMerged.allowedExternalRoots as string[]).join("\n")
-                            : ""
-                        }
+                        value={externalRootsText}
                         onChange={(e) => {
-                          const lines = e.target.value
+                          const raw = e.target.value;
+                          setExternalRootsText(raw);
+                          const lines = raw
                             .split(/\r?\n/)
                             .map((s) => s.trim())
                             .filter(Boolean);
                           setSectionField("permissions", "allowedExternalRoots", lines);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const el = e.currentTarget;
+                            const start = el.selectionStart;
+                            const end = el.selectionEnd;
+                            const next = `${externalRootsText.slice(0, start)}\n${externalRootsText.slice(end)}`;
+                            setExternalRootsText(next);
+                            const lines = next
+                              .split(/\r?\n/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            setSectionField("permissions", "allowedExternalRoots", lines);
+                            const nextPos = start + 1;
+                            requestAnimationFrame(() => {
+                              el.setSelectionRange(nextPos, nextPos);
+                              if (nextPos === el.value.length) {
+                                el.scrollTop = el.scrollHeight;
+                              }
+                            });
+                          }
                         }}
                       />
                     </label>
@@ -1480,6 +1516,48 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         setJsonText(e.target.value);
                         setError(null);
                         setNotice(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        const el = e.currentTarget;
+                        const start = el.selectionStart;
+                        const end = el.selectionEnd;
+                        if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const next = `${jsonText.slice(0, start)}  ${jsonText.slice(end)}`;
+                          setJsonText(next);
+                          setError(null);
+                          setNotice(null);
+                          const nextPos = start + 2;
+                          requestAnimationFrame(() => {
+                            el.setSelectionRange(nextPos, nextPos);
+                          });
+                          return;
+                        }
+                        if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const lineStart =
+                            start === 0 ? 0 : jsonText.lastIndexOf("\n", start - 1) + 1;
+                          const currentLine = jsonText.slice(lineStart, start);
+                          const baseIndent = /^[\t ]*/.exec(currentLine)?.[0] ?? "";
+                          const trimmedBefore = currentLine.trimEnd();
+                          const extraIndent =
+                            trimmedBefore.endsWith("{") || trimmedBefore.endsWith("[") ? "  " : "";
+                          const insert = `\n${baseIndent}${extraIndent}`;
+                          const next = `${jsonText.slice(0, start)}${insert}${jsonText.slice(end)}`;
+                          setJsonText(next);
+                          setError(null);
+                          setNotice(null);
+                          const nextPos = start + insert.length;
+                          requestAnimationFrame(() => {
+                            el.setSelectionRange(nextPos, nextPos);
+                            if (nextPos === el.value.length) {
+                              el.scrollTop = el.scrollHeight;
+                            }
+                          });
+                        }
                       }}
                     />
                   </div>

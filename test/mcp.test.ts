@@ -347,4 +347,105 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
       await manager.disconnectAll();
     }
   });
+
+  it("auto-reconnects and retries once when a stateful MCP session expires mid-call (404 session not found)", async () => {
+    const sessions = new Map<
+      string,
+      { server: McpServer; transport: NodeStreamableHTTPServerTransport }
+    >();
+
+    const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== "/mcp") {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+
+      const incomingSessionId = req.headers["mcp-session-id"];
+      const sessionId = Array.isArray(incomingSessionId) ? incomingSessionId[0] : incomingSessionId;
+
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        if (sessionId) {
+          const existing = sessions.get(sessionId);
+          if (!existing) {
+            res.statusCode = 404;
+            res.end("session not found");
+            return;
+          }
+          await existing.transport.handleRequest(req, res, body);
+          return;
+        }
+        const mcpServer = createTestMcpServer("recovered");
+        const transport = new NodeStreamableHTTPServerTransport({
+          sessionIdGenerator: () => `sid_${randomUUID().slice(0, 8)}`,
+          onsessioninitialized: (sid) => {
+            sessions.set(sid, { server: mcpServer, transport });
+          },
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, body);
+        return;
+      }
+
+      const existing = sessionId ? sessions.get(sessionId) : undefined;
+      if ((req.method === "GET" || req.method === "DELETE") && existing) {
+        await existing.transport.handleRequest(req, res);
+        return;
+      }
+
+      res.statusCode = 404;
+      res.end("session not found");
+    });
+    serversToClose.push(httpServer);
+    const baseUrl = await listenServer(httpServer);
+
+    const registry = new ToolRegistry();
+    const manager = new MCPManager(registry);
+
+    try {
+      const initial = await manager.connectServer("stateful_retry", {
+        transport: "streamable-http",
+        url: `${baseUrl}/mcp`,
+        enabled: true,
+        timeoutMs: 5_000,
+      });
+      expect(initial.connected).toBe(true);
+      const oldSessionId = initial.sessionId;
+      expect(oldSessionId).toBeTruthy();
+
+      // Simulate MCP server restart wiping all active sessions
+      for (const s of sessions.values()) {
+        await s.transport.close().catch(() => {});
+        await s.server.close().catch(() => {});
+      }
+      sessions.clear();
+
+      // Tool call hits 404 "session not found" -> MCPManager transparently reconnects and retries once
+      const result = await registry.execute(
+        "mcp__stateful_retry__ping",
+        { name: "after-restart" },
+        {
+          sessionId: "s1",
+          workspaceId: "w1",
+          workspaceRoot: process.cwd(),
+          scratchDir: process.cwd(),
+          signal: new AbortController().signal,
+        },
+      );
+      expect(result.isError).toBe(false);
+      expect(result.content).toBe("pong:recovered:after-restart");
+
+      const currentStatus = manager.listStatus()[0];
+      expect(currentStatus?.connected).toBe(true);
+      expect(currentStatus?.sessionId).toBeTruthy();
+      expect(currentStatus?.sessionId).not.toBe(oldSessionId);
+    } finally {
+      await manager.disconnectAll();
+      for (const s of sessions.values()) {
+        await s.transport.close().catch(() => {});
+        await s.server.close().catch(() => {});
+      }
+    }
+  });
 });

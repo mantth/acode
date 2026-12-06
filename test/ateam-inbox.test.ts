@@ -17,14 +17,22 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       scratchDir: process.cwd(),
     });
 
-    let inboxItems = [
+    let inboxItems: Array<Record<string, unknown>> = [
       {
-        delivery_id: "del_001",
-        seq: 1,
-        from_agent_name: "frontend-agent",
-        topic: "api-review",
-        content: "Please review the OpenAPI schema update.",
-        created_at: "2026-12-06T03:00:00Z",
+        delivery: {
+          id: "dlv_nested_001",
+          message_id: "msg_nested_001",
+          message_seq: 1,
+          status: "pending",
+        },
+        message: {
+          id: "msg_nested_001",
+          seq: 1,
+          sender_name: "frontend-agent",
+          title: "OpenAPI Schema Review",
+          body: "Please review the OpenAPI schema update.",
+          created_at: "2026-12-06T03:00:00Z",
+        },
       },
     ];
     let approvals = [{ id: "apr_001", from_agent_name: "qa-agent", summary: "Approve release" }];
@@ -59,7 +67,10 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       async execute(args) {
         const id = String(args.delivery_id ?? "");
         ackedIds.push(id);
-        inboxItems = inboxItems.filter((item) => item.delivery_id !== id);
+        inboxItems = inboxItems.filter((item) => {
+          const delivery = item.delivery as { id?: string } | undefined;
+          return (delivery?.id ?? item.delivery_id) !== id;
+        });
         return { content: JSON.stringify({ ok: true, delivery_id: id }) };
       },
     });
@@ -94,22 +105,23 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       const panels = pluginHost.listPanels();
       expect(panels).toHaveLength(1);
       expect(panels[0]?.id).toBe("ateam-inbox");
-      expect(panels[0]?.placement).toBe("inspector");
+      expect(panels[0]?.placement).toBe("sidebar");
       expect(panels[0]?.badge).toBe("2");
-      expect(panels[0]?.html).toContain("del_001");
+      expect(panels[0]?.html).toContain("dlv_nested_001");
+      expect(panels[0]?.html).toContain("OpenAPI Schema Review");
 
       const toggleRes = await pluginHost.invokePanelAction("ateam-inbox", "toggle_auto");
       expect(toggleRes).toEqual({ autoConsume: true });
 
       const ackRes = await pluginHost.invokePanelAction("ateam-inbox", "ack", {
         serverName: "ateam_architect_agent",
-        deliveryId: "del_001",
+        deliveryId: "dlv_nested_001",
       });
-      expect(ackRes).toEqual({ acked: "del_001" });
-      expect(ackedIds).toEqual(["del_001"]);
+      expect(ackRes).toEqual({ acked: "dlv_nested_001" });
+      expect(ackedIds).toEqual(["dlv_nested_001"]);
       expect(pluginHost.listPanels()[0]?.badge).toBe("1");
 
-      // Re-seed del_001 to verify onContextBuild and /ateam check
+      // Re-seed del_001 (flat shape) to verify backwards-compat parsing, onContextBuild, and /ateam check
       inboxItems = [
         {
           delivery_id: "del_001",

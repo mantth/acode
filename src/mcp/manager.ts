@@ -22,6 +22,27 @@ function sanitizeIdentifier(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
+function isReconnectableMcpError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    /session not found/i.test(msg) ||
+    /invalid session/i.test(msg) ||
+    /session expired/i.test(msg) ||
+    /no such session/i.test(msg) ||
+    /unknown(?: sse)? session/i.test(msg) ||
+    /(?:http\s*|status\s*)404\b/i.test(msg) ||
+    /\b404\b.*(?:endpoint|session|mcp)/i.test(msg) ||
+    /-32001\b/.test(msg) ||
+    /not connected/i.test(msg) ||
+    /connection closed/i.test(msg) ||
+    /transport(?: is)? closed/i.test(msg) ||
+    /stream closed/i.test(msg) ||
+    /socket hang up/i.test(msg) ||
+    /fetch failed/i.test(msg) ||
+    /\b(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND)\b/i.test(msg)
+  );
+}
+
 function formatMcpCallResult(result: {
   content?: Array<Record<string, unknown>>;
   structuredContent?: Record<string, unknown>;
@@ -61,6 +82,7 @@ function formatMcpCallResult(result: {
 export class MCPManager {
   private readonly servers = new Map<string, ManagedServer>();
   private readonly listeners = new Set<MCPStatusListener>();
+  private readonly reconnecting = new Map<string, Promise<MCPServerStatus>>();
   private serverConfigs: Record<string, MCPServerConfig> = {};
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private probing = false;
@@ -134,24 +156,57 @@ export class MCPManager {
           category: "mcp",
           jsonSchema,
           execute: async (args) => {
-            const active = this.servers.get(name)?.connection;
+            const invokeOnce = async (conn: ConnectedMCPClient) => {
+              const callResp = await conn.client.callTool(
+                {
+                  name: remoteTool.name,
+                  arguments: args,
+                },
+                { timeout: config.timeoutMs },
+              );
+              return formatMcpCallResult(
+                callResp as {
+                  content?: Array<Record<string, unknown>>;
+                  structuredContent?: Record<string, unknown>;
+                  isError?: boolean;
+                },
+              );
+            };
+
+            let active = this.servers.get(name)?.connection;
             if (!active) {
-              return { content: `MCP server "${name}" is not connected.`, isError: true };
+              const recovered = await this.reconnectServer(name);
+              active = this.servers.get(name)?.connection;
+              if (!recovered.connected || !active) {
+                return {
+                  content: `MCP server "${name}" is not connected${recovered.error ? `: ${recovered.error}` : "."}`,
+                  isError: true,
+                };
+              }
             }
-            const callResp = await active.client.callTool(
-              {
-                name: remoteTool.name,
-                arguments: args,
-              },
-              { timeout: config.timeoutMs },
-            );
-            return formatMcpCallResult(
-              callResp as {
-                content?: Array<Record<string, unknown>>;
-                structuredContent?: Record<string, unknown>;
-                isError?: boolean;
-              },
-            );
+
+            try {
+              return await invokeOnce(active);
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              if (!isReconnectableMcpError(err)) {
+                return { content: errMsg, isError: true };
+              }
+              const recovered = await this.reconnectServer(name);
+              const nextConn = this.servers.get(name)?.connection;
+              if (!recovered.connected || !nextConn) {
+                return {
+                  content: `MCP server "${name}" connection lost (${errMsg}) and reconnect failed: ${recovered.error ?? "unknown error"}`,
+                  isError: true,
+                };
+              }
+              try {
+                return await invokeOnce(nextConn);
+              } catch (retryErr) {
+                const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+                return { content: retryMsg, isError: true };
+              }
+            }
           },
         };
 
@@ -171,23 +226,38 @@ export class MCPManager {
   }
 
   async reconnectServer(name: string): Promise<MCPServerStatus> {
+    const inflight = this.reconnecting.get(name);
+    if (inflight) return inflight;
+
     const cfg = this.servers.get(name)?.config ?? this.serverConfigs[name];
     if (!cfg) {
       throw new Error(`MCP server "${name}" is not configured.`);
     }
+
+    const promise = (async () => {
+      try {
+        return await this.connectServer(name, cfg);
+      } catch {
+        const managed = this.servers.get(name);
+        if (managed) return this.toStatus(managed);
+        return {
+          name,
+          transport: cfg.transport,
+          connected: false,
+          toolCount: 0,
+          error: "Failed to reconnect",
+          lastCheckedAt: new Date().toISOString(),
+        };
+      }
+    })();
+
+    this.reconnecting.set(name, promise);
     try {
-      return await this.connectServer(name, cfg);
-    } catch {
-      const managed = this.servers.get(name);
-      if (managed) return this.toStatus(managed);
-      return {
-        name,
-        transport: cfg.transport,
-        connected: false,
-        toolCount: 0,
-        error: "Failed to reconnect",
-        lastCheckedAt: new Date().toISOString(),
-      };
+      return await promise;
+    } finally {
+      if (this.reconnecting.get(name) === promise) {
+        this.reconnecting.delete(name);
+      }
     }
   }
 

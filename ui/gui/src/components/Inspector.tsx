@@ -28,6 +28,7 @@ import { computeSessionCacheStats } from "../utils/usage";
 import {
   ArrowLeftIcon,
   ArrowUpIcon,
+  BotIcon,
   CheckIcon,
   CloseIcon,
   ColumnsIcon,
@@ -39,6 +40,7 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   LayersIcon,
+  ListChecksIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
@@ -47,6 +49,7 @@ import {
   StopIcon,
   TerminalIcon,
   TrashIcon,
+  WrenchIcon,
 } from "./Icons";
 import { PluginPanelView } from "./PluginPanelView";
 
@@ -620,7 +623,10 @@ export function Inspector({
         <div className="inspector-body">
           <div className="inspector-section">
             <div className="inspector-heading">
-              <span>{t.contextAndUsage}</span>
+              <span className="worktree-heading-label">
+                <LayersIcon size={13} />
+                <span>{t.contextAndUsage}</span>
+              </span>
               <div className="inspector-heading-actions">
                 {session.parentSessionId && (
                   <button
@@ -802,7 +808,10 @@ export function Inspector({
 
           <div className="inspector-section">
             <div className="inspector-heading">
-              <span>{t.tasks(completedCount, todos.length)}</span>
+              <span className="worktree-heading-label">
+                <ListChecksIcon size={13} />
+                <span>{t.tasks(completedCount, todos.length)}</span>
+              </span>
               {todos.length > 0 && <span className="mono">{progressPct}%</span>}
             </div>
             {todos.length === 0 ? (
@@ -832,7 +841,10 @@ export function Inspector({
 
           <div className="inspector-section">
             <div className="inspector-heading">
-              <span>{t.subAgents(subagents.length)}</span>
+              <span className="worktree-heading-label">
+                <BotIcon size={13} />
+                <span>{t.subAgents(subagents.length)}</span>
+              </span>
             </div>
             {subagents.length === 0 ? (
               <div className="sidebar-card-desc">{t.noSubAgents}</div>
@@ -931,7 +943,10 @@ export function Inspector({
 
           <div className="inspector-section">
             <div className="inspector-heading">
-              <span>{t.tools(tools.length)}</span>
+              <span className="worktree-heading-label">
+                <WrenchIcon size={13} />
+                <span>{t.tools(tools.length)}</span>
+              </span>
             </div>
             {[...groupedTools.entries()].map(([category, group]) => (
               <div key={category} className="tool-group">

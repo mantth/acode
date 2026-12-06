@@ -409,7 +409,7 @@ export interface PluginPanel {
   plugin: string;
   title: string;
   titleI18n?: Partial<Record<Locale, string>>;
-  placement: "inspector" | "modal";
+  placement: "sidebar" | "inspector" | "modal";
   badge?: string;
   html?: string;
   markdown?: string;

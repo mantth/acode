@@ -108,7 +108,8 @@ export function App() {
   const [notices, setNotices] = useState<CommandNotice[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [pluginNotifications, setPluginNotifications] = useState<PluginNotification[]>([]);
-  const [requestedPluginPanelId, setRequestedPluginPanelId] = useState<string | null>(null);
+  const [requestedSidebarPanelId, setRequestedSidebarPanelId] = useState<string | null>(null);
+  const [requestedInspectorPanelId, setRequestedInspectorPanelId] = useState<string | null>(null);
   const [modalPluginPanelId, setModalPluginPanelId] = useState<string | null>(null);
 
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -632,8 +633,13 @@ export function App() {
         setModalPluginPanelId(panelId);
         return;
       }
-      setInspectorOpen(true);
-      setRequestedPluginPanelId(panelId);
+      if (target?.placement === "inspector") {
+        setInspectorOpen(true);
+        setRequestedInspectorPanelId(panelId);
+        return;
+      }
+      setSidebarOpen(true);
+      setRequestedSidebarPanelId(panelId);
     },
     [snapshot?.pluginPanels],
   );
@@ -1070,6 +1076,10 @@ export function App() {
     <div className="shell">
       <header className="topbar">
         <div className="topbar-left">
+          <div className="brand" title="acode">
+            <AcodeLogo size={22} />
+          </div>
+
           <button
             type="button"
             className={`icon-btn${sidebarOpen ? " active" : ""}`}
@@ -1078,11 +1088,6 @@ export function App() {
           >
             <PanelLeftIcon size={16} />
           </button>
-
-          <div className="brand">
-            <AcodeLogo size={22} />
-            <span>acode</span>
-          </div>
 
           {snapshot?.workspaceReady && snapshot.session && (
             <WorkspaceSwitcher
@@ -1231,6 +1236,7 @@ export function App() {
         <div className="workbench">
           {sidebarOpen && snapshot && snapshot.session && (
             <Sidebar
+              locale={locale}
               messages={uiMessages}
               activeSessionId={snapshot.session.sessionId}
               activeWorkspaceId={snapshot.session.workspaceId}
@@ -1243,6 +1249,13 @@ export function App() {
               skills={snapshot.skills}
               memories={memories}
               mcpServers={snapshot.mcpServers}
+              pluginPanels={snapshot.pluginPanels ?? []}
+              requestedPluginPanelId={requestedSidebarPanelId}
+              onClearRequestedPluginPanel={() => setRequestedSidebarPanelId(null)}
+              onPluginAction={(act) => handlePluginAction(act)}
+              onSendText={(txt) => void handleSend(txt)}
+              onRefreshState={() => void refreshState()}
+              isRunning={activeIsRunning}
               onOpenAddProject={() => setProjectModalOpen(true)}
               onCreateSession={(opts) => void handleCreateSession(opts)}
               onSwitchSession={(id, wsId) => void handleSwitchSession(id, wsId)}
@@ -1432,8 +1445,8 @@ export function App() {
               subagents={snapshot.subagents}
               tools={snapshot.tools}
               pluginPanels={snapshot.pluginPanels ?? []}
-              requestedPluginPanelId={requestedPluginPanelId}
-              onClearRequestedPluginPanel={() => setRequestedPluginPanelId(null)}
+              requestedPluginPanelId={requestedInspectorPanelId}
+              onClearRequestedPluginPanel={() => setRequestedInspectorPanelId(null)}
               onPluginAction={(act) => handlePluginAction(act)}
               onSendText={(txt) => void handleSend(txt)}
               onRefreshState={() => void refreshState()}

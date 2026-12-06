@@ -164,8 +164,8 @@ export interface PluginPanel {
   plugin: string;
   title: string;
   titleI18n?: Partial<Record<Locale, string>>;
-  /** Where the panel renders in GUI: right Inspector tab (default) or modal dialog */
-  placement: "inspector" | "modal";
+  /** Where the panel renders in GUI: left Sidebar bottom dock (default), right Inspector tab, or modal dialog */
+  placement: "sidebar" | "inspector" | "modal";
   /** Optional compact badge (e.g. unread count "3") */
   badge?: string;
   /** Optional custom HTML rendered inside a sandboxed iframe (allow-scripts, opaque origin) */
@@ -181,7 +181,7 @@ export interface PluginPanelInput {
   id: string;
   title: string;
   titleI18n?: Partial<Record<Locale, string>>;
-  placement?: "inspector" | "modal";
+  placement?: "sidebar" | "inspector" | "modal";
   badge?: string;
   html?: string;
   markdown?: string;
@@ -319,6 +319,13 @@ export interface PluginAPI {
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<ToolExecutionResult>;
+  /** Return current MCP server connection statuses */
+  listMcpStatus(): MCPServerStatus[];
+  /** Probe (and optionally auto-reconnect) one or all MCP servers */
+  checkMcpConnection(
+    serverName?: string,
+    options?: { autoReconnect?: boolean },
+  ): Promise<MCPServerStatus[]>;
   /** Subscribe to MCP server status changes (connect, disconnect, reconnect) */
   onMcpStatusChange(listener: (statuses: MCPServerStatus[]) => void): () => void;
 }

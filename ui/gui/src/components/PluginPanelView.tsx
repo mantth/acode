@@ -9,6 +9,7 @@ interface PluginPanelViewProps {
   locale: Locale;
   messages: GuiMessages;
   isRunning: boolean;
+  hideHeader?: boolean;
   onAction: (action: PluginAction) => void;
   onSendText: (text: string) => void;
   onStateRefresh?: () => void;
@@ -118,6 +119,7 @@ export function PluginPanelView({
   locale,
   messages,
   isRunning,
+  hideHeader = false,
   onAction,
   onSendText,
   onStateRefresh,
@@ -193,36 +195,40 @@ export function PluginPanelView({
 
   return (
     <div className="plugin-panel-view">
-      <div className="plugin-panel-header">
-        <div className="plugin-panel-title-wrap">
-          <span className="plugin-panel-title">{title}</span>
-          {panel.badge && <span className="pill accent">{panel.badge}</span>}
+      {(!hideHeader || (panel.actions && panel.actions.length > 0)) && (
+        <div className={`plugin-panel-header${hideHeader ? " compact" : ""}`}>
+          {!hideHeader && (
+            <div className="plugin-panel-title-wrap">
+              <span className="plugin-panel-title">{title}</span>
+              {panel.badge && <span className="pill accent">{panel.badge}</span>}
+            </div>
+          )}
+          {panel.actions && panel.actions.length > 0 && (
+            <div className="plugin-panel-actions">
+              {panel.actions.map((act) => {
+                const label = act.labelI18n?.[locale] ?? act.label;
+                const variantClass =
+                  act.variant === "primary"
+                    ? "btn-primary"
+                    : act.variant === "danger"
+                      ? "btn-danger"
+                      : "";
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className={`btn ${variantClass} plugin-toast-btn`}
+                    disabled={act.kind === "prompt" && isRunning}
+                    onClick={() => onAction(act)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-        {panel.actions && panel.actions.length > 0 && (
-          <div className="plugin-panel-actions">
-            {panel.actions.map((act) => {
-              const label = act.labelI18n?.[locale] ?? act.label;
-              const variantClass =
-                act.variant === "primary"
-                  ? "btn-primary"
-                  : act.variant === "danger"
-                    ? "btn-danger"
-                    : "";
-              return (
-                <button
-                  key={act.id}
-                  type="button"
-                  className={`btn ${variantClass} plugin-toast-btn`}
-                  disabled={act.kind === "prompt" && isRunning}
-                  onClick={() => onAction(act)}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      )}
 
       {panel.html ? (
         <iframe
