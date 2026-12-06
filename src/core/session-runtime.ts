@@ -30,6 +30,7 @@ import {
   disposeRuntimeContainer,
   type RuntimeContainer,
 } from "./runtime-container.js";
+import type { SessionMessenger } from "./session-messenger.js";
 import {
   createSubAgentTools,
   SubAgentManager,
@@ -77,6 +78,7 @@ export class SessionRuntime implements AgentController {
   readonly sqlite: SqliteStore;
   readonly repo: SessionRepository;
   readonly memory: MemoryManager;
+  readonly messenger: SessionMessenger;
   readonly skills: SkillManager;
   readonly toolRegistry: ToolRegistry;
   readonly providerRegistry: LLMProviderRegistry;
@@ -117,6 +119,7 @@ export class SessionRuntime implements AgentController {
     this.sqlite = container.sqlite;
     this.repo = container.repo;
     this.memory = container.memory;
+    this.messenger = container.messenger;
     this.skills = container.skills;
     // Clone toolRegistry per SessionRuntime so concurrent sessions sharing a RuntimeContainer
     // have isolated session-bound subagent tool closures.

@@ -9,6 +9,7 @@ import type { ContextSegment } from "../plugins/types.js";
 import type { SkillManager } from "../skills/manager.js";
 import type { SessionRepository } from "../storage/session-repo.js";
 import type { AgentEventBus } from "./event-bus.js";
+import type { SessionMessenger } from "./session-messenger.js";
 import { type ThinkingLevel, thinkingLevelToBudgetTokens } from "./types.js";
 import type { WorkspaceContext } from "./workspace.js";
 
@@ -17,6 +18,7 @@ export interface LLMRequestPipelineDeps {
   workspace: WorkspaceContext;
   repo: SessionRepository;
   memory: MemoryManager;
+  messenger?: SessionMessenger;
   skills: SkillManager;
   providerRegistry: LLMProviderRegistry;
   pluginHost: PluginHost;
@@ -60,6 +62,14 @@ export class LLMRequestPipeline {
     });
 
     const extraSegments: ContextSegment[] = [...(params.leadingSegments ?? []), ...pluginSegments];
+
+    if (this.deps.messenger) {
+      const unread = this.deps.messenger.drainUnread(workspaceId, params.sessionId, 10);
+      const formattedInbox = this.deps.messenger.formatUnreadMessages(unread);
+      if (formattedInbox) {
+        extraSegments.push({ text: formattedInbox, cacheable: false });
+      }
+    }
 
     const limits = this.deps.providerRegistry.resolveModelLimits(params.providerName, params.model);
 

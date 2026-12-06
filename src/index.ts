@@ -151,6 +151,12 @@ export {
   type SelfCheckStepResult,
 } from "./core/selfcheck.js";
 export {
+  createSessionMessagingTools,
+  type SendSessionMessageInput,
+  type SessionMessageListener,
+  SessionMessenger,
+} from "./core/session-messenger.js";
+export {
   type CreateSessionRuntimeOptions,
   type FromContainerOptions,
   SessionRuntime,

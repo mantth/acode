@@ -55,6 +55,21 @@ export interface MessageSearchHit {
   createdAt: string;
 }
 
+export interface SessionMessageRecord {
+  id: string;
+  workspaceId: string;
+  fromSessionId: string;
+  fromSessionTitle?: string;
+  fromSessionRole?: string;
+  /** Target session ID, or null when broadcast to all sessions in the workspace */
+  toSessionId: string | null;
+  topic: string | null;
+  content: string;
+  createdAt: string;
+  /** Timestamp when the querying session read this message, or null if unread */
+  readAt: string | null;
+}
+
 /**
  * Escapes arbitrary user input into a safe SQLite FTS5 MATCH query.
  */
@@ -210,6 +225,31 @@ export class SqliteStore {
         cache_write_tokens INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS session_messages (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        from_session_id TEXT NOT NULL,
+        to_session_id TEXT,
+        topic TEXT,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_session_messages_workspace_target
+        ON session_messages(workspace_id, to_session_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_session_messages_workspace_created
+        ON session_messages(workspace_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS session_message_reads (
+        message_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (message_id, session_id),
+        FOREIGN KEY (message_id) REFERENCES session_messages(id) ON DELETE CASCADE
+      );
     `);
 
     this.ensureSessionLineageColumns();
@@ -279,6 +319,7 @@ export class SqliteStore {
       this.db.prepare(`DELETE FROM messages_index WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM memories WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM usage_ledger WHERE workspace_id = ?`).run(workspaceId);
+      this.db.prepare(`DELETE FROM session_messages WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM sessions WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM workspaces WHERE workspace_id = ?`).run(workspaceId);
       this.db.exec("COMMIT");
@@ -685,6 +726,125 @@ export class SqliteStore {
       .all(...args) as Record<string, unknown>[];
 
     return rows.map((r) => this.mapMemoryRow(r));
+  }
+
+  sendSessionMessage(input: {
+    workspaceId: string;
+    fromSessionId: string;
+    toSessionId?: string | null;
+    topic?: string | null;
+    content: string;
+  }): SessionMessageRecord {
+    const id = `smsg_${randomUUID().slice(0, 12)}`;
+    const createdAt = new Date().toISOString();
+    const toSessionId = input.toSessionId?.trim() || null;
+    const topic = input.topic?.trim() || null;
+
+    this.db
+      .prepare(
+        `INSERT INTO session_messages (
+          id, workspace_id, from_session_id, to_session_id, topic, content, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.workspaceId,
+        input.fromSessionId,
+        toSessionId,
+        topic,
+        input.content,
+        createdAt,
+      );
+
+    const sender = this.getSession(input.fromSessionId);
+    return {
+      id,
+      workspaceId: input.workspaceId,
+      fromSessionId: input.fromSessionId,
+      ...(sender ? { fromSessionTitle: sender.title, fromSessionRole: sender.role } : {}),
+      toSessionId,
+      topic,
+      content: input.content,
+      createdAt,
+      readAt: null,
+    };
+  }
+
+  listSessionInbox(params: {
+    workspaceId: string;
+    sessionId: string;
+    unreadOnly?: boolean;
+    fromSessionId?: string;
+    topic?: string;
+    limit?: number;
+  }): SessionMessageRecord[] {
+    const limit = Math.max(1, Math.min(200, params.limit ?? 30));
+    const where: string[] = [
+      "m.workspace_id = ?",
+      "(m.to_session_id = ? OR (m.to_session_id IS NULL AND m.from_session_id != ?))",
+    ];
+    const args: Array<string | number> = [params.workspaceId, params.sessionId, params.sessionId];
+
+    if (params.unreadOnly) {
+      where.push("r.read_at IS NULL");
+    }
+    if (params.fromSessionId?.trim()) {
+      where.push("m.from_session_id = ?");
+      args.push(params.fromSessionId.trim());
+    }
+    if (params.topic?.trim()) {
+      where.push("m.topic = ?");
+      args.push(params.topic.trim());
+    }
+    args.push(limit);
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+          m.id, m.workspace_id, m.from_session_id, m.to_session_id,
+          m.topic, m.content, m.created_at,
+          r.read_at,
+          s.title AS from_session_title,
+          s.role AS from_session_role
+        FROM session_messages m
+        LEFT JOIN session_message_reads r
+          ON r.message_id = m.id AND r.session_id = ?
+        LEFT JOIN sessions s
+          ON s.session_id = m.from_session_id
+        WHERE ${where.join(" AND ")}
+        ORDER BY m.created_at DESC
+        LIMIT ?`,
+      )
+      .all(params.sessionId, ...args) as Array<Record<string, unknown>>;
+
+    return rows.reverse().map((row) => ({
+      id: String(row.id),
+      workspaceId: String(row.workspace_id),
+      fromSessionId: String(row.from_session_id),
+      ...(row.from_session_title ? { fromSessionTitle: String(row.from_session_title) } : {}),
+      ...(row.from_session_role ? { fromSessionRole: String(row.from_session_role) } : {}),
+      toSessionId: row.to_session_id ? String(row.to_session_id) : null,
+      topic: row.topic ? String(row.topic) : null,
+      content: String(row.content),
+      createdAt: String(row.created_at),
+      readAt: row.read_at ? String(row.read_at) : null,
+    }));
+  }
+
+  markSessionMessagesRead(sessionId: string, messageIds: string[]): number {
+    if (messageIds.length === 0) return 0;
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT OR IGNORE INTO session_message_reads (message_id, session_id, read_at)
+       VALUES (?, ?, ?)`,
+    );
+    let marked = 0;
+    for (const id of messageIds) {
+      if (!id) continue;
+      const res = stmt.run(id, sessionId, now);
+      if (Number(res.changes ?? 0) > 0) marked++;
+    }
+    return marked;
   }
 
   close(): void {

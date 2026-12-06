@@ -2961,6 +2961,75 @@ export class GuiServer {
       return;
     }
 
+    if (pathname === "/api/session-messages" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId")?.trim() || undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      const controller = slot.controller;
+      if (!isSessionRuntime(controller)) {
+        sendJson(res, 200, { messages: [] });
+        return;
+      }
+      const session = controller.getSessionInfo();
+      const unreadOnly = url.searchParams.get("unreadOnly") === "true";
+      const fromSessionId = url.searchParams.get("fromSessionId")?.trim() || undefined;
+      const topic = url.searchParams.get("topic")?.trim() || undefined;
+      const limitRaw = Number(url.searchParams.get("limit"));
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(100, limitRaw) : 50;
+      const messages = controller.messenger.listInbox({
+        workspaceId: session.workspaceId,
+        sessionId: session.sessionId,
+        unreadOnly,
+        fromSessionId,
+        topic,
+        limit,
+      });
+      sendJson(res, 200, { messages });
+      return;
+    }
+
+    if (pathname === "/api/session-messages" && method === "POST") {
+      const body = await readJsonBody(req);
+      const fromSessionId =
+        typeof body.fromSessionId === "string" ? body.fromSessionId.trim() : undefined;
+      const toSessionId =
+        typeof body.toSessionId === "string" ? body.toSessionId.trim() : undefined;
+      const broadcast = Boolean(body.broadcast);
+      const topic = typeof body.topic === "string" ? body.topic.trim() : undefined;
+      const content = typeof body.content === "string" ? body.content.trim() : "";
+      if (!content) {
+        throw new HttpError(400, "Message 'content' cannot be empty");
+      }
+      if (!broadcast && !toSessionId) {
+        throw new HttpError(400, "Either 'toSessionId' or 'broadcast: true' is required");
+      }
+      const slot = await this.resolveTargetSlot(fromSessionId);
+      const controller = slot.controller;
+      if (!isSessionRuntime(controller)) {
+        throw new HttpError(400, "Cross-session messaging requires a SessionRuntime");
+      }
+      const session = controller.getSessionInfo();
+      try {
+        const message = controller.messenger.send({
+          workspaceId: session.workspaceId,
+          fromSessionId: session.sessionId,
+          toSessionId: broadcast ? null : toSessionId,
+          broadcast,
+          topic,
+          content,
+        });
+        this.broadcastSse("state_changed", {
+          reason: "session_message",
+          messageId: message.id,
+          fromSessionId: message.fromSessionId,
+          toSessionId: message.toSessionId,
+        });
+        sendJson(res, 201, { message });
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
     if (pathname === "/api/memories" && method === "GET") {
       const controller = this.getActiveController();
       const session = controller.getSessionInfo();

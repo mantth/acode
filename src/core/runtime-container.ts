@@ -28,6 +28,7 @@ import { createTodoTools, TodoManager } from "../tools/todo.js";
 import { createEvalTools } from "./eval.js";
 import { LLMRequestPipeline } from "./request-pipeline.js";
 import { createSelfCheckTools } from "./selfcheck.js";
+import { createSessionMessagingTools, SessionMessenger } from "./session-messenger.js";
 import { createTraceTools } from "./trace.js";
 import { createWorkspaceContext, type WorkspaceContext } from "./workspace.js";
 
@@ -54,6 +55,7 @@ export interface RuntimeContainer {
   readonly sqlite: SqliteStore;
   readonly repo: SessionRepository;
   readonly memory: MemoryManager;
+  readonly messenger: SessionMessenger;
   readonly skills: SkillManager;
   readonly toolRegistry: ToolRegistry;
   readonly backgroundProcesses: BackgroundProcessManager;
@@ -70,17 +72,20 @@ function initStorageLayer(workspace: WorkspaceContext): {
   sqlite: SqliteStore;
   repo: SessionRepository;
   memory: MemoryManager;
+  messenger: SessionMessenger;
 } {
   const sqlite = new SqliteStore(workspace.dbPath);
   const repo = new SessionRepository(workspace, sqlite);
   const memory = new MemoryManager(sqlite);
-  return { sqlite, repo, memory };
+  const messenger = new SessionMessenger(sqlite);
+  return { sqlite, repo, memory, messenger };
 }
 
 function initCapabilitiesLayer(params: {
   config: AgentConfig;
   workspace: WorkspaceContext;
   memory: MemoryManager;
+  messenger: SessionMessenger;
   env: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
 }): {
@@ -123,6 +128,9 @@ function initCapabilitiesLayer(params: {
     toolRegistry.register(tool);
   }
   for (const tool of createTodoTools(todos)) {
+    toolRegistry.register(tool);
+  }
+  for (const tool of createSessionMessagingTools(params.messenger)) {
     toolRegistry.register(tool);
   }
   if (params.config.memory.enabled) {
@@ -252,7 +260,7 @@ export async function createRuntimeContainer(
     dbScope: config.storage.dbScope,
   });
 
-  const { sqlite, repo, memory } = initStorageLayer(workspace);
+  const { sqlite, repo, memory, messenger } = initStorageLayer(workspace);
   const {
     skills,
     toolRegistry,
@@ -265,6 +273,7 @@ export async function createRuntimeContainer(
     config,
     workspace,
     memory,
+    messenger,
     env,
     fetchImpl: options.fetchImpl,
   });
@@ -292,6 +301,7 @@ export async function createRuntimeContainer(
     workspace,
     repo,
     memory,
+    messenger,
     skills,
     providerRegistry,
     pluginHost,
@@ -305,6 +315,7 @@ export async function createRuntimeContainer(
     sqlite,
     repo,
     memory,
+    messenger,
     skills,
     toolRegistry,
     backgroundProcesses,
