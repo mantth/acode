@@ -7,6 +7,7 @@ import { LOCALES, type Locale, pickText } from "../i18n/index.js";
 import { resolveProviderDisplayName } from "../llm/provider-detect.js";
 import type { LLMProviderRegistry } from "../llm/registry.js";
 import type { ListedModel } from "../llm/types.js";
+import { resolvePromptTokenAccounting } from "../llm/usage.js";
 import type { MCPManager } from "../mcp/manager.js";
 import type { MemoryManager } from "../memory/manager.js";
 import {
@@ -827,8 +828,10 @@ export class SessionRuntime implements AgentController {
         const current = this.repo.getSession(sessionId);
         this.repo.appendMessage(sessionId, current?.activeLeafId ?? null, message);
         if (message.role === "assistant" && message.usage?.inputTokens) {
-          this.lastObservedInputTokens =
-            message.usage.inputTokens + (message.usage.cacheReadTokens ?? 0);
+          this.lastObservedInputTokens = resolvePromptTokenAccounting(
+            message.usage,
+            message.provider,
+          ).promptTokens;
         }
       },
       onAfterModelCall: async (message: AgentMessage) => {

@@ -12,6 +12,7 @@ import {
   readTraceFile,
   redactSecrets,
   summarizeTraceFile,
+  type TraceRecord,
   TraceSink,
   traceFilePath,
 } from "../src/core/trace.js";
@@ -363,6 +364,85 @@ describe("Trace sink (measurement half of the self-iteration loop)", () => {
       expect(rendered).toContain("toolErrorRate".length > 0 ? "toolErrors=1" : "");
       expect(rendered).toContain("cacheHit=75.0%");
       expect(rendered).toContain("bash: calls=1 errors=1");
+    });
+
+    it("does not double count cache reads under the inclusive (DeepSeek/OpenAI) convention", () => {
+      // DeepSeek/OpenAI report `totalTokens === prompt_tokens + completion_tokens`
+      // with `cached_tokens` already folded into prompt_tokens, so the prompt size is
+      // `inputTokens` alone — not `inputTokens + cacheReadTokens`.
+      const records: TraceRecord[] = [
+        {
+          seq: 1,
+          ts: ts(0),
+          sessionId: SESSION,
+          workspaceId: WORKSPACE,
+          kind: "turn_end",
+          data: { stopReason: "stop" },
+        },
+        {
+          seq: 2,
+          ts: ts(100),
+          sessionId: SESSION,
+          workspaceId: WORKSPACE,
+          kind: "message_end",
+          data: {
+            usage: {
+              inputTokens: 419959,
+              outputTokens: 1556,
+              cacheReadTokens: 413056,
+              totalTokens: 421515,
+            },
+          },
+        },
+      ];
+
+      const summary = aggregateTrace(records, "/tmp/inclusive.jsonl");
+      // 413056 cached out of a 419959 token prompt.
+      expect(summary.cacheHitRatio).toBeCloseTo(413056 / 419959, 5);
+      expect(formatTraceSummary(summary)).toContain("cacheHit=98.4%");
+    });
+
+    it("accumulates added usage using the additive convention", () => {
+      const records: TraceRecord[] = [
+        {
+          seq: 1,
+          ts: ts(0),
+          sessionId: SESSION,
+          workspaceId: WORKSPACE,
+          kind: "message_end",
+          data: {
+            usage: {
+              inputTokens: 100,
+              outputTokens: 10,
+              cacheReadTokens: 800,
+              cacheWriteTokens: 100,
+              totalTokens: 1010,
+            },
+          },
+        },
+        {
+          seq: 2,
+          ts: ts(100),
+          sessionId: SESSION,
+          workspaceId: WORKSPACE,
+          kind: "message_end",
+          data: {
+            usage: {
+              inputTokens: 100,
+              outputTokens: 10,
+              cacheReadTokens: 800,
+              cacheWriteTokens: 100,
+              totalTokens: 1010,
+            },
+          },
+        },
+      ];
+
+      const summary = aggregateTrace(records, "/tmp/additive.jsonl");
+      expect(summary.usage.inputTokens).toBe(200);
+      expect(summary.usage.cacheReadTokens).toBe(1600);
+      // prompt = 200 input + 1600 cache read + 200 cache write = 2000
+      expect(summary.cacheHitRatio).toBeCloseTo(1600 / 2000, 5);
     });
 
     it("survives partially written (truncated) trace files", () => {

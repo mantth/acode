@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { z } from "zod";
 import type { TraceConfig } from "../config/types.js";
+import { cacheHitRatioFrom, isAdditiveCacheConvention } from "../llm/usage.js";
 import type { AgentEventBus } from "./event-bus.js";
 import type { AgentEvent, TokenUsage, ToolDefinition } from "./types.js";
 
@@ -676,7 +677,10 @@ export interface TraceSummary {
   errors: number;
   stopReasons: Record<string, number>;
   usage: TokenUsage;
-  /** cacheReadTokens / (inputTokens + cacheReadTokens), 0 when unknown */
+  /**
+   * cacheReadTokens / prompt tokens, 0 when unknown. The prompt denominator depends
+   * on the provider's cache accounting; see `src/llm/usage.ts`.
+   */
   cacheHitRatio: number;
   streamed: {
     messageChunks: number;
@@ -727,13 +731,34 @@ function num(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function addUsage(target: TokenUsage, raw: unknown): void {
-  if (!raw || typeof raw !== "object") return;
+/**
+ * Folds one record's usage into the running totals.
+ *
+ * Returns whether that record followed the additive (Anthropic-style) cache
+ * accounting, because the caller has to know it later: `aggregateTrace` overwrites
+ * `usage.totalTokens` with `input + output` for display, which erases the very
+ * signal the convention is inferred from.
+ */
+function addUsage(target: TokenUsage, raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
   const usage = raw as Record<string, unknown>;
-  target.inputTokens += num(usage.inputTokens);
-  target.outputTokens += num(usage.outputTokens);
-  target.cacheReadTokens = (target.cacheReadTokens ?? 0) + num(usage.cacheReadTokens);
-  target.cacheWriteTokens = (target.cacheWriteTokens ?? 0) + num(usage.cacheWriteTokens);
+  const inputTokens = num(usage.inputTokens);
+  const outputTokens = num(usage.outputTokens);
+  const cacheReadTokens = num(usage.cacheReadTokens);
+  const cacheWriteTokens = num(usage.cacheWriteTokens);
+
+  target.inputTokens += inputTokens;
+  target.outputTokens += outputTokens;
+  target.cacheReadTokens = (target.cacheReadTokens ?? 0) + cacheReadTokens;
+  target.cacheWriteTokens = (target.cacheWriteTokens ?? 0) + cacheWriteTokens;
+
+  return isAdditiveCacheConvention({
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens: num(usage.totalTokens),
+  });
 }
 
 /** Folds raw trace records into the metrics used to compare harness versions. */
@@ -741,6 +766,7 @@ export function aggregateTrace(records: TraceRecord[], path = ""): TraceSummary 
   const summary = emptySummary();
   summary.path = path;
   summary.records = records.length;
+  let sawAdditiveUsage = false;
 
   for (const record of records) {
     const data = (record.data ?? {}) as Record<string, unknown>;
@@ -757,7 +783,7 @@ export function aggregateTrace(records: TraceRecord[], path = ""): TraceSummary 
         break;
       case "message_end":
         summary.assistantMessages += 1;
-        addUsage(summary.usage, data.usage);
+        if (addUsage(summary.usage, data.usage)) sawAdditiveUsage = true;
         break;
       case "tool_start":
         summary.toolCalls += 1;
@@ -821,8 +847,10 @@ export function aggregateTrace(records: TraceRecord[], path = ""): TraceSummary 
   summary.toolErrorRate = summary.toolCalls > 0 ? summary.toolErrors / summary.toolCalls : 0;
   summary.usage.totalTokens = summary.usage.inputTokens + summary.usage.outputTokens;
   const cacheRead = summary.usage.cacheReadTokens ?? 0;
-  const denom = summary.usage.inputTokens + cacheRead;
-  summary.cacheHitRatio = denom > 0 ? cacheRead / denom : 0;
+  const promptTokens = sawAdditiveUsage
+    ? summary.usage.inputTokens + cacheRead + (summary.usage.cacheWriteTokens ?? 0)
+    : summary.usage.inputTokens;
+  summary.cacheHitRatio = cacheHitRatioFrom(promptTokens, cacheRead);
   if (summary.startedAt && summary.endedAt) {
     const start = Date.parse(summary.startedAt);
     const end = Date.parse(summary.endedAt);

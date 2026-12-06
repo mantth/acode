@@ -66,6 +66,7 @@ import {
 } from "../../core/worktree.js";
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
+import { resolvePromptTokenAccounting } from "../../llm/usage.js";
 import type {
   AgentController,
   MCPServerStatus,
@@ -344,19 +345,8 @@ function computeContextUsage(
     const lastMsg = activeMessages[lastUsageIdx];
     const u = lastMsg?.usage;
     if (u) {
-      const inputTokens = Math.max(0, u.inputTokens ?? 0);
+      const promptTokens = resolvePromptTokenAccounting(u, lastMsg.provider).promptTokens;
       const outputTokens = Math.max(0, u.outputTokens ?? 0);
-      const cacheReadTokens = Math.max(0, u.cacheReadTokens ?? 0);
-      const cacheWriteTokens = Math.max(0, u.cacheWriteTokens ?? 0);
-      const totalTokens = Math.max(0, u.totalTokens ?? 0);
-      const isAdditive =
-        lastMsg.provider === "anthropic" ||
-        cacheWriteTokens > 0 ||
-        cacheReadTokens > inputTokens ||
-        (cacheReadTokens > 0 && totalTokens > inputTokens + outputTokens);
-      const promptTokens = isAdditive
-        ? inputTokens + cacheReadTokens + cacheWriteTokens
-        : inputTokens;
       const tailTokens = activeMessages
         .slice(lastUsageIdx + 1)
         .reduce((sum, m) => sum + estimateMessageTokens(m), 0);

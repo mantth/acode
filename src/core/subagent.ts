@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { AgentConfig } from "../config/types.js";
 import type { LLMProviderRegistry } from "../llm/registry.js";
+import { resolvePromptTokenAccounting } from "../llm/usage.js";
 import type { PluginHost } from "../plugins/host.js";
 import type { SessionRepository } from "../storage/session-repo.js";
 import type { SessionRecord } from "../storage/sqlite-store.js";
@@ -312,8 +313,10 @@ export class SubAgentManager {
         const current = this.deps.repo.getSession(subSessionId);
         this.deps.repo.appendMessage(subSessionId, current?.activeLeafId ?? null, message);
         if (message.role === "assistant" && message.usage?.inputTokens) {
-          lastObservedInputTokens =
-            message.usage.inputTokens + (message.usage.cacheReadTokens ?? 0);
+          lastObservedInputTokens = resolvePromptTokenAccounting(
+            message.usage,
+            message.provider,
+          ).promptTokens;
         }
       },
       onAfterModelCall: async (message: AgentMessage) => {
