@@ -13,6 +13,7 @@ import {
 } from "./components/Icons";
 import { Inspector } from "./components/Inspector";
 import { MessageList } from "./components/MessageList";
+import { PluginPanelView } from "./components/PluginPanelView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
@@ -30,6 +31,8 @@ import type {
   MemoryScope,
   PendingApprovalItem,
   PermissionMode,
+  PluginAction,
+  PluginNotification,
   StreamingDraft,
   ThemePreference,
   ThinkingLevel,
@@ -104,6 +107,9 @@ export function App() {
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [notices, setNotices] = useState<CommandNotice[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [pluginNotifications, setPluginNotifications] = useState<PluginNotification[]>([]);
+  const [requestedPluginPanelId, setRequestedPluginPanelId] = useState<string | null>(null);
+  const [modalPluginPanelId, setModalPluginPanelId] = useState<string | null>(null);
 
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -173,6 +179,7 @@ export function App() {
       });
       setMemories(next.memories);
       setPendingApprovals(next.pendingApprovals);
+      setPluginNotifications(next.pluginNotifications ?? []);
       setRunningSessionIds(next.runningSessionIds ?? (next.isRunning && nextSid ? [nextSid] : []));
 
       if (!initialLocaleSyncedRef.current) {
@@ -571,6 +578,29 @@ export function App() {
       onStateChanged: () => {
         void refreshState();
       },
+      onPluginNotification: (event) => {
+        if (event.type === "dismiss") {
+          setPluginNotifications((prev) => prev.filter((item) => item.id !== event.id));
+          return;
+        }
+        const n = event.notification;
+        setPluginNotifications((prev) => [...prev.filter((item) => item.id !== n.id), n]);
+        if (
+          n.desktopNotify &&
+          typeof Notification !== "undefined" &&
+          Notification.permission === "granted" &&
+          document.hidden
+        ) {
+          try {
+            const loc: Locale = document.documentElement.lang === "zh-CN" ? "zh" : "en";
+            const title = n.titleI18n?.[loc] ?? n.title ?? `acode · ${n.plugin}`;
+            const body = n.messageI18n?.[loc] ?? n.message;
+            new Notification(title, { body });
+          } catch {
+            // ignore notification errors
+          }
+        }
+      },
       onError: () => {
         setConnected(false);
       },
@@ -594,6 +624,36 @@ export function App() {
   const activePendingApprovals = pendingApprovals.filter(
     (item) => !activeSessionId || item.request.sessionId === activeSessionId,
   );
+
+  const handleOpenPluginPanel = useCallback(
+    (panelId: string) => {
+      const target = (snapshot?.pluginPanels ?? []).find((p) => p.id === panelId);
+      if (target?.placement === "modal") {
+        setModalPluginPanelId(panelId);
+        return;
+      }
+      setInspectorOpen(true);
+      setRequestedPluginPanelId(panelId);
+    },
+    [snapshot?.pluginPanels],
+  );
+
+  const handlePluginAction = (action: PluginAction, onDismiss?: () => void) => {
+    if (action.kind === "dismiss") {
+      onDismiss?.();
+      return;
+    }
+    if (action.kind === "open_panel" && action.payload) {
+      handleOpenPluginPanel(action.payload);
+      return;
+    }
+    if (action.payload) {
+      if (action.kind === "prompt") {
+        onDismiss?.();
+      }
+      void handleSend(action.payload);
+    }
+  };
 
   const handleSelectLocale = async (nextLocale: Locale) => {
     setLocale(nextLocale);
@@ -1058,6 +1118,38 @@ export function App() {
         </div>
 
         <div className="topbar-right">
+          {(snapshot?.pluginStatusItems ?? []).map((item) => {
+            const label = item.labelI18n?.[locale] ?? item.label;
+            const tooltip = item.tooltipI18n?.[locale] ?? item.tooltip;
+            const toneClass = item.tone ? `tone-${item.tone}` : "tone-neutral";
+            if (!item.action) {
+              return (
+                <span key={item.id} className={`plugin-status-pill ${toneClass}`} title={tooltip}>
+                  {label}
+                </span>
+              );
+            }
+            const action = item.action;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`plugin-status-pill clickable ${toneClass}`}
+                title={tooltip}
+                disabled={action.kind === "prompt" && activeIsRunning}
+                onClick={() => {
+                  if (action.kind === "open_panel") {
+                    handleOpenPluginPanel(action.payload);
+                  } else {
+                    void handleSend(action.payload);
+                  }
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+
           <fieldset className="theme-toggle" aria-label={uiMessages.topbar.languageAriaLabel}>
             <button
               type="button"
@@ -1238,6 +1330,56 @@ export function App() {
               onInspectSubAgent={(id) => void handleSwitchSession(id)}
             />
 
+            {pluginNotifications.length > 0 && (
+              <div className="plugin-toast-stack" role="status" aria-live="polite">
+                {pluginNotifications.map((n) => {
+                  const text = n.messageI18n?.[locale] ?? n.message;
+                  const dismissThis = () => {
+                    setPluginNotifications((prev) => prev.filter((item) => item.id !== n.id));
+                    void guiApi.dismissPluginNotification(n.id).catch(() => {});
+                  };
+                  return (
+                    <div key={n.id} className={`plugin-toast level-${n.level}`}>
+                      <span className="plugin-toast-text" title={text}>
+                        {text}
+                      </span>
+                      <div className="plugin-toast-actions">
+                        {(n.actions ?? []).map((act) => {
+                          const actLabel = act.labelI18n?.[locale] ?? act.label;
+                          const variantClass =
+                            act.variant === "primary"
+                              ? "btn-primary"
+                              : act.variant === "danger"
+                                ? "btn-danger"
+                                : "";
+                          return (
+                            <button
+                              key={act.id}
+                              type="button"
+                              className={`btn ${variantClass} plugin-toast-btn`}
+                              disabled={act.kind === "prompt" && activeIsRunning}
+                              onClick={() => handlePluginAction(act, dismissThis)}
+                            >
+                              {actLabel}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          className="icon-btn compact-icon-btn"
+                          title={uiMessages.common.dismiss}
+                          aria-label={uiMessages.common.dismiss}
+                          onClick={dismissThis}
+                        >
+                          <CloseIcon size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {errorBanner && (
               <div className="error-toast" role="alert">
                 <span>{errorBanner}</span>
@@ -1281,6 +1423,7 @@ export function App() {
 
           {inspectorOpen && snapshot && snapshot.session && (
             <Inspector
+              locale={locale}
               messages={uiMessages}
               conversationMessages={snapshot.messages}
               session={snapshot.session}
@@ -1288,6 +1431,12 @@ export function App() {
               todos={snapshot.todos ?? []}
               subagents={snapshot.subagents}
               tools={snapshot.tools}
+              pluginPanels={snapshot.pluginPanels ?? []}
+              requestedPluginPanelId={requestedPluginPanelId}
+              onClearRequestedPluginPanel={() => setRequestedPluginPanelId(null)}
+              onPluginAction={(act) => handlePluginAction(act)}
+              onSendText={(txt) => void handleSend(txt)}
+              onRefreshState={() => void refreshState()}
               activeWorktree={snapshot.activeWorktree ?? null}
               temporaryExternalPaths={snapshot.temporaryExternalPaths ?? []}
               isRunning={activeIsRunning}
@@ -1302,6 +1451,53 @@ export function App() {
           )}
         </div>
       )}
+
+      {modalPluginPanelId &&
+        (() => {
+          const modalPanel = (snapshot?.pluginPanels ?? []).find(
+            (p) => p.id === modalPluginPanelId,
+          );
+          if (!modalPanel) return null;
+          const modalTitle = modalPanel.titleI18n?.[locale] ?? modalPanel.title;
+          return (
+            <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={modalTitle}>
+              <button
+                type="button"
+                className="modal-backdrop-dismiss"
+                aria-label={uiMessages.common.dismiss}
+                onClick={() => setModalPluginPanelId(null)}
+              />
+              <div className="modal-card plugin-panel-modal">
+                <div className="modal-header">
+                  <h3 className="modal-title">{modalTitle}</h3>
+                  <button
+                    type="button"
+                    className="icon-btn compact-icon-btn"
+                    title={uiMessages.common.dismiss}
+                    aria-label={uiMessages.common.dismiss}
+                    onClick={() => setModalPluginPanelId(null)}
+                  >
+                    <CloseIcon size={14} />
+                  </button>
+                </div>
+                <div className="plugin-panel-modal-body">
+                  <PluginPanelView
+                    panel={modalPanel}
+                    locale={locale}
+                    messages={uiMessages}
+                    isRunning={activeIsRunning}
+                    onAction={(act) => handlePluginAction(act, () => setModalPluginPanelId(null))}
+                    onSendText={(txt) => {
+                      setModalPluginPanelId(null);
+                      void handleSend(txt);
+                    }}
+                    onStateRefresh={() => void refreshState()}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       <SettingsModal
         open={settingsOpen}

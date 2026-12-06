@@ -1,0 +1,751 @@
+import { pickText } from "../../i18n/index.js";
+import type { AgentPlugin, PluginAPI } from "../types.js";
+
+export interface ATeamInboxItem {
+  deliveryId: string;
+  seq?: number;
+  sender?: string;
+  topic?: string;
+  content: string;
+  createdAt?: string;
+}
+
+export interface ATeamPendingApproval {
+  id: string;
+  sender?: string;
+  summary: string;
+  createdAt?: string;
+}
+
+export interface ATeamInboxPluginOptions {
+  /** Poll interval in milliseconds (default: 15000 or ACODE_ATEAM_POLL_INTERVAL_MS) */
+  pollIntervalMs?: number;
+  /** Auto-trigger agent turn when new messages arrive while idle (default: false or ACODE_ATEAM_AUTO_CONSUME=1) */
+  autoConsume?: boolean;
+}
+
+const DEFAULT_POLL_INTERVAL_MS = 15_000;
+const MIN_POLL_INTERVAL_MS = 3_000;
+
+interface DiscoveredATeamServer {
+  serverName: string;
+  pollToolName: string;
+  approvalsToolName?: string;
+  ackToolName?: string;
+}
+
+function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+  const obj = parsed as Record<string, unknown>;
+  const rawItems = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.messages)
+      ? obj.messages
+      : Array.isArray(parsed)
+        ? parsed
+        : [];
+
+  const items: ATeamInboxItem[] = [];
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const msg =
+      rec.message && typeof rec.message === "object"
+        ? (rec.message as Record<string, unknown>)
+        : rec;
+    const deliveryId = String(
+      rec.delivery_id ?? rec.deliveryId ?? rec.id ?? msg.id ?? msg.message_id ?? "",
+    ).trim();
+    if (!deliveryId) continue;
+
+    const seqRaw = rec.seq ?? msg.seq;
+    const seq = typeof seqRaw === "number" && Number.isFinite(seqRaw) ? seqRaw : undefined;
+    const senderRaw =
+      msg.from_agent_name ??
+      msg.from_name ??
+      msg.sender_name ??
+      msg.from_agent_id ??
+      msg.sender ??
+      rec.from_agent_name ??
+      rec.sender;
+    const topicRaw = msg.topic ?? msg.subject ?? msg.type ?? rec.topic;
+    const contentRaw =
+      msg.content ?? msg.body ?? msg.text ?? msg.summary ?? rec.content ?? rec.body ?? "";
+    const content =
+      typeof contentRaw === "string" ? contentRaw.trim() : JSON.stringify(contentRaw ?? "").trim();
+    const createdAtRaw = msg.created_at ?? msg.createdAt ?? rec.created_at;
+
+    items.push({
+      deliveryId,
+      seq,
+      sender: typeof senderRaw === "string" && senderRaw.trim() ? senderRaw.trim() : undefined,
+      topic: typeof topicRaw === "string" && topicRaw.trim() ? topicRaw.trim() : undefined,
+      content: content || "(empty message)",
+      createdAt:
+        typeof createdAtRaw === "string" && createdAtRaw.trim() ? createdAtRaw.trim() : undefined,
+    });
+  }
+  return items;
+}
+
+function parsePendingApprovalsOutput(raw: string): ATeamPendingApproval[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+  const obj = parsed as Record<string, unknown>;
+  const rawList = Array.isArray(obj.approvals)
+    ? obj.approvals
+    : Array.isArray(obj.items)
+      ? obj.items
+      : [];
+
+  const list: ATeamPendingApproval[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const id = String(rec.id ?? rec.approval_id ?? rec.message_id ?? "").trim();
+    if (!id) continue;
+    const senderRaw = rec.from_agent_name ?? rec.requester ?? rec.sender;
+    const summaryRaw = rec.summary ?? rec.content ?? rec.reason ?? rec.topic ?? id;
+    const createdAtRaw = rec.created_at ?? rec.createdAt;
+    list.push({
+      id,
+      sender: typeof senderRaw === "string" && senderRaw.trim() ? senderRaw.trim() : undefined,
+      summary: typeof summaryRaw === "string" ? summaryRaw.trim() : JSON.stringify(summaryRaw),
+      createdAt: typeof createdAtRaw === "string" ? createdAtRaw : undefined,
+    });
+  }
+  return list;
+}
+
+function clipPreview(text: string, maxLen = 120): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen)}…` : oneLine;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Proactive ATeam MCP Inbox plugin built purely on the generic PluginAPI:
+ * - Auto-discovers any connected MCP server exposing `poll_inbox` via `api.listTools()`
+ * - Periodically peeks the durable inbox (`peek: true`) via `api.executeTool()`
+ * - Pushes declarative notifications & action buttons via `api.notify()`
+ * - Maintains a live topbar status pill via `api.setStatusItem()`
+ * - Injects pending inbox summary into LLM context via `onContextBuild`
+ * - Exposes `/ateam` slash command for manual check, interval tuning, and auto-consume toggle
+ */
+export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): AgentPlugin {
+  const envInterval = Number(process.env.ACODE_ATEAM_POLL_INTERVAL_MS);
+  let pollIntervalMs = Math.max(
+    MIN_POLL_INTERVAL_MS,
+    options.pollIntervalMs ??
+      (Number.isFinite(envInterval) && envInterval >= MIN_POLL_INTERVAL_MS
+        ? envInterval
+        : DEFAULT_POLL_INTERVAL_MS),
+  );
+  let autoConsume =
+    options.autoConsume ??
+    (process.env.ACODE_ATEAM_AUTO_CONSUME === "1" ||
+      process.env.ACODE_ATEAM_AUTO_CONSUME === "true");
+
+  let apiRef: PluginAPI | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let unsubscribeMcp: (() => void) | null = null;
+  let polling = false;
+  let running = false;
+
+  const seenDeliveryIdsByServer = new Map<string, Set<string>>();
+  const seenApprovalIdsByServer = new Map<string, Set<string>>();
+  const latestItemsByServer = new Map<string, ATeamInboxItem[]>();
+  const latestApprovalsByServer = new Map<string, ATeamPendingApproval[]>();
+  let lastPollAt: string | null = null;
+
+  const discoverServers = (): DiscoveredATeamServer[] => {
+    if (!apiRef) return [];
+    const tools = apiRef.listTools();
+    const toolNames = new Set(tools.map((t) => t.name));
+    const found: DiscoveredATeamServer[] = [];
+
+    for (const tool of tools) {
+      if (tool.category !== "mcp") continue;
+      const match = /^mcp__(.+)__poll_inbox$/.exec(tool.name);
+      if (!match?.[1]) continue;
+      const serverName = match[1];
+      const approvalsName = `mcp__${serverName}__list_pending_approvals`;
+      const ackName = `mcp__${serverName}__ack_message`;
+      found.push({
+        serverName,
+        pollToolName: tool.name,
+        ...(toolNames.has(approvalsName) ? { approvalsToolName: approvalsName } : {}),
+        ...(toolNames.has(ackName) ? { ackToolName: ackName } : {}),
+      });
+    }
+    return found;
+  };
+
+  const syncStatusAndPanel = () => {
+    if (!apiRef) return;
+    const servers = discoverServers();
+    const totalMessages = [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0);
+    const totalApprovals = [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0);
+    const total = totalMessages + totalApprovals;
+    if (total === 0) {
+      apiRef.removeStatusItem("ateam-inbox");
+    } else {
+      apiRef.setStatusItem({
+        id: "ateam-inbox",
+        label: `ATeam ${total}`,
+        labelI18n: { zh: `ATeam ${total}` },
+        tooltip: `${totalMessages} unconsumed message(s), ${totalApprovals} pending approval(s) — click to open panel`,
+        tooltipI18n: {
+          zh: `${totalMessages} 条未消费消息，${totalApprovals} 条待审批 — 点击打开面板`,
+        },
+        tone: totalApprovals > 0 ? "warning" : "accent",
+        action: { kind: "open_panel", payload: "ateam-inbox" },
+      });
+    }
+
+    if (servers.length === 0) {
+      apiRef.removePanel("ateam-inbox");
+      return;
+    }
+
+    const cardsHtml: string[] = [];
+    for (const srv of servers) {
+      const items = latestItemsByServer.get(srv.serverName) ?? [];
+      const approvals = latestApprovalsByServer.get(srv.serverName) ?? [];
+      const itemsMarkup =
+        items.length === 0
+          ? `<div class="empty">No unconsumed messages.</div>`
+          : items
+              .map((item) => {
+                const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} from ${item.sender ?? "teammate"}, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
+                return `<div class="card">
+                  <div class="card-head">
+                    <span class="sender">${escapeHtml(item.sender ?? "unknown")}</span>
+                    ${item.topic ? `<span class="pill">${escapeHtml(item.topic)}</span>` : ""}
+                    <span class="meta">${escapeHtml(item.deliveryId)}</span>
+                  </div>
+                  <div class="body">${escapeHtml(item.content)}</div>
+                  <div class="row-actions">
+                    <button class="btn primary" data-prompt="${escapeHtml(handlePrompt)}">Handle</button>
+                    ${
+                      srv.ackToolName
+                        ? `<button class="btn" data-ack-server="${escapeHtml(srv.serverName)}" data-ack-id="${escapeHtml(item.deliveryId)}">Ack</button>`
+                        : ""
+                    }
+                  </div>
+                </div>`;
+              })
+              .join("");
+
+      const approvalsMarkup =
+        approvals.length === 0
+          ? ""
+          : `<div class="subhead">Pending Approvals (${approvals.length})</div>` +
+            approvals
+              .map((a) => {
+                const reviewPrompt = `Inspect pending ATeam approval ${a.id} via ${srv.approvalsToolName ?? "list_pending_approvals"} and help review it.`;
+                return `<div class="card warn">
+                  <div class="card-head">
+                    <span class="sender">${escapeHtml(a.sender ?? "approval")}</span>
+                    <span class="meta">${escapeHtml(a.id)}</span>
+                  </div>
+                  <div class="body">${escapeHtml(a.summary)}</div>
+                  <div class="row-actions">
+                    <button class="btn primary" data-prompt="${escapeHtml(reviewPrompt)}">Review</button>
+                  </div>
+                </div>`;
+              })
+              .join("");
+
+      cardsHtml.push(
+        `<section class="srv">
+          <div class="srv-head">
+            <strong>${escapeHtml(srv.serverName)}</strong>
+            <span class="meta">${items.length} msg · ${approvals.length} approval</span>
+          </div>
+          ${itemsMarkup}
+          ${approvalsMarkup}
+        </section>`,
+      );
+    }
+
+    const html = `
+<style>
+  body { padding: 10px 12px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+  .meta { font-size: 11px; color: var(--text-muted); font-family: ui-monospace, monospace; }
+  .btn { height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 11.5px; cursor: pointer; }
+  .btn:hover { background: var(--bg-hover); }
+  .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+  .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .srv-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); }
+  .subhead { font-size: 11px; font-weight: 600; color: var(--warning); margin-top: 4px; }
+  .card { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-surface); display: flex; flex-direction: column; gap: 6px; }
+  .card.warn { border-color: var(--warning); }
+  .card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sender { font-weight: 600; font-size: 12px; }
+  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+  .body { font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
+  .row-actions { display: flex; gap: 6px; }
+  .empty { font-size: 12px; color: var(--text-muted); padding: 6px 2px; }
+</style>
+<div class="toolbar">
+  <span class="meta">${running ? `Polling ${Math.round(pollIntervalMs / 1000)}s` : "Paused"} · Auto: ${autoConsume ? "ON" : "OFF"}</span>
+  <div class="row-actions">
+    <button class="btn" id="btn-auto">${autoConsume ? "Auto: ON" : "Auto: OFF"}</button>
+    <button class="btn" id="btn-refresh">Refresh</button>
+  </div>
+</div>
+${cardsHtml.join("")}
+<script>
+  document.getElementById("btn-refresh")?.addEventListener("click", function (e) {
+    var b = e.currentTarget; b.disabled = true;
+    window.acodePanel.invoke("refresh").finally(function () { b.disabled = false; });
+  });
+  document.getElementById("btn-auto")?.addEventListener("click", function () {
+    window.acodePanel.invoke("toggle_auto");
+  });
+  document.querySelectorAll("[data-prompt]").forEach(function (el) {
+    el.addEventListener("click", function () {
+      window.acodePanel.sendPrompt(el.getAttribute("data-prompt") || "");
+    });
+  });
+  document.querySelectorAll("[data-ack-id]").forEach(function (el) {
+    el.addEventListener("click", function () {
+      el.disabled = true;
+      window.acodePanel.invoke("ack", {
+        serverName: el.getAttribute("data-ack-server"),
+        deliveryId: el.getAttribute("data-ack-id")
+      });
+    });
+  });
+</script>`;
+
+    apiRef.registerPanel({
+      id: "ateam-inbox",
+      title: "ATeam Inbox",
+      titleI18n: { zh: "ATeam 收件箱" },
+      placement: "inspector",
+      badge: total > 0 ? String(total) : undefined,
+      html,
+      onAction: async ({ action, payload }) => {
+        if (action === "refresh") {
+          return await pollOnce(false);
+        }
+        if (action === "toggle_auto") {
+          autoConsume = !autoConsume;
+          syncStatusAndPanel();
+          return { autoConsume };
+        }
+        if (action === "ack") {
+          const serverName = typeof payload?.serverName === "string" ? payload.serverName : "";
+          const deliveryId = typeof payload?.deliveryId === "string" ? payload.deliveryId : "";
+          const srv = discoverServers().find((s) => s.serverName === serverName);
+          if (!srv?.ackToolName || !deliveryId || !apiRef) {
+            throw new Error("Unable to acknowledge message: missing server or deliveryId.");
+          }
+          const res = await apiRef.executeTool(
+            srv.ackToolName,
+            { delivery_id: deliveryId },
+            AbortSignal.timeout(10_000),
+          );
+          if (res.isError) throw new Error(res.content);
+          await pollOnce(false);
+          return { acked: deliveryId };
+        }
+        throw new Error(`Unknown panel action: ${action}`);
+      },
+    });
+  };
+
+  const pollOnce = async (
+    notifyOnNew = true,
+  ): Promise<{
+    servers: number;
+    totalMessages: number;
+    totalApprovals: number;
+  }> => {
+    if (!apiRef || polling) {
+      return {
+        servers: discoverServers().length,
+        totalMessages: [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0),
+        totalApprovals: [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0),
+      };
+    }
+    polling = true;
+
+    try {
+      const servers = discoverServers();
+      lastPollAt = new Date().toISOString();
+
+      for (const srv of servers) {
+        const pollRes = await apiRef.executeTool(
+          srv.pollToolName,
+          { peek: true, limit: 25 },
+          AbortSignal.timeout(10_000),
+        );
+        const items = pollRes.isError ? [] : parsePollInboxOutput(pollRes.content);
+        latestItemsByServer.set(srv.serverName, items);
+
+        let approvals: ATeamPendingApproval[] = [];
+        if (srv.approvalsToolName) {
+          const appRes = await apiRef.executeTool(
+            srv.approvalsToolName,
+            { status: "pending", limit: 20 },
+            AbortSignal.timeout(10_000),
+          );
+          if (!appRes.isError) {
+            approvals = parsePendingApprovalsOutput(appRes.content);
+          }
+        }
+        latestApprovalsByServer.set(srv.serverName, approvals);
+
+        const notifId = `ateam-inbox:${srv.serverName}`;
+        if (items.length === 0 && approvals.length === 0) {
+          apiRef.dismissNotification(notifId);
+        }
+
+        // Deduplicate against previously notified IDs and prune acknowledged IDs
+        const seenDeliveries = seenDeliveryIdsByServer.get(srv.serverName) ?? new Set<string>();
+        const currentDeliveryIds = new Set(items.map((i) => i.deliveryId));
+        for (const oldId of [...seenDeliveries]) {
+          if (!currentDeliveryIds.has(oldId)) {
+            seenDeliveries.delete(oldId);
+          }
+        }
+        const newMessages = items.filter((i) => !seenDeliveries.has(i.deliveryId));
+        for (const m of newMessages) {
+          seenDeliveries.add(m.deliveryId);
+        }
+        seenDeliveryIdsByServer.set(srv.serverName, seenDeliveries);
+
+        const seenApprovals = seenApprovalIdsByServer.get(srv.serverName) ?? new Set<string>();
+        const currentApprovalIds = new Set(approvals.map((a) => a.id));
+        for (const oldId of [...seenApprovals]) {
+          if (!currentApprovalIds.has(oldId)) {
+            seenApprovals.delete(oldId);
+          }
+        }
+        const newApprovals = approvals.filter((a) => !seenApprovals.has(a.id));
+        for (const a of newApprovals) {
+          seenApprovals.add(a.id);
+        }
+        seenApprovalIdsByServer.set(srv.serverName, seenApprovals);
+
+        if (notifyOnNew && (newMessages.length > 0 || newApprovals.length > 0)) {
+          const previewEnParts: string[] = [];
+          const previewZhParts: string[] = [];
+          if (newMessages.length > 0) {
+            const first = newMessages[0];
+            const firstFrom = first?.sender ? `${first.sender}: ` : "";
+            const firstPreview = first ? clipPreview(first.content, 90) : "";
+            previewEnParts.push(
+              `${newMessages.length} new message(s)${firstPreview ? ` — ${firstFrom}${firstPreview}` : ""}`,
+            );
+            previewZhParts.push(
+              `收到 ${newMessages.length} 条新消息${firstPreview ? ` — ${firstFrom}${firstPreview}` : ""}`,
+            );
+          }
+          if (newApprovals.length > 0) {
+            previewEnParts.push(`${newApprovals.length} pending approval(s)`);
+            previewZhParts.push(`${newApprovals.length} 条待审批`);
+          }
+
+          const consumePrompt = `Use ${srv.pollToolName} (with peek: false) to fetch pending ATeam inbox messages${srv.approvalsToolName ? ` and ${srv.approvalsToolName} if needed` : ""}, process them, reply if appropriate, and acknowledge processed deliveries with ${srv.ackToolName ?? "ack_message"}.`;
+
+          apiRef.notify({
+            id: notifId,
+            level: newApprovals.length > 0 ? "warning" : "info",
+            title: srv.serverName,
+            message: `[${srv.serverName}] ${previewEnParts.join(" · ")}`,
+            messageI18n: { zh: `[${srv.serverName}] ${previewZhParts.join(" · ")}` },
+            actions: autoConsume
+              ? undefined
+              : [
+                  {
+                    id: "check",
+                    label: "Open Panel",
+                    labelI18n: { zh: "打开面板" },
+                    kind: "open_panel",
+                    payload: "ateam-inbox",
+                    variant: "secondary",
+                  },
+                  {
+                    id: "handle",
+                    label: "Handle Now",
+                    labelI18n: { zh: "立即处理" },
+                    kind: "prompt",
+                    payload: consumePrompt,
+                    variant: "primary",
+                  },
+                ],
+            autoPrompt: autoConsume ? consumePrompt : undefined,
+            desktopNotify: true,
+          });
+        }
+      }
+
+      syncStatusAndPanel();
+
+      return {
+        servers: servers.length,
+        totalMessages: [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0),
+        totalApprovals: [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0),
+      };
+    } finally {
+      polling = false;
+    }
+  };
+
+  const stopPolling = () => {
+    running = false;
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const startPolling = () => {
+    stopPolling();
+    running = true;
+    timer = setInterval(() => {
+      if (discoverServers().length > 0) {
+        void pollOnce(true).catch(() => {});
+      }
+    }, pollIntervalMs);
+    timer.unref?.();
+    if (discoverServers().length > 0) {
+      void pollOnce(true).catch(() => {});
+    }
+  };
+
+  return {
+    name: "ateam-inbox",
+    version: "1.0.0",
+    description:
+      "Proactively polls connected ATeam MCP inboxes, pushes generic plugin notifications/status pills, and supports optional auto-consumption.",
+
+    setup(api: PluginAPI) {
+      apiRef = api;
+      startPolling();
+
+      unsubscribeMcp = api.onMcpStatusChange(() => {
+        if (running && discoverServers().length > 0) {
+          void pollOnce(true).catch(() => {});
+        }
+      });
+
+      api.registerHooks({
+        onContextBuild() {
+          const lines: string[] = [];
+          for (const [serverName, items] of latestItemsByServer.entries()) {
+            if (items.length === 0) continue;
+            lines.push(`Server \`${serverName}\` (${items.length} unconsumed):`);
+            for (const item of items.slice(0, 6)) {
+              const from = item.sender ? ` from ${item.sender}` : "";
+              const topic = item.topic ? ` [${item.topic}]` : "";
+              lines.push(
+                `- delivery_id=${item.deliveryId}${from}${topic}: ${clipPreview(item.content, 160)}`,
+              );
+            }
+          }
+          if (lines.length === 0) return undefined;
+          return [
+            {
+              text: `# Pending ATeam MCP Inbox Messages\n\nThe background ATeam inbox poller detected unconsumed collaboration messages. Call \`poll_inbox\` to consume and \`ack_message\` once processed:\n\n${lines.join("\n")}`,
+              cacheable: false,
+            },
+          ];
+        },
+      });
+
+      api.registerCommand({
+        name: "ateam",
+        description:
+          "Inspect or control proactive ATeam MCP inbox polling, notifications, and auto-consume",
+        descriptionI18n: {
+          zh: "查看或控制 ATeam MCP 主动消息轮询、提醒与自动消费",
+        },
+        usage: "[status | check | start | stop | interval <sec> | auto <on|off>]",
+        async execute({ controller, args, print }) {
+          const locale = controller.getLocale();
+          const parts = args.trim().split(/\s+/).filter(Boolean);
+          const sub = (parts[0] ?? "status").toLowerCase();
+
+          if (sub === "start") {
+            startPolling();
+            print(
+              pickText(
+                locale,
+                `ATeam inbox polling started (every ${Math.round(pollIntervalMs / 1000)}s).`,
+                `已开启 ATeam 消息主动轮询（每 ${Math.round(pollIntervalMs / 1000)} 秒）。`,
+              ),
+            );
+            return;
+          }
+
+          if (sub === "stop") {
+            stopPolling();
+            print(pickText(locale, "ATeam inbox polling paused.", "已暂停 ATeam 消息主动轮询。"));
+            return;
+          }
+
+          if (sub === "interval") {
+            const sec = Number(parts[1]);
+            if (!Number.isFinite(sec) || sec < 3 || sec > 3600) {
+              print(
+                pickText(
+                  locale,
+                  "Usage: /ateam interval <seconds> (3..3600)",
+                  "用法：/ateam interval <秒数>（3..3600）",
+                ),
+              );
+              return;
+            }
+            pollIntervalMs = Math.round(sec * 1000);
+            if (running) startPolling();
+            print(
+              pickText(
+                locale,
+                `ATeam poll interval set to ${Math.round(sec)}s.`,
+                `ATeam 轮询间隔已设为 ${Math.round(sec)} 秒。`,
+              ),
+            );
+            return;
+          }
+
+          if (sub === "auto") {
+            const mode = parts[1]?.toLowerCase();
+            if (mode === "on" || mode === "true" || mode === "1") {
+              autoConsume = true;
+            } else if (mode === "off" || mode === "false" || mode === "0") {
+              autoConsume = false;
+            } else {
+              autoConsume = !autoConsume;
+            }
+            print(
+              pickText(
+                locale,
+                `ATeam auto-consume when idle: ${autoConsume ? "ON" : "OFF"}.`,
+                `ATeam 空闲自动消费模式：${autoConsume ? "已开启" : "已关闭"}。`,
+              ),
+            );
+            return;
+          }
+
+          if (sub === "check" || sub === "poll" || sub === "inbox") {
+            const res = await pollOnce(false);
+            if (res.servers === 0) {
+              print(
+                pickText(
+                  locale,
+                  "No connected ATeam MCP server exposing `poll_inbox` was found.",
+                  "未检测到包含 `poll_inbox` 工具的已连接 ATeam MCP 服务。",
+                ),
+              );
+              return;
+            }
+            if (res.totalMessages === 0 && res.totalApprovals === 0) {
+              print(
+                pickText(
+                  locale,
+                  `Checked ${res.servers} ATeam server(s): inbox is empty.`,
+                  `已检查 ${res.servers} 个 ATeam 服务：暂无未消费消息或待审批项。`,
+                ),
+              );
+              return;
+            }
+            const out: string[] = [];
+            for (const [serverName, items] of latestItemsByServer.entries()) {
+              if (items.length > 0) {
+                out.push(
+                  pickText(
+                    locale,
+                    `[${serverName}] ${items.length} unconsumed message(s):`,
+                    `[${serverName}] ${items.length} 条未消费消息：`,
+                  ),
+                );
+                for (const item of items) {
+                  const from = item.sender ? `${item.sender}` : "unknown";
+                  const topic = item.topic ? ` (${item.topic})` : "";
+                  out.push(
+                    `  - [${item.deliveryId}] ${from}${topic}: ${clipPreview(item.content, 160)}`,
+                  );
+                }
+              }
+              const apps = latestApprovalsByServer.get(serverName) ?? [];
+              if (apps.length > 0) {
+                out.push(
+                  pickText(
+                    locale,
+                    `[${serverName}] ${apps.length} pending approval(s):`,
+                    `[${serverName}] ${apps.length} 条待审批：`,
+                  ),
+                );
+                for (const app of apps) {
+                  out.push(`  - [${app.id}] ${clipPreview(app.summary, 140)}`);
+                }
+              }
+            }
+            print(out.join("\n"));
+            return;
+          }
+
+          // status
+          const servers = discoverServers();
+          const totalMsg = [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0);
+          const totalApp = [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0);
+          print(
+            pickText(
+              locale,
+              [
+                `ATeam Inbox Plugin: ${running ? "running" : "paused"} (interval: ${Math.round(pollIntervalMs / 1000)}s, auto-consume: ${autoConsume ? "ON" : "OFF"})`,
+                `Detected servers: ${servers.length > 0 ? servers.map((s) => s.serverName).join(", ") : "(none)"}`,
+                `Unconsumed messages: ${totalMsg} · Pending approvals: ${totalApp}`,
+                ...(lastPollAt ? [`Last check: ${lastPollAt}`] : []),
+              ].join("\n"),
+              [
+                `ATeam 消息插件：${running ? "运行中" : "已暂停"}（间隔 ${Math.round(pollIntervalMs / 1000)} 秒，空闲自动消费：${autoConsume ? "开启" : "关闭"}）`,
+                `已识别服务：${servers.length > 0 ? servers.map((s) => s.serverName).join("、") : "（无）"}`,
+                `未消费消息：${totalMsg} 条 · 待审批：${totalApp} 条`,
+                ...(lastPollAt ? [`上次检查：${lastPollAt}`] : []),
+              ].join("\n"),
+            ),
+          );
+        },
+      });
+    },
+
+    teardown() {
+      stopPolling();
+      unsubscribeMcp?.();
+      unsubscribeMcp = null;
+      apiRef?.removeStatusItem("ateam-inbox");
+      apiRef?.removePanel("ateam-inbox");
+      apiRef = null;
+    },
+  };
+}

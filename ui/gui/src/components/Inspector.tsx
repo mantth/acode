@@ -12,6 +12,9 @@ import type {
   AgentMessage,
   GitDiffResponse,
   GuiToolSummary,
+  Locale,
+  PluginAction,
+  PluginPanel,
   SessionRecord,
   TerminalExecResponse,
   TodoItem,
@@ -40,12 +43,14 @@ import {
   PlusIcon,
   RefreshIcon,
   ShieldIcon,
+  SparkleIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
+import { PluginPanelView } from "./PluginPanelView";
 
-type InspectorTab = "overview" | "files" | "diff" | "terminal";
+type InspectorTab = "overview" | "files" | "diff" | "terminal" | `plugin:${string}`;
 
 const INSPECTOR_WIDTH_KEY = "acode-gui-inspector-width";
 const MIN_INSPECTOR_WIDTH = 280;
@@ -87,6 +92,7 @@ interface TerminalEntry extends TerminalExecResponse {
 }
 
 interface InspectorProps {
+  locale: Locale;
   messages: GuiMessages;
   conversationMessages: AgentMessage[];
   session: SessionRecord;
@@ -94,6 +100,12 @@ interface InspectorProps {
   todos: TodoItem[];
   subagents: SessionRecord[];
   tools: GuiToolSummary[];
+  pluginPanels?: PluginPanel[];
+  requestedPluginPanelId?: string | null;
+  onClearRequestedPluginPanel?: () => void;
+  onPluginAction?: (action: PluginAction) => void;
+  onSendText?: (text: string) => void;
+  onRefreshState?: () => void;
   activeWorktree: WorktreeStatusSummary | null;
   temporaryExternalPaths: string[];
   isRunning: boolean;
@@ -114,6 +126,7 @@ function formatFileSize(bytes?: number): string {
 }
 
 export function Inspector({
+  locale,
   messages,
   conversationMessages,
   session,
@@ -121,6 +134,12 @@ export function Inspector({
   todos,
   subagents,
   tools,
+  pluginPanels = [],
+  requestedPluginPanelId,
+  onClearRequestedPluginPanel,
+  onPluginAction,
+  onSendText,
+  onRefreshState,
   activeWorktree,
   temporaryExternalPaths,
   isRunning,
@@ -315,6 +334,28 @@ export function Inspector({
     },
     [session.sessionId],
   );
+
+  const inspectorPluginPanels = useMemo(
+    () => pluginPanels.filter((p) => p.placement === "inspector"),
+    [pluginPanels],
+  );
+
+  useEffect(() => {
+    if (!requestedPluginPanelId) return;
+    if (inspectorPluginPanels.some((p) => p.id === requestedPluginPanelId)) {
+      setTab(`plugin:${requestedPluginPanelId}`);
+      onClearRequestedPluginPanel?.();
+    }
+  }, [requestedPluginPanelId, inspectorPluginPanels, onClearRequestedPluginPanel]);
+
+  useEffect(() => {
+    if (tab.startsWith("plugin:")) {
+      const id = tab.slice("plugin:".length);
+      if (!inspectorPluginPanels.some((p) => p.id === id)) {
+        setTab("overview");
+      }
+    }
+  }, [tab, inspectorPluginPanels]);
 
   useEffect(() => {
     if (tab === "files") {
@@ -535,8 +576,45 @@ export function Inspector({
           >
             <TerminalIcon size={14} />
           </button>
+          {inspectorPluginPanels.map((panel) => {
+            const panelTitle = panel.titleI18n?.[locale] ?? panel.title;
+            const panelTab: InspectorTab = `plugin:${panel.id}`;
+            return (
+              <button
+                key={panel.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === panelTab}
+                title={panelTitle}
+                aria-label={panelTitle}
+                className={`segmented-tab-btn plugin-tab-btn${tab === panelTab ? " active" : ""}`}
+                onClick={() => setTab(panelTab)}
+              >
+                <SparkleIcon size={13} />
+                {panel.badge && <span className="plugin-tab-badge">{panel.badge}</span>}
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      {tab.startsWith("plugin:") &&
+        (() => {
+          const activeId = tab.slice("plugin:".length);
+          const activePanel = inspectorPluginPanels.find((p) => p.id === activeId);
+          if (!activePanel) return null;
+          return (
+            <PluginPanelView
+              panel={activePanel}
+              locale={locale}
+              messages={messages}
+              isRunning={isRunning}
+              onAction={(act) => onPluginAction?.(act)}
+              onSendText={(txt) => onSendText?.(txt)}
+              onStateRefresh={onRefreshState}
+            />
+          );
+        })()}
 
       {tab === "overview" && (
         <div className="inspector-body">

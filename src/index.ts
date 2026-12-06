@@ -279,6 +279,12 @@ export {
   type InstructionFile,
   loadWorkspaceInstructions,
 } from "./memory/workspace-loader.js";
+export {
+  type ATeamInboxItem,
+  type ATeamInboxPluginOptions,
+  type ATeamPendingApproval,
+  createATeamInboxPlugin,
+} from "./plugins/ateam-inbox/index.js";
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
 export type {
@@ -288,8 +294,17 @@ export type {
   ContextSegment,
   FrontendAdapter,
   MCPServerStatus,
+  PluginAction,
   PluginAPI,
   PluginHooks,
+  PluginNotification,
+  PluginNotificationEvent,
+  PluginNotificationInput,
+  PluginPanel,
+  PluginPanelActionRequest,
+  PluginPanelInput,
+  PluginStatusItem,
+  PluginStatusItemInput,
   SlashCommand,
   SlashCommandContext,
 } from "./plugins/types.js";

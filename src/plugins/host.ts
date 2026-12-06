@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentConfig } from "../config/types.js";
@@ -5,23 +6,43 @@ import type {
   AgentMessage,
   ToolApprovalRequest,
   ToolDefinition,
+  ToolExecutionContext,
   ToolResultContentBlock,
 } from "../core/types.js";
 import type { LLMProviderRegistry } from "../llm/registry.js";
 import type { LLMRequest } from "../llm/types.js";
+import type { MCPManager } from "../mcp/manager.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type {
   AgentPlugin,
   BeforeToolCallHookResult,
   ContextSegment,
   FrontendAdapter,
+  MCPServerStatus,
   PluginAPI,
   PluginHooks,
+  PluginNotification,
+  PluginNotificationEvent,
+  PluginNotificationInput,
+  PluginPanel,
+  PluginPanelActionRequest,
+  PluginPanelInput,
+  PluginStatusItem,
+  PluginStatusItemInput,
   SlashCommand,
 } from "./types.js";
 
+export interface PluginHostRuntimeContext {
+  mcpManager?: MCPManager;
+  workspaceId?: string;
+  workspaceRoot?: string;
+  scratchDir?: string;
+}
+
+const MAX_ACTIVE_NOTIFICATIONS = 20;
+
 /**
- * Loads built-in and external plugins, manages registered hooks/commands/frontends,
+ * Loads built-in and external plugins, manages registered hooks/commands/frontends/notifications/status items,
  * and executes lifecycle hooks with error isolation.
  */
 export class PluginHost {
@@ -30,11 +51,21 @@ export class PluginHost {
   private readonly commands = new Map<string, SlashCommand>();
   private readonly frontends = new Map<string, FrontendAdapter>();
   private readonly optionalFactories = new Map<string, () => AgentPlugin>();
+  private readonly notifications = new Map<string, PluginNotification>();
+  private readonly statusItems = new Map<string, PluginStatusItem>();
+  private readonly panels = new Map<
+    string,
+    { panel: PluginPanel; onAction?: (req: PluginPanelActionRequest) => Promise<unknown> | unknown }
+  >();
+  private readonly notificationListeners = new Set<(event: PluginNotificationEvent) => void>();
+  private readonly statusItemListeners = new Set<(items: PluginStatusItem[]) => void>();
+  private readonly panelListeners = new Set<(panels: PluginPanel[]) => void>();
 
   constructor(
     private readonly config: AgentConfig,
     private readonly toolRegistry: ToolRegistry,
     private readonly providerRegistry: LLMProviderRegistry,
+    private readonly runtimeCtx: PluginHostRuntimeContext = {},
   ) {}
 
   registerOptionalPluginFactory(name: string, factory: () => AgentPlugin): void {
@@ -45,7 +76,93 @@ export class PluginHost {
     return [...this.optionalFactories.keys()];
   }
 
-  private createApi(): PluginAPI {
+  subscribeNotifications(listener: (event: PluginNotificationEvent) => void): () => void {
+    this.notificationListeners.add(listener);
+    return () => {
+      this.notificationListeners.delete(listener);
+    };
+  }
+
+  subscribeStatusItems(listener: (items: PluginStatusItem[]) => void): () => void {
+    this.statusItemListeners.add(listener);
+    return () => {
+      this.statusItemListeners.delete(listener);
+    };
+  }
+
+  subscribePanels(listener: (panels: PluginPanel[]) => void): () => void {
+    this.panelListeners.add(listener);
+    return () => {
+      this.panelListeners.delete(listener);
+    };
+  }
+
+  listNotifications(): PluginNotification[] {
+    return [...this.notifications.values()];
+  }
+
+  listStatusItems(): PluginStatusItem[] {
+    return [...this.statusItems.values()];
+  }
+
+  listPanels(): PluginPanel[] {
+    return [...this.panels.values()].map((entry) => entry.panel);
+  }
+
+  async invokePanelAction(
+    panelId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<unknown> {
+    const entry = this.panels.get(panelId);
+    if (!entry) {
+      throw new Error(`Plugin panel "${panelId}" not found.`);
+    }
+    if (!entry.onAction) {
+      throw new Error(`Plugin panel "${panelId}" does not handle interactive actions.`);
+    }
+    return await entry.onAction({ action, payload });
+  }
+
+  dismissNotification(id: string): boolean {
+    if (!this.notifications.delete(id)) return false;
+    this.emitNotificationEvent({ type: "dismiss", id });
+    return true;
+  }
+
+  private emitNotificationEvent(event: PluginNotificationEvent): void {
+    for (const listener of this.notificationListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate notification subscriber errors
+      }
+    }
+  }
+
+  private emitStatusItemsChanged(): void {
+    const items = this.listStatusItems();
+    for (const listener of this.statusItemListeners) {
+      try {
+        listener(items);
+      } catch {
+        // Isolate status subscriber errors
+      }
+    }
+  }
+
+  private emitPanelsChanged(): void {
+    const panels = this.listPanels();
+    for (const listener of this.panelListeners) {
+      try {
+        listener(panels);
+      } catch {
+        // Isolate panel subscriber errors
+      }
+    }
+  }
+
+  private createApi(pluginName: string): PluginAPI {
     return {
       registerTool: (tool: ToolDefinition) => {
         this.toolRegistry.register(tool);
@@ -71,11 +188,88 @@ export class PluginHost {
       registerProvider: (name, provider) => {
         this.providerRegistry.registerProvider(name, provider);
       },
+      notify: (input: PluginNotificationInput): PluginNotification => {
+        const notification: PluginNotification = {
+          id: input.id?.trim() || `pnotif_${randomUUID().slice(0, 10)}`,
+          plugin: pluginName,
+          level: input.level ?? "info",
+          ...(input.title ? { title: input.title } : {}),
+          ...(input.titleI18n ? { titleI18n: input.titleI18n } : {}),
+          message: input.message,
+          ...(input.messageI18n ? { messageI18n: input.messageI18n } : {}),
+          ...(input.actions && input.actions.length > 0 ? { actions: input.actions } : {}),
+          ...(input.autoPrompt ? { autoPrompt: input.autoPrompt } : {}),
+          ...(input.desktopNotify ? { desktopNotify: input.desktopNotify } : {}),
+          timestamp: input.timestamp ?? new Date().toISOString(),
+        };
+        // Re-insert so updated notification moves to latest position and respects cap
+        this.notifications.delete(notification.id);
+        this.notifications.set(notification.id, notification);
+        while (this.notifications.size > MAX_ACTIVE_NOTIFICATIONS) {
+          const oldest = this.notifications.keys().next().value;
+          if (!oldest) break;
+          this.notifications.delete(oldest);
+        }
+        this.emitNotificationEvent({ type: "upsert", notification });
+        return notification;
+      },
+      dismissNotification: (id: string) => this.dismissNotification(id),
+      setStatusItem: (input: PluginStatusItemInput): PluginStatusItem => {
+        const item: PluginStatusItem = {
+          ...input,
+          plugin: pluginName,
+        };
+        this.statusItems.set(item.id, item);
+        this.emitStatusItemsChanged();
+        return item;
+      },
+      removeStatusItem: (id: string): boolean => {
+        if (!this.statusItems.delete(id)) return false;
+        this.emitStatusItemsChanged();
+        return true;
+      },
+      registerPanel: (input: PluginPanelInput): PluginPanel => {
+        const panel: PluginPanel = {
+          id: input.id.trim(),
+          plugin: pluginName,
+          title: input.title,
+          ...(input.titleI18n ? { titleI18n: input.titleI18n } : {}),
+          placement: input.placement ?? "inspector",
+          ...(input.badge !== undefined ? { badge: input.badge } : {}),
+          ...(input.html !== undefined ? { html: input.html } : {}),
+          ...(input.markdown !== undefined ? { markdown: input.markdown } : {}),
+          ...(input.actions && input.actions.length > 0 ? { actions: input.actions } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        this.panels.set(panel.id, { panel, onAction: input.onAction });
+        this.emitPanelsChanged();
+        return panel;
+      },
+      removePanel: (id: string): boolean => {
+        if (!this.panels.delete(id)) return false;
+        this.emitPanelsChanged();
+        return true;
+      },
+      listTools: () => this.toolRegistry.list(),
+      executeTool: async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+        const ctx: ToolExecutionContext = {
+          sessionId: `plugin:${pluginName}`,
+          workspaceId: this.runtimeCtx.workspaceId ?? "default",
+          workspaceRoot: this.runtimeCtx.workspaceRoot ?? process.cwd(),
+          scratchDir: this.runtimeCtx.scratchDir ?? process.cwd(),
+          signal: signal ?? AbortSignal.timeout(15_000),
+        };
+        return await this.toolRegistry.execute(name, args, ctx);
+      },
+      onMcpStatusChange: (listener: (statuses: MCPServerStatus[]) => void) => {
+        if (!this.runtimeCtx.mcpManager) return () => {};
+        return this.runtimeCtx.mcpManager.subscribe(listener);
+      },
     };
   }
 
   async registerPlugin(plugin: AgentPlugin): Promise<void> {
-    const api = this.createApi();
+    const api = this.createApi(plugin.name);
     await plugin.setup(api, this.config);
     this.plugins.push(plugin);
   }
@@ -260,5 +454,8 @@ export class PluginHost {
         // Continue tearing down remaining plugins
       }
     }
+    this.notifications.clear();
+    this.statusItems.clear();
+    this.panels.clear();
   }
 }

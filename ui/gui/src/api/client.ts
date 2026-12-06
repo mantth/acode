@@ -12,6 +12,7 @@ import type {
   MemoryScope,
   PendingApprovalItem,
   PermissionMode,
+  PluginNotificationEvent,
   SessionRecord,
   SlashSuggestionResult,
   TerminalExecResponse,
@@ -62,6 +63,7 @@ export interface StreamHandlers {
   onApprovalRequired?: (item: PendingApprovalItem) => void;
   onApprovalResolved?: (payload: { id: string; decision: ToolApprovalDecision }) => void;
   onStateChanged?: (payload: { reason: string }) => void;
+  onPluginNotification?: (event: PluginNotificationEvent) => void;
   onError?: () => void;
 }
 
@@ -497,6 +499,23 @@ export const guiApi = {
     });
   },
 
+  dismissPluginNotification(id: string): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/plugin-notifications/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  invokePluginPanelAction(
+    panelId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; data: unknown }> {
+    return apiFetch(`/api/plugin-panels/${encodeURIComponent(panelId)}/action`, {
+      method: "POST",
+      body: JSON.stringify({ action, ...(payload ? { payload } : {}) }),
+    });
+  },
+
   listMemories(q?: string): Promise<{ memories: MemoryRecord[] }> {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
@@ -605,6 +624,15 @@ export const guiApi = {
       try {
         const parsed = JSON.parse((ev as MessageEvent<string>).data) as { reason: string };
         handlers.onStateChanged?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    source.addEventListener("plugin_notification", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as PluginNotificationEvent;
+        handlers.onPluginNotification?.(parsed);
       } catch {
         // ignore
       }

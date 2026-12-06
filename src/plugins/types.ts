@@ -10,6 +10,7 @@ import type {
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolDefinition,
+  ToolExecutionResult,
   ToolResultContentBlock,
 } from "../core/types.js";
 import type { Locale } from "../i18n/index.js";
@@ -79,6 +80,114 @@ export interface MCPServerStatus {
   sessionId?: string;
   error?: string;
   lastCheckedAt?: string;
+}
+
+export interface PluginAction {
+  id: string;
+  label: string;
+  labelI18n?: Partial<Record<Locale, string>>;
+  /** Action performed by the frontend when clicked */
+  kind: "prompt" | "command" | "open_panel" | "dismiss";
+  /** Prompt text, slash command, or panel ID depending on kind */
+  payload?: string;
+  variant?: "primary" | "secondary" | "danger";
+}
+
+export interface PluginNotification {
+  /** Stable identifier; re-sending the same ID updates an existing notification in-place */
+  id: string;
+  plugin: string;
+  level: "info" | "success" | "warning" | "error";
+  title?: string;
+  titleI18n?: Partial<Record<Locale, string>>;
+  message: string;
+  messageI18n?: Partial<Record<Locale, string>>;
+  actions?: PluginAction[];
+  /** Optional prompt automatically sent when the active session is idle */
+  autoPrompt?: string;
+  /** Whether to also show a native desktop notification when the GUI window is hidden */
+  desktopNotify?: boolean;
+  timestamp: string;
+}
+
+export interface PluginNotificationInput {
+  id?: string;
+  level?: "info" | "success" | "warning" | "error";
+  title?: string;
+  titleI18n?: Partial<Record<Locale, string>>;
+  message: string;
+  messageI18n?: Partial<Record<Locale, string>>;
+  actions?: PluginAction[];
+  autoPrompt?: string;
+  desktopNotify?: boolean;
+  timestamp?: string;
+}
+
+export type PluginNotificationEvent =
+  | { type: "upsert"; notification: PluginNotification }
+  | { type: "dismiss"; id: string };
+
+export interface PluginStatusItem {
+  id: string;
+  plugin: string;
+  label: string;
+  labelI18n?: Partial<Record<Locale, string>>;
+  tooltip?: string;
+  tooltipI18n?: Partial<Record<Locale, string>>;
+  tone?: "neutral" | "accent" | "success" | "warning" | "danger";
+  action?: {
+    kind: "prompt" | "command" | "open_panel";
+    payload: string;
+  };
+}
+
+export interface PluginStatusItemInput {
+  id: string;
+  label: string;
+  labelI18n?: Partial<Record<Locale, string>>;
+  tooltip?: string;
+  tooltipI18n?: Partial<Record<Locale, string>>;
+  tone?: "neutral" | "accent" | "success" | "warning" | "danger";
+  action?: {
+    kind: "prompt" | "command" | "open_panel";
+    payload: string;
+  };
+}
+
+export interface PluginPanelActionRequest {
+  action: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface PluginPanel {
+  id: string;
+  plugin: string;
+  title: string;
+  titleI18n?: Partial<Record<Locale, string>>;
+  /** Where the panel renders in GUI: right Inspector tab (default) or modal dialog */
+  placement: "inspector" | "modal";
+  /** Optional compact badge (e.g. unread count "3") */
+  badge?: string;
+  /** Optional custom HTML rendered inside a sandboxed iframe (allow-scripts, opaque origin) */
+  html?: string;
+  /** Optional Markdown rendered natively when custom HTML is not needed */
+  markdown?: string;
+  /** Optional declarative actions shown in the panel header */
+  actions?: PluginAction[];
+  updatedAt: string;
+}
+
+export interface PluginPanelInput {
+  id: string;
+  title: string;
+  titleI18n?: Partial<Record<Locale, string>>;
+  placement?: "inspector" | "modal";
+  badge?: string;
+  html?: string;
+  markdown?: string;
+  actions?: PluginAction[];
+  /** Optional server-side callback triggered when the iframe calls window.acodePanel.invoke(action, payload) */
+  onAction?: (req: PluginPanelActionRequest) => Promise<unknown> | unknown;
 }
 
 /**
@@ -159,6 +268,15 @@ export interface AgentController {
   listTools(): ToolDefinition[];
   listMcpServers(): MCPServerStatus[];
   reconnectMcpServer?(name?: string): Promise<MCPServerStatus[]>;
+  listPluginNotifications?(): PluginNotification[];
+  dismissPluginNotification?(id: string): boolean;
+  listPluginStatusItems?(): PluginStatusItem[];
+  listPluginPanels?(): PluginPanel[];
+  invokePluginPanelAction?(
+    panelId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<unknown>;
 
   /** Registers an interactive approval handler (provided by TUI/GUI/Web frontend) */
   setApprovalHandler(
@@ -181,6 +299,28 @@ export interface PluginAPI {
   registerHooks(hooks: PluginHooks): void;
   registerFrontend(adapter: FrontendAdapter): void;
   registerProvider(name: string, provider: LLMProvider): void;
+  /** Push a declarative notification (with optional action buttons) to active frontends */
+  notify(notification: PluginNotificationInput): PluginNotification;
+  /** Dismiss a previously pushed notification by ID */
+  dismissNotification(id: string): boolean;
+  /** Register or update a compact status pill shown in GUI/frontends */
+  setStatusItem(item: PluginStatusItemInput): PluginStatusItem;
+  /** Remove a previously registered status pill by ID */
+  removeStatusItem(id: string): boolean;
+  /** Register or update a declarative UI panel (sandboxed HTML iframe or native Markdown) */
+  registerPanel(panel: PluginPanelInput): PluginPanel;
+  /** Remove a previously registered UI panel by ID */
+  removePanel(id: string): boolean;
+  /** Inspect all currently registered tools (builtin, plugin, and bridged MCP tools) */
+  listTools(): ToolDefinition[];
+  /** Execute a registered tool directly (e.g. for background polling of MCP tools) */
+  executeTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<ToolExecutionResult>;
+  /** Subscribe to MCP server status changes (connect, disconnect, reconnect) */
+  onMcpStatusChange(listener: (statuses: MCPServerStatus[]) => void): () => void;
 }
 
 export interface AgentPlugin {

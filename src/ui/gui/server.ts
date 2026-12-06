@@ -66,7 +66,13 @@ import {
 } from "../../core/worktree.js";
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
-import type { AgentController, MCPServerStatus } from "../../plugins/types.js";
+import type {
+  AgentController,
+  MCPServerStatus,
+  PluginNotification,
+  PluginPanel,
+  PluginStatusItem,
+} from "../../plugins/types.js";
 import type {
   MemoryRecord,
   MemoryScope,
@@ -172,6 +178,9 @@ export interface GuiStateSnapshot {
   activeWorktree: WorktreeStatusSummary | null;
   temporaryExternalPaths: string[];
   contextUsage?: ContextUsageInfo | null;
+  pluginNotifications: PluginNotification[];
+  pluginStatusItems: PluginStatusItem[];
+  pluginPanels: PluginPanel[];
 }
 
 interface PendingApprovalEntry {
@@ -511,6 +520,48 @@ export class GuiServer {
           });
         })
       : () => {};
+    const unsubscribePluginNotifications = isSessionRuntime(controller)
+      ? controller.pluginHost.subscribeNotifications((event) => {
+          // Only broadcast & auto-consume once from the active session slot to avoid duplicates
+          if (this.activeSessionId !== info.sessionId) return;
+          this.broadcastSse("plugin_notification", event);
+          if (
+            event.type === "upsert" &&
+            event.notification.autoPrompt &&
+            !this.isSlotRunning(slot)
+          ) {
+            const promptText = event.notification.autoPrompt;
+            slot.runningPrompt = slot.controller
+              .prompt(promptText)
+              .catch(() => {})
+              .finally(() => {
+                slot.runningPrompt = null;
+                this.broadcastSse("state_changed", {
+                  reason: "plugin_auto_prompt",
+                  sessionId: slot.sessionId,
+                });
+              });
+          }
+        })
+      : () => {};
+    const unsubscribePluginStatus = isSessionRuntime(controller)
+      ? controller.pluginHost.subscribeStatusItems(() => {
+          if (this.activeSessionId !== info.sessionId) return;
+          this.broadcastSse("state_changed", {
+            reason: "plugin_status_changed",
+            sessionId: info.sessionId,
+          });
+        })
+      : () => {};
+    const unsubscribePluginPanels = isSessionRuntime(controller)
+      ? controller.pluginHost.subscribePanels(() => {
+          if (this.activeSessionId !== info.sessionId) return;
+          this.broadcastSse("state_changed", {
+            reason: "plugin_panels_changed",
+            sessionId: info.sessionId,
+          });
+        })
+      : () => {};
 
     const slot: SessionSlot = {
       sessionId: info.sessionId,
@@ -520,6 +571,9 @@ export class GuiServer {
       unsubscribeEventBus: () => {
         unsubscribeEventBus();
         unsubscribeMcp();
+        unsubscribePluginNotifications();
+        unsubscribePluginStatus();
+        unsubscribePluginPanels();
       },
       runningPrompt: null,
     };
@@ -1116,6 +1170,9 @@ export class GuiServer {
         activeWorktree: null,
         temporaryExternalPaths: [],
         contextUsage: null,
+        pluginNotifications: [],
+        pluginStatusItems: [],
+        pluginPanels: [],
       };
     }
 
@@ -1189,6 +1246,9 @@ export class GuiServer {
       activeWorktree,
       temporaryExternalPaths: this.listTemporaryExternalPaths(controller),
       contextUsage: computeContextUsage(controller, session),
+      pluginNotifications: controller.listPluginNotifications?.() ?? [],
+      pluginStatusItems: controller.listPluginStatusItems?.() ?? [],
+      pluginPanels: controller.listPluginPanels?.() ?? [],
     };
   }
 
@@ -2961,6 +3021,45 @@ export class GuiServer {
       }
       this.broadcastSse("state_changed", { reason: "skill_toggled", name, active });
       sendJson(res, 200, { name, active });
+      return;
+    }
+
+    if (pathname.startsWith("/api/plugin-notifications/") && method === "DELETE") {
+      const id = decodeURIComponent(pathname.slice("/api/plugin-notifications/".length));
+      if (!id) throw new HttpError(400, "Missing notification id");
+      const controller = this.getActiveController();
+      const dismissed = controller.dismissPluginNotification?.(id) ?? false;
+      sendJson(res, 200, { ok: true, id, dismissed });
+      return;
+    }
+
+    if (
+      pathname.startsWith("/api/plugin-panels/") &&
+      pathname.endsWith("/action") &&
+      method === "POST"
+    ) {
+      const panelId = decodeURIComponent(
+        pathname.slice("/api/plugin-panels/".length, -"/action".length),
+      );
+      if (!panelId) throw new HttpError(400, "Missing plugin panel id");
+      const body = await readJsonBody(req);
+      const action = typeof body.action === "string" ? body.action.trim() : "";
+      if (!action) throw new HttpError(400, "Panel 'action' is required");
+      const payload =
+        body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+          ? (body.payload as Record<string, unknown>)
+          : undefined;
+      const controller = this.getActiveController();
+      if (!controller.invokePluginPanelAction) {
+        throw new HttpError(400, "Plugin panel actions are not supported by this runtime");
+      }
+      try {
+        const data = await controller.invokePluginPanelAction(panelId, action, payload);
+        this.broadcastSse("state_changed", { reason: "plugin_panel_action", panelId, action });
+        sendJson(res, 200, { ok: true, data });
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+      }
       return;
     }
 

@@ -317,6 +317,9 @@ export interface GuiStateSnapshot {
   activeWorktree: WorktreeStatusSummary | null;
   temporaryExternalPaths?: string[];
   contextUsage?: ContextUsageInfo | null;
+  pluginNotifications?: PluginNotification[];
+  pluginStatusItems?: PluginStatusItem[];
+  pluginPanels?: PluginPanel[];
 }
 
 export interface LiveToolActivity {
@@ -358,6 +361,60 @@ export interface CommandNotice {
   lines: string[];
   createdAt: string;
   status?: "running" | "done" | "error";
+}
+
+export interface PluginAction {
+  id: string;
+  label: string;
+  labelI18n?: Partial<Record<Locale, string>>;
+  kind: "prompt" | "command" | "open_panel" | "dismiss";
+  payload?: string;
+  variant?: "primary" | "secondary" | "danger";
+}
+
+export interface PluginNotification {
+  id: string;
+  plugin: string;
+  level: "info" | "success" | "warning" | "error";
+  title?: string;
+  titleI18n?: Partial<Record<Locale, string>>;
+  message: string;
+  messageI18n?: Partial<Record<Locale, string>>;
+  actions?: PluginAction[];
+  autoPrompt?: string;
+  desktopNotify?: boolean;
+  timestamp: string;
+}
+
+export type PluginNotificationEvent =
+  | { type: "upsert"; notification: PluginNotification }
+  | { type: "dismiss"; id: string };
+
+export interface PluginStatusItem {
+  id: string;
+  plugin: string;
+  label: string;
+  labelI18n?: Partial<Record<Locale, string>>;
+  tooltip?: string;
+  tooltipI18n?: Partial<Record<Locale, string>>;
+  tone?: "neutral" | "accent" | "success" | "warning" | "danger";
+  action?: {
+    kind: "prompt" | "command" | "open_panel";
+    payload: string;
+  };
+}
+
+export interface PluginPanel {
+  id: string;
+  plugin: string;
+  title: string;
+  titleI18n?: Partial<Record<Locale, string>>;
+  placement: "inspector" | "modal";
+  badge?: string;
+  html?: string;
+  markdown?: string;
+  actions?: PluginAction[];
+  updatedAt: string;
 }
 
 export type AgentEvent =

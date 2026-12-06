@@ -19,6 +19,9 @@ import type {
   AgentController,
   FrontendAdapter,
   MCPServerStatus,
+  PluginNotification,
+  PluginPanel,
+  PluginStatusItem,
   SlashCommand,
 } from "../plugins/types.js";
 import type { SkillManager } from "../skills/manager.js";
@@ -116,6 +119,7 @@ export class SessionRuntime implements AgentController {
   private lastObservedInputTokens?: number;
   private readonly unsubscribeTodos: () => void;
   private readonly unsubscribeMcp: () => void;
+  private readonly unsubscribePluginNotifications: () => void;
   private disposed = false;
 
   private constructor(container: RuntimeContainer, session: SessionRecord, ownsContainer: boolean) {
@@ -146,6 +150,17 @@ export class SessionRuntime implements AgentController {
     this.mcpManager = container.mcpManager;
     this.unsubscribeMcp = this.mcpManager.subscribe(() => {
       this.syncMcpToolsFromContainer();
+    });
+    this.unsubscribePluginNotifications = container.pluginHost.subscribeNotifications((ev) => {
+      if (this.disposed || ev.type !== "upsert") return;
+      const n = ev.notification;
+      const localized = n.messageI18n?.[this.activeLocale] ?? n.message;
+      this.eventBus.emit({
+        type: "info",
+        sessionId: this.activeSession.sessionId,
+        message: localized,
+        timestamp: n.timestamp,
+      });
     });
     this.contextBuilder = container.contextBuilder;
     this.compactor = container.compactor;
@@ -678,6 +693,30 @@ export class SessionRuntime implements AgentController {
     return await this.mcpManager.reconnectAll();
   }
 
+  listPluginNotifications(): PluginNotification[] {
+    return this.pluginHost.listNotifications();
+  }
+
+  dismissPluginNotification(id: string): boolean {
+    return this.pluginHost.dismissNotification(id);
+  }
+
+  listPluginStatusItems(): PluginStatusItem[] {
+    return this.pluginHost.listStatusItems();
+  }
+
+  listPluginPanels(): PluginPanel[] {
+    return this.pluginHost.listPanels();
+  }
+
+  async invokePluginPanelAction(
+    panelId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<unknown> {
+    return await this.pluginHost.invokePanelAction(panelId, action, payload);
+  }
+
   private syncMcpToolsFromContainer(): void {
     for (const existing of this.toolRegistry.list()) {
       if (existing.category === "mcp") {
@@ -709,6 +748,7 @@ export class SessionRuntime implements AgentController {
     });
     this.unsubscribeTodos();
     this.unsubscribeMcp();
+    this.unsubscribePluginNotifications();
     this.traceSink?.close();
     this.eventBus.clear();
     if (this.ownsContainer) {

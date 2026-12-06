@@ -7,6 +7,7 @@ import { LLMProviderRegistry } from "../llm/registry.js";
 import { MCPManager } from "../mcp/manager.js";
 import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
+import { createATeamInboxPlugin } from "../plugins/ateam-inbox/index.js";
 import { PluginHost } from "../plugins/host.js";
 import type { AgentPlugin } from "../plugins/types.js";
 import {
@@ -106,10 +107,15 @@ function initCapabilitiesLayer(params: {
   const backgroundProcesses = new BackgroundProcessManager(params.config.sandbox);
   const todos = new TodoManager();
   const providerRegistry = new LLMProviderRegistry(params.config, params.env, params.fetchImpl);
-  const pluginHost = new PluginHost(params.config, toolRegistry, providerRegistry);
   const mcpManager = new MCPManager(toolRegistry);
+  const pluginHost = new PluginHost(params.config, toolRegistry, providerRegistry, {
+    mcpManager,
+    workspaceId: params.workspace.workspaceId,
+    workspaceRoot: params.workspace.workspaceRoot,
+    scratchDir: join(params.workspace.workspaceDataDir, "scratch"),
+  });
 
-  // Register optional bundled plugins (loaded only when listed in config.plugins or CLI --plugin)
+  // Register optional bundled plugins (loaded when listed in config.plugins, CLI --plugin, or auto-detected)
   pluginHost.registerOptionalPluginFactory("web-search", () =>
     createWebSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
@@ -119,6 +125,7 @@ function initCapabilitiesLayer(params: {
   pluginHost.registerOptionalPluginFactory("deepseek-search", () =>
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
+  pluginHost.registerOptionalPluginFactory("ateam-inbox", () => createATeamInboxPlugin());
 
   // Register core workspace tools, background process tools, todo tools, multi-layer memory tools & progressive skill tools
   for (const tool of createBuiltinTools({ sandbox: params.config.sandbox })) {
@@ -184,6 +191,7 @@ function initCapabilitiesLayer(params: {
 async function initExtensionsLayer(params: {
   config: AgentConfig;
   workspace: WorkspaceContext;
+  toolRegistry: ToolRegistry;
   pluginHost: PluginHost;
   mcpManager: MCPManager;
   providerRegistry: LLMProviderRegistry;
@@ -204,6 +212,18 @@ async function initExtensionsLayer(params: {
   if (params.connectMcp !== false && Object.keys(params.config.mcpServers).length > 0) {
     await params.mcpManager.connectAll(params.config.mcpServers);
     params.mcpManager.startHealthCheck();
+
+    // Auto-enable the bundled ateam-inbox plugin when any connected MCP server exposes `poll_inbox`
+    const explicitlyLoaded = params.config.plugins.includes("ateam-inbox");
+    const disabledByEnv = process.env.ACODE_ATEAM_PLUGIN === "0";
+    if (!explicitlyLoaded && !disabledByEnv) {
+      const hasPollInboxTool = params.toolRegistry
+        .list()
+        .some((t) => t.category === "mcp" && /^mcp__.+__poll_inbox$/.test(t.name));
+      if (hasPollInboxTool) {
+        await params.pluginHost.loadExternalPlugin("ateam-inbox", params.workspace.workspaceRoot);
+      }
+    }
   }
 
   const initialProviderCfg = params.config.providers[params.config.defaultProvider];
@@ -283,6 +303,7 @@ export async function createRuntimeContainer(
     await initExtensionsLayer({
       config,
       workspace,
+      toolRegistry,
       pluginHost,
       mcpManager,
       providerRegistry,
