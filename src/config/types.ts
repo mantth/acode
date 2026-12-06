@@ -95,6 +95,12 @@ export const MemoryConfigSchema = z.object({
   autoConsolidate: z.boolean().default(true),
   /** Maximum durable memories saved per compaction consolidation pass */
   maxConsolidateItems: z.number().int().min(0).max(20).default(5),
+  /** Automatically merge, rewrite, and prune outdated/low-value memories when idle or after compaction */
+  autoReorganize: z.boolean().default(true),
+  /** Minimum number of visible memories required before automatic reorganization triggers */
+  reorganizeMinMemories: z.number().int().min(3).max(200).default(20),
+  /** Minimum hours between automatic memory reorganization runs per workspace */
+  reorganizeCooldownHours: z.number().min(0).max(720).default(24),
 });
 export type MemoryConfig = z.infer<typeof MemoryConfigSchema>;
 
@@ -385,6 +391,9 @@ export const AgentConfigSchema = z.object({
     loadWorkspaceInstructions: true,
     autoConsolidate: true,
     maxConsolidateItems: 5,
+    autoReorganize: true,
+    reorganizeMinMemories: 20,
+    reorganizeCooldownHours: 24,
   }),
   permissions: PermissionsConfigSchema.default({
     read: "allow",

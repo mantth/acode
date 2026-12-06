@@ -15,8 +15,9 @@ import type {
 import type { Locale } from "../i18n/index.js";
 import type { ListedModel, LLMProvider, LLMRequest } from "../llm/types.js";
 import type { MemoryManager } from "../memory/manager.js";
+import type { ReorganizeMemoriesResult } from "../memory/reorganizer.js";
 import type { SkillManager } from "../skills/manager.js";
-import type { SessionRecord, WorkspaceRecord } from "../storage/sqlite-store.js";
+import type { MemoryScope, SessionRecord, WorkspaceRecord } from "../storage/sqlite-store.js";
 
 export interface ContextSegment {
   text: string;
@@ -77,6 +78,7 @@ export interface MCPServerStatus {
   toolCount: number;
   sessionId?: string;
   error?: string;
+  lastCheckedAt?: string;
 }
 
 /**
@@ -121,6 +123,7 @@ export interface AgentController {
     summary: string;
     consolidatedMemoryCount?: number;
   }>;
+  reorganizeMemories?(scopes?: MemoryScope[]): Promise<ReorganizeMemoriesResult>;
 
   /** Runtime model, provider, thinking level, permission mode & UI locale switching */
   setModel(provider: string, model: string): void;
@@ -155,6 +158,7 @@ export interface AgentController {
   runCommand(rawLine: string, print: (msg: string) => void): Promise<boolean>;
   listTools(): ToolDefinition[];
   listMcpServers(): MCPServerStatus[];
+  reconnectMcpServer?(name?: string): Promise<MCPServerStatus[]>;
 
   /** Registers an interactive approval handler (provided by TUI/GUI/Web frontend) */
   setApprovalHandler(

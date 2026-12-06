@@ -503,13 +503,24 @@ export class GuiServer {
     const unsubscribeEventBus = controller.eventBus.subscribe((event) => {
       this.broadcastSse("agent_event", event);
     });
+    const unsubscribeMcp = isSessionRuntime(controller)
+      ? controller.mcpManager.subscribe(() => {
+          this.broadcastSse("state_changed", {
+            reason: "mcp_status_changed",
+            sessionId: info.sessionId,
+          });
+        })
+      : () => {};
 
     const slot: SessionSlot = {
       sessionId: info.sessionId,
       workspaceId: info.workspaceId,
       controller,
       owned,
-      unsubscribeEventBus,
+      unsubscribeEventBus: () => {
+        unsubscribeEventBus();
+        unsubscribeMcp();
+      },
       runningPrompt: null,
     };
     this.sessionSlots.set(info.sessionId, slot);
@@ -2953,6 +2964,29 @@ export class GuiServer {
       return;
     }
 
+    if (pathname === "/api/mcp/reconnect" && method === "POST") {
+      const body = await readJsonBody(req);
+      const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      const controller = slot.controller;
+      if (!controller.reconnectMcpServer) {
+        throw new HttpError(400, "MCP reconnect is not supported by this runtime");
+      }
+      try {
+        const mcpServers = await controller.reconnectMcpServer(name);
+        this.broadcastSse("state_changed", {
+          reason: "mcp_reconnected",
+          name: name ?? null,
+          sessionId: slot.sessionId,
+        });
+        sendJson(res, 200, { mcpServers });
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
     if (pathname === "/api/skills/reload" && method === "POST") {
       const controller = this.getActiveController();
       const skills = controller.skills.reload();
@@ -3027,6 +3061,23 @@ export class GuiServer {
       } catch (err) {
         throw new HttpError(400, err instanceof Error ? err.message : String(err));
       }
+      return;
+    }
+
+    if (pathname === "/api/memories/reorganize" && method === "POST") {
+      const body = await readJsonBody(req);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      const controller = slot.controller;
+      if (!controller.reorganizeMemories) {
+        throw new HttpError(400, "Memory reorganization is not supported by this runtime");
+      }
+      const result = await controller.reorganizeMemories();
+      this.broadcastSse("state_changed", {
+        reason: "memories_reorganized",
+        sessionId: slot.sessionId,
+      });
+      sendJson(res, 200, result);
       return;
     }
 

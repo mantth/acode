@@ -117,6 +117,10 @@ interface SidebarProps {
     category?: string;
   }) => Promise<void>;
   onDeleteMemory: (id: string) => void;
+  reorganizingMemories?: boolean;
+  onReorganizeMemories?: () => void;
+  reconnectingMcp?: string | null;
+  onReconnectMcp?: (name?: string) => void;
 }
 
 export function Sidebar({
@@ -146,6 +150,10 @@ export function Sidebar({
   onSearchMemories,
   onSaveMemory,
   onDeleteMemory,
+  reorganizingMemories = false,
+  onReorganizeMemories,
+  reconnectingMcp = null,
+  onReconnectMcp,
 }: SidebarProps) {
   const [tab, setTab] = useState<SidebarTab>("sessions");
   const [customWidth, setCustomWidth] = useState<number | null>(readStoredSidebarWidth);
@@ -840,6 +848,24 @@ export function Sidebar({
                       {t.memoryFilteredCount(filteredMemories.length, memories.length)}
                     </button>
                   )}
+                  {onReorganizeMemories && (
+                    <button
+                      type="button"
+                      className="icon-btn compact-icon-btn"
+                      title={
+                        reorganizingMemories ? t.reorganizingMemories : t.reorganizeMemoriesTitle
+                      }
+                      aria-label={t.reorganizeMemoriesTitle}
+                      disabled={reorganizingMemories || memories.length < 2}
+                      onClick={onReorganizeMemories}
+                    >
+                      {reorganizingMemories ? (
+                        <RefreshIcon size={13} className="spin-icon" />
+                      ) : (
+                        <SparkleIcon size={13} />
+                      )}
+                    </button>
+                  )}
                 </div>
 
                 <div className="memory-form">
@@ -914,25 +940,63 @@ export function Sidebar({
           <>
             <div className="sidebar-toolbar">
               <span className="sidebar-count">{t.serversCount(mcpServers.length)}</span>
+              {onReconnectMcp && mcpServers.length > 0 && (
+                <button
+                  type="button"
+                  className="icon-btn compact-icon-btn"
+                  title={reconnectingMcp === "__all__" ? t.mcpReconnecting : t.mcpReconnectAllTitle}
+                  aria-label={t.mcpReconnectAllTitle}
+                  disabled={Boolean(reconnectingMcp)}
+                  onClick={() => onReconnectMcp()}
+                >
+                  <RefreshIcon
+                    size={13}
+                    className={reconnectingMcp === "__all__" ? "spin-icon" : undefined}
+                  />
+                </button>
+              )}
             </div>
             {mcpServers.length === 0 ? (
               <div className="empty-hint">{t.noMcpServers}</div>
             ) : (
-              mcpServers.map((srv) => (
-                <div key={srv.name} className="sidebar-card">
-                  <div className="sidebar-card-head">
-                    <span className="sidebar-card-title">{srv.name}</span>
-                    <span className={`pill ${srv.connected ? "success" : "danger"}`}>
-                      {srv.connected ? t.mcpConnected : t.mcpError}
-                    </span>
+              mcpServers.map((srv) => {
+                const isReconnectingThis =
+                  reconnectingMcp === srv.name || reconnectingMcp === "__all__";
+                return (
+                  <div key={srv.name} className="sidebar-card">
+                    <div className="sidebar-card-head">
+                      <span className="sidebar-card-title">{srv.name}</span>
+                      <div className="sidebar-toolbar-actions">
+                        <span className={`pill ${srv.connected ? "success" : "danger"}`}>
+                          {srv.connected ? t.mcpConnected : t.mcpError}
+                        </span>
+                        {onReconnectMcp && (
+                          <button
+                            type="button"
+                            className="icon-btn compact-icon-btn"
+                            title={
+                              isReconnectingThis ? t.mcpReconnecting : t.mcpReconnectServerTitle
+                            }
+                            aria-label={t.mcpReconnectServerTitle}
+                            disabled={Boolean(reconnectingMcp)}
+                            onClick={() => onReconnectMcp(srv.name)}
+                          >
+                            <RefreshIcon
+                              size={12}
+                              className={isReconnectingThis ? "spin-icon" : undefined}
+                            />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="sidebar-row-meta">
+                      <span className="pill">{srv.transport}</span>
+                      <span>{t.toolsCount(srv.toolCount)}</span>
+                    </div>
+                    {srv.error && <div className="sidebar-card-desc">{srv.error}</div>}
                   </div>
-                  <div className="sidebar-row-meta">
-                    <span className="pill">{srv.transport}</span>
-                    <span>{t.toolsCount(srv.toolCount)}</span>
-                  </div>
-                  {srv.error && <div className="sidebar-card-desc">{srv.error}</div>}
-                </div>
-              ))
+                );
+              })
             )}
           </>
         )}

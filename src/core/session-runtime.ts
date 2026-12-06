@@ -9,6 +9,11 @@ import type { LLMProviderRegistry } from "../llm/registry.js";
 import type { ListedModel } from "../llm/types.js";
 import type { MCPManager } from "../mcp/manager.js";
 import type { MemoryManager } from "../memory/manager.js";
+import {
+  MemoryReorganizer,
+  type ReorganizeMemoriesResult,
+  shouldAutoReorganize,
+} from "../memory/reorganizer.js";
 import type { PluginHost } from "../plugins/host.js";
 import type {
   AgentController,
@@ -18,7 +23,12 @@ import type {
 } from "../plugins/types.js";
 import type { SkillManager } from "../skills/manager.js";
 import type { SessionRepository } from "../storage/session-repo.js";
-import type { SessionRecord, SqliteStore, WorkspaceRecord } from "../storage/sqlite-store.js";
+import type {
+  MemoryScope,
+  SessionRecord,
+  SqliteStore,
+  WorkspaceRecord,
+} from "../storage/sqlite-store.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { AgentLoop } from "./agent-loop.js";
 import { CheckpointManager, type CheckpointSummary, type UndoResult } from "./checkpoint.js";
@@ -65,6 +75,8 @@ export interface FromContainerOptions {
   ownsContainer?: boolean;
 }
 
+const inFlightReorganizeWorkspaces = new Set<string>();
+
 /**
  * Slim per-session state machine & AgentController facade backed by a modular RuntimeContainer.
  * Supports standalone creation (`SessionRuntime.create`) as well as multi-session hosts sharing
@@ -90,6 +102,7 @@ export class SessionRuntime implements AgentController {
   readonly authorizer: ToolAuthorizer;
   readonly checkpoints = new CheckpointManager();
   readonly subAgentManager: SubAgentManager;
+  private readonly memoryReorganizer = new MemoryReorganizer();
   /** Durable event trace for measuring agent behaviour (null when tracing is disabled) */
   readonly traceSink: TraceSink | null;
 
@@ -102,6 +115,7 @@ export class SessionRuntime implements AgentController {
   private activeLoop: AgentLoop;
   private lastObservedInputTokens?: number;
   private readonly unsubscribeTodos: () => void;
+  private readonly unsubscribeMcp: () => void;
   private disposed = false;
 
   private constructor(container: RuntimeContainer, session: SessionRecord, ownsContainer: boolean) {
@@ -130,6 +144,9 @@ export class SessionRuntime implements AgentController {
     this.providerRegistry = container.providerRegistry;
     this.pluginHost = container.pluginHost;
     this.mcpManager = container.mcpManager;
+    this.unsubscribeMcp = this.mcpManager.subscribe(() => {
+      this.syncMcpToolsFromContainer();
+    });
     this.contextBuilder = container.contextBuilder;
     this.compactor = container.compactor;
     this.requestPipeline = container.requestPipeline;
@@ -275,6 +292,7 @@ export class SessionRuntime implements AgentController {
     } finally {
       this.checkpoints.endTurn(sid);
       this.activeSession = this.getSessionInfo();
+      this.maybeAutoReorganizeMemories();
     }
   }
 
@@ -450,12 +468,68 @@ export class SessionRuntime implements AgentController {
       timestamp: new Date().toISOString(),
     });
 
+    this.maybeAutoReorganizeMemories();
+
     return {
       compacted: result.compacted,
       compactedEntryCount: result.compactedEntryCount,
       summary: result.summary,
       consolidatedMemoryCount: result.consolidatedMemories.length,
     };
+  }
+
+  async reorganizeMemories(scopes?: MemoryScope[]): Promise<ReorganizeMemoriesResult> {
+    const workspaceId = this.workspace.workspaceId;
+    const sessionId = this.activeSession.sessionId;
+    const provider = this.providerRegistry.get(this.activeProviderName);
+    inFlightReorganizeWorkspaces.add(workspaceId);
+    try {
+      return await this.memoryReorganizer.reorganize({
+        provider,
+        model: this.activeModel,
+        memoryManager: this.memory,
+        scopeCtx: { workspaceId, sessionId },
+        scopes,
+      });
+    } finally {
+      inFlightReorganizeWorkspaces.delete(workspaceId);
+    }
+  }
+
+  private maybeAutoReorganizeMemories(): void {
+    if (this.disposed) return;
+    const workspaceId = this.workspace.workspaceId;
+    if (inFlightReorganizeWorkspaces.has(workspaceId)) return;
+    const scopeCtx = { workspaceId, sessionId: this.activeSession.sessionId };
+    if (
+      !shouldAutoReorganize({
+        memoryConfig: this.config.memory,
+        memoryManager: this.memory,
+        scopeCtx,
+      })
+    ) {
+      return;
+    }
+    inFlightReorganizeWorkspaces.add(workspaceId);
+    void this.reorganizeMemories(["session", "workspace"])
+      .then((res) => {
+        if (this.disposed) return;
+        if (res.mergedCount > 0 || res.updatedCount > 0 || res.deletedCount > 0) {
+          this.eventBus.emit({
+            type: "info",
+            sessionId: this.activeSession.sessionId,
+            message: pickText(
+              this.activeLocale,
+              `Auto-reorganized memories: ${res.mergedCount} merged, ${res.updatedCount} updated, ${res.deletedCount} removed.`,
+              `已自动重整记忆：合并 ${res.mergedCount} 组，更新 ${res.updatedCount} 条，清理 ${res.deletedCount} 条。`,
+            ),
+            timestamp: new Date().toISOString(),
+          });
+        }
+      })
+      .catch(() => {
+        // Background maintenance is strictly best-effort
+      });
   }
 
   setModel(provider: string, model: string): void {
@@ -595,6 +669,28 @@ export class SessionRuntime implements AgentController {
     return this.mcpManager.listStatus();
   }
 
+  async reconnectMcpServer(name?: string): Promise<MCPServerStatus[]> {
+    const trimmed = name?.trim();
+    if (trimmed) {
+      await this.mcpManager.reconnectServer(trimmed);
+      return this.mcpManager.listStatus();
+    }
+    return await this.mcpManager.reconnectAll();
+  }
+
+  private syncMcpToolsFromContainer(): void {
+    for (const existing of this.toolRegistry.list()) {
+      if (existing.category === "mcp") {
+        this.toolRegistry.unregister(existing.name);
+      }
+    }
+    for (const tool of this.container.toolRegistry.list()) {
+      if (tool.category === "mcp") {
+        this.toolRegistry.register(tool);
+      }
+    }
+  }
+
   getFrontend(name?: string): FrontendAdapter | undefined {
     return this.pluginHost.getFrontend(name ?? this.config.frontend);
   }
@@ -612,6 +708,7 @@ export class SessionRuntime implements AgentController {
       workspaceId: this.workspace.workspaceId,
     });
     this.unsubscribeTodos();
+    this.unsubscribeMcp();
     this.traceSink?.close();
     this.eventBus.clear();
     if (this.ownsContainer) {

@@ -107,6 +107,8 @@ export function App() {
 
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const [reorganizingMemories, setReorganizingMemories] = useState(false);
+  const [reconnectingMcp, setReconnectingMcp] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const activeSessionIdRef = useRef<string>("");
@@ -804,6 +806,20 @@ export function App() {
     }
   };
 
+  const handleReconnectMcp = async (name?: string) => {
+    const key = name ?? "__all__";
+    if (reconnectingMcp) return;
+    setReconnectingMcp(key);
+    try {
+      await guiApi.reconnectMcp(name, activeSessionId || undefined);
+      await refreshState();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReconnectingMcp(null);
+    }
+  };
+
   const handleSearchMemories = async (q: string) => {
     try {
       const res = await guiApi.listMemories(q.trim() || undefined);
@@ -828,6 +844,46 @@ export function App() {
       await refreshState();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleReorganizeMemories = async () => {
+    if (reorganizingMemories) return;
+    setReorganizingMemories(true);
+    const noticeId = `mem-groom-${Date.now()}`;
+    setNotices((prev) => [
+      ...prev,
+      {
+        id: noticeId,
+        command: "/memory groom",
+        lines: [uiMessages.sidebar.reorganizingMemories],
+        createdAt: new Date().toISOString(),
+        status: "running",
+      },
+    ]);
+    try {
+      const res = await guiApi.reorganizeMemories(activeSessionId || undefined);
+      const summaryLine =
+        res.mergedCount > 0 || res.updatedCount > 0 || res.deletedCount > 0
+          ? uiMessages.sidebar.reorganizedMemoriesSummary(
+              res.inspectedCount,
+              res.mergedCount,
+              res.updatedCount,
+              res.deletedCount,
+            )
+          : uiMessages.sidebar.reorganizedMemoriesClean(res.inspectedCount);
+      setNotices((prev) =>
+        prev.map((n) => (n.id === noticeId ? { ...n, status: "done", lines: [summaryLine] } : n)),
+      );
+      await refreshState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setNotices((prev) =>
+        prev.map((n) => (n.id === noticeId ? { ...n, status: "error", lines: [msg] } : n)),
+      );
+      setErrorBanner(msg);
+    } finally {
+      setReorganizingMemories(false);
     }
   };
 
@@ -1156,6 +1212,10 @@ export function App() {
               onSearchMemories={(q) => void handleSearchMemories(q)}
               onSaveMemory={handleSaveMemory}
               onDeleteMemory={(id) => void handleDeleteMemory(id)}
+              reorganizingMemories={reorganizingMemories}
+              onReorganizeMemories={() => void handleReorganizeMemories()}
+              reconnectingMcp={reconnectingMcp}
+              onReconnectMcp={(name) => void handleReconnectMcp(name)}
             />
           )}
 

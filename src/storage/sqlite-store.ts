@@ -42,6 +42,8 @@ export interface MemoryRecord {
   tags: string[];
   content: string;
   importance: number;
+  recallCount?: number;
+  lastRecalledAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -250,9 +252,26 @@ export class SqliteStore {
         PRIMARY KEY (message_id, session_id),
         FOREIGN KEY (message_id) REFERENCES session_messages(id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS memory_maintenance (
+        workspace_id TEXT PRIMARY KEY,
+        last_reorganized_at TEXT NOT NULL
+      );
     `);
 
     this.ensureSessionLineageColumns();
+    this.ensureMemoryLifecycleColumns();
+  }
+
+  private ensureMemoryLifecycleColumns(): void {
+    const cols = this.db.prepare(`PRAGMA table_info(memories)`).all() as Array<{ name: string }>;
+    const existing = new Set(cols.map((c) => c.name));
+    if (!existing.has("recall_count")) {
+      this.db.exec(`ALTER TABLE memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0`);
+    }
+    if (!existing.has("last_recalled_at")) {
+      this.db.exec(`ALTER TABLE memories ADD COLUMN last_recalled_at TEXT`);
+    }
   }
 
   private ensureSessionLineageColumns(): void {
@@ -318,6 +337,7 @@ export class SqliteStore {
     try {
       this.db.prepare(`DELETE FROM messages_index WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM memories WHERE workspace_id = ?`).run(workspaceId);
+      this.db.prepare(`DELETE FROM memory_maintenance WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM usage_ledger WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM session_messages WHERE workspace_id = ?`).run(workspaceId);
       this.db.prepare(`DELETE FROM sessions WHERE workspace_id = ?`).run(workspaceId);
@@ -623,6 +643,95 @@ export class SqliteStore {
     };
   }
 
+  updateMemory(
+    id: string,
+    patch: {
+      content?: string;
+      category?: string;
+      tags?: string[];
+      importance?: number;
+    },
+    workspaceId: string,
+    sessionId: string,
+  ): MemoryRecord | null {
+    const existingRow = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE id = ?
+           AND (
+             scope = 'global'
+             OR (scope = 'workspace' AND workspace_id = ?)
+             OR (scope = 'session' AND workspace_id = ? AND session_id = ?)
+           )`,
+      )
+      .get(id, workspaceId, workspaceId, sessionId) as Record<string, unknown> | undefined;
+
+    if (!existingRow) return null;
+    const current = this.mapMemoryRow(existingRow);
+    const nextContent =
+      patch.content !== undefined && patch.content.trim().length > 0
+        ? patch.content.trim()
+        : current.content;
+    const nextCategory =
+      patch.category !== undefined && patch.category.trim().length > 0
+        ? patch.category.trim()
+        : current.category;
+    const nextTags = patch.tags !== undefined ? patch.tags : current.tags;
+    const nextImportance =
+      patch.importance !== undefined
+        ? Math.min(5, Math.max(1, Math.round(patch.importance)))
+        : current.importance;
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE memories
+         SET content = ?, category = ?, tags = ?, importance = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nextContent, nextCategory, JSON.stringify(nextTags), nextImportance, now, id);
+
+    return {
+      ...current,
+      content: nextContent,
+      category: nextCategory,
+      tags: nextTags,
+      importance: nextImportance,
+      updatedAt: now,
+    };
+  }
+
+  touchMemoriesRecalled(ids: string[]): void {
+    if (ids.length === 0) return;
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `UPDATE memories
+       SET recall_count = COALESCE(recall_count, 0) + 1,
+           last_recalled_at = ?
+       WHERE id = ?`,
+    );
+    for (const id of ids) {
+      if (id) stmt.run(now, id);
+    }
+  }
+
+  getLastMemoryReorganizedAt(workspaceId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT last_reorganized_at FROM memory_maintenance WHERE workspace_id = ?`)
+      .get(workspaceId) as { last_reorganized_at?: string } | undefined;
+    return row?.last_reorganized_at ? String(row.last_reorganized_at) : null;
+  }
+
+  setLastMemoryReorganizedAt(workspaceId: string, timestamp = new Date().toISOString()): void {
+    this.db
+      .prepare(
+        `INSERT INTO memory_maintenance (workspace_id, last_reorganized_at)
+         VALUES (?, ?)
+         ON CONFLICT(workspace_id) DO UPDATE SET last_reorganized_at = excluded.last_reorganized_at`,
+      )
+      .run(workspaceId, timestamp);
+  }
+
   deleteMemory(id: string, workspaceId: string, sessionId: string): boolean {
     // Only allow deleting memories visible to this session (global, own workspace, or own session)
     const result = this.db
@@ -890,6 +999,8 @@ export class SqliteStore {
       tags,
       content: String(row.content),
       importance: Number(row.importance ?? 3),
+      recallCount: Number(row.recall_count ?? 0),
+      lastRecalledAt: row.last_recalled_at ? String(row.last_recalled_at) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };

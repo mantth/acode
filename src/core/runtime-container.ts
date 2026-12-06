@@ -203,6 +203,7 @@ async function initExtensionsLayer(params: {
 
   if (params.connectMcp !== false && Object.keys(params.config.mcpServers).length > 0) {
     await params.mcpManager.connectAll(params.config.mcpServers);
+    params.mcpManager.startHealthCheck();
   }
 
   const initialProviderCfg = params.config.providers[params.config.defaultProvider];

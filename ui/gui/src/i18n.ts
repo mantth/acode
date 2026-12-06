@@ -122,10 +122,22 @@ export interface GuiMessages {
     memoryFilterEmpty: string;
     memoryFilterReset: string;
     memoryFilteredCount: (shown: number, total: number) => string;
+    reorganizeMemoriesTitle: string;
+    reorganizingMemories: string;
+    reorganizedMemoriesSummary: (
+      inspected: number,
+      merged: number,
+      updated: number,
+      deleted: number,
+    ) => string;
+    reorganizedMemoriesClean: (inspected: number) => string;
     serversCount: (n: number) => string;
     noMcpServers: string;
     mcpConnected: string;
     mcpError: string;
+    mcpReconnectAllTitle: string;
+    mcpReconnectServerTitle: string;
+    mcpReconnecting: string;
     toolsCount: (n: number) => string;
   };
   messageList: {
@@ -384,10 +396,19 @@ const EN_MESSAGES: GuiMessages = {
     memoryFilterEmpty: "No memories match the selected filter.",
     memoryFilterReset: "Reset",
     memoryFilteredCount: (shown, total) => `${shown} / ${total}`,
+    reorganizeMemoriesTitle: "Reorganize & prune memories (merge duplicates, remove outdated)",
+    reorganizingMemories: "Reorganizing memories...",
+    reorganizedMemoriesSummary: (inspected, merged, updated, deleted) =>
+      `Reorganized ${inspected} memories: ${merged} merged, ${updated} updated, ${deleted} removed.`,
+    reorganizedMemoriesClean: (inspected) =>
+      `Inspected ${inspected} memories — already clean, no changes needed.`,
     serversCount: (n) => `${n} servers`,
     noMcpServers: "No MCP servers configured.",
     mcpConnected: "Connected",
     mcpError: "Error",
+    mcpReconnectAllTitle: "Reconnect / refresh all MCP servers",
+    mcpReconnectServerTitle: "Reconnect / refresh this MCP server",
+    mcpReconnecting: "Reconnecting...",
     toolsCount: (n) => `${n} tools`,
   },
   messageList: {
@@ -687,10 +708,19 @@ const ZH_MESSAGES: GuiMessages = {
     memoryFilterEmpty: "当前筛选条件下没有匹配的记忆。",
     memoryFilterReset: "重置",
     memoryFilteredCount: (shown, total) => `${shown} / ${total}`,
+    reorganizeMemoriesTitle: "智能重整记忆（合并碎片、重写陈旧、清理无价值条目）",
+    reorganizingMemories: "正在重整记忆，请稍候...",
+    reorganizedMemoriesSummary: (inspected, merged, updated, deleted) =>
+      `已重整 ${inspected} 条记忆：合并 ${merged} 组，更新 ${updated} 条，清理 ${deleted} 条。`,
+    reorganizedMemoriesClean: (inspected) =>
+      `已检查 ${inspected} 条记忆，当前已足够整洁，无需调整。`,
     serversCount: (n) => `${n} 个服务`,
     noMcpServers: "暂未配置 MCP 服务。",
     mcpConnected: "已连接",
     mcpError: "异常",
+    mcpReconnectAllTitle: "重连 / 刷新全部 MCP 服务",
+    mcpReconnectServerTitle: "重连 / 刷新此 MCP 服务",
+    mcpReconnecting: "重连中...",
     toolsCount: (n) => `${n} 个工具`,
   },
   messageList: {

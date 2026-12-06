@@ -1321,6 +1321,60 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       <label className="settings-checkbox">
                         <input
                           type="checkbox"
+                          checked={asBoolean(memoryMerged.autoReorganize, true)}
+                          onChange={(e) =>
+                            setSectionField("memory", "autoReorganize", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "空闲/压缩后自动重整与清理过期记忆 (autoReorganize)"
+                            : "Auto Reorganize & Prune Memories"}
+                        </span>
+                      </label>
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "自动重整触发条数阈值 (reorganizeMinMemories)"
+                            : "Auto-Reorganize Min Memories"}
+                        </span>
+                        <input
+                          type="number"
+                          min={3}
+                          max={200}
+                          value={asNumber(memoryMerged.reorganizeMinMemories, 20)}
+                          onChange={(e) =>
+                            setSectionField(
+                              "memory",
+                              "reorganizeMinMemories",
+                              Number(e.target.value) || 20,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "自动重整冷却时间（小时，reorganizeCooldownHours）"
+                            : "Auto-Reorganize Cooldown (hours)"}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={asNumber(memoryMerged.reorganizeCooldownHours, 24)}
+                          onChange={(e) =>
+                            setSectionField(
+                              "memory",
+                              "reorganizeCooldownHours",
+                              Math.max(0, Number(e.target.value) || 0),
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
                           checked={asBoolean(memoryMerged.loadWorkspaceInstructions, true)}
                           onChange={(e) =>
                             setSectionField("memory", "loadWorkspaceInstructions", e.target.checked)

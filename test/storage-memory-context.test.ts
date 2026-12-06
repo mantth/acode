@@ -375,6 +375,9 @@ describe("Storage (JSONL + SQLite), Session Isolation, Multi-Layer Memory & Cont
           loadWorkspaceInstructions: true,
           autoConsolidate: true,
           maxConsolidateItems: 5,
+          autoReorganize: false,
+          reorganizeMinMemories: 20,
+          reorganizeCooldownHours: 24,
         },
       },
     });

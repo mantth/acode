@@ -265,6 +265,14 @@ export {
   parseConsolidatedMemoriesResponse,
 } from "./memory/consolidator.js";
 export { MemoryManager, type MemorySessionScope, type SaveMemoryInput } from "./memory/manager.js";
+export {
+  MemoryReorganizer,
+  type ParsedReorganizePlan,
+  parseReorganizeResponse,
+  type ReorganizeMemoriesOptions,
+  type ReorganizeMemoriesResult,
+  shouldAutoReorganize,
+} from "./memory/reorganizer.js";
 export { createMemoryTools } from "./memory/tools.js";
 export {
   formatWorkspaceInstructions,

@@ -63,8 +63,29 @@ export class MemoryManager {
     });
   }
 
+  update(
+    id: string,
+    patch: {
+      content?: string;
+      category?: string;
+      tags?: string[];
+      importance?: number;
+    },
+    ctx: MemorySessionScope,
+  ): MemoryRecord | null {
+    return this.sqlite.updateMemory(id, patch, ctx.workspaceId, ctx.sessionId);
+  }
+
   delete(id: string, ctx: MemorySessionScope): boolean {
     return this.sqlite.deleteMemory(id, ctx.workspaceId, ctx.sessionId);
+  }
+
+  getLastReorganizedAt(workspaceId: string): string | null {
+    return this.sqlite.getLastMemoryReorganizedAt(workspaceId);
+  }
+
+  markReorganized(workspaceId: string, timestamp?: string): void {
+    this.sqlite.setLastMemoryReorganizedAt(workspaceId, timestamp);
   }
 
   /**
@@ -96,7 +117,11 @@ export class MemoryManager {
       }
     }
 
-    return [...results.values()].slice(0, limit);
+    const selected = [...results.values()].slice(0, limit);
+    if (selected.length > 0) {
+      this.sqlite.touchMemoriesRecalled(selected.map((m) => m.id));
+    }
+    return selected;
   }
 
   formatRecalledMemories(memories: MemoryRecord[]): string | null {

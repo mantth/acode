@@ -10,7 +10,13 @@ interface ManagedServer {
   connection: ConnectedMCPClient | null;
   toolNames: string[];
   error?: string;
+  lastCheckedAt?: string;
 }
+
+export type MCPStatusListener = (statuses: MCPServerStatus[]) => void;
+
+const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 30_000;
+const PROBE_TIMEOUT_MS = 8_000;
 
 function sanitizeIdentifier(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -54,10 +60,33 @@ function formatMcpCallResult(result: {
  */
 export class MCPManager {
   private readonly servers = new Map<string, ManagedServer>();
+  private readonly listeners = new Set<MCPStatusListener>();
+  private serverConfigs: Record<string, MCPServerConfig> = {};
+  private healthTimer: ReturnType<typeof setInterval> | null = null;
+  private probing = false;
 
   constructor(private readonly toolRegistry: ToolRegistry) {}
 
+  subscribe(listener: MCPStatusListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notifyListeners(): void {
+    const snapshot = this.listStatus();
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Listener errors must never disrupt MCP management
+      }
+    }
+  }
+
   async connectAll(serverConfigs: Record<string, MCPServerConfig>): Promise<MCPServerStatus[]> {
+    this.serverConfigs = { ...serverConfigs };
     const entries = Object.entries(serverConfigs);
     await Promise.all(
       entries.map(async ([name, cfg]) => {
@@ -130,10 +159,132 @@ export class MCPManager {
         managed.toolNames.push(bridgedName);
       }
 
+      managed.lastCheckedAt = new Date().toISOString();
+      this.notifyListeners();
       return this.toStatus(managed);
     } catch (err) {
       managed.error = err instanceof Error ? err.message : String(err);
+      managed.lastCheckedAt = new Date().toISOString();
+      this.notifyListeners();
       throw err;
+    }
+  }
+
+  async reconnectServer(name: string): Promise<MCPServerStatus> {
+    const cfg = this.servers.get(name)?.config ?? this.serverConfigs[name];
+    if (!cfg) {
+      throw new Error(`MCP server "${name}" is not configured.`);
+    }
+    try {
+      return await this.connectServer(name, cfg);
+    } catch {
+      const managed = this.servers.get(name);
+      if (managed) return this.toStatus(managed);
+      return {
+        name,
+        transport: cfg.transport,
+        connected: false,
+        toolCount: 0,
+        error: "Failed to reconnect",
+        lastCheckedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  async reconnectAll(): Promise<MCPServerStatus[]> {
+    const names = new Set<string>([...this.servers.keys(), ...Object.keys(this.serverConfigs)]);
+    await Promise.all(
+      [...names].map(async (name) => {
+        const cfg = this.servers.get(name)?.config ?? this.serverConfigs[name];
+        if (!cfg || !cfg.enabled) return;
+        await this.reconnectServer(name);
+      }),
+    );
+    return this.listStatus();
+  }
+
+  async probeServer(
+    name: string,
+    options?: { autoReconnect?: boolean },
+  ): Promise<MCPServerStatus | null> {
+    const managed = this.servers.get(name);
+    if (!managed) return null;
+    if (!managed.config.enabled) return this.toStatus(managed);
+
+    const autoReconnect = options?.autoReconnect ?? true;
+
+    if (!managed.connection) {
+      if (autoReconnect) {
+        return await this.reconnectServer(name);
+      }
+      managed.lastCheckedAt = new Date().toISOString();
+      return this.toStatus(managed);
+    }
+
+    const timeout = Math.min(managed.config.timeoutMs, PROBE_TIMEOUT_MS);
+    try {
+      await managed.connection.client.ping({ timeout });
+      managed.error = undefined;
+      managed.lastCheckedAt = new Date().toISOString();
+      return this.toStatus(managed);
+    } catch (pingErr) {
+      // Some legacy MCP servers do not implement ping (-32601); fall back to listTools()
+      const msg = pingErr instanceof Error ? pingErr.message : String(pingErr);
+      if (msg.includes("-32601") || /method not found/i.test(msg)) {
+        try {
+          await managed.connection.client.listTools(undefined, { timeout });
+          managed.error = undefined;
+          managed.lastCheckedAt = new Date().toISOString();
+          return this.toStatus(managed);
+        } catch (listErr) {
+          managed.error = listErr instanceof Error ? listErr.message : String(listErr);
+        }
+      } else {
+        managed.error = msg;
+      }
+
+      // Mark disconnected & clean up dead tools
+      for (const toolName of managed.toolNames) {
+        this.toolRegistry.unregister(toolName);
+      }
+      managed.toolNames = [];
+      await managed.connection.client.close().catch(() => {});
+      managed.connection = null;
+      managed.lastCheckedAt = new Date().toISOString();
+      this.notifyListeners();
+
+      if (autoReconnect) {
+        return await this.reconnectServer(name);
+      }
+      return this.toStatus(managed);
+    }
+  }
+
+  async probeAll(options?: { autoReconnect?: boolean }): Promise<MCPServerStatus[]> {
+    if (this.probing) return this.listStatus();
+    this.probing = true;
+    try {
+      const names = [...this.servers.keys()];
+      await Promise.all(names.map((name) => this.probeServer(name, options)));
+      return this.listStatus();
+    } finally {
+      this.probing = false;
+    }
+  }
+
+  startHealthCheck(intervalMs = DEFAULT_HEALTH_CHECK_INTERVAL_MS): void {
+    this.stopHealthCheck();
+    if (intervalMs <= 0) return;
+    this.healthTimer = setInterval(() => {
+      void this.probeAll({ autoReconnect: true });
+    }, intervalMs);
+    this.healthTimer.unref?.();
+  }
+
+  stopHealthCheck(): void {
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
     }
   }
 
@@ -155,6 +306,7 @@ export class MCPManager {
   }
 
   async disconnectAll(): Promise<void> {
+    this.stopHealthCheck();
     const names = [...this.servers.keys()];
     await Promise.all(names.map((name) => this.disconnectServer(name)));
   }
@@ -171,6 +323,7 @@ export class MCPManager {
       toolCount: managed.toolNames.length,
       sessionId: managed.connection?.getSessionId(),
       error: managed.error,
+      lastCheckedAt: managed.lastCheckedAt,
     };
   }
 }

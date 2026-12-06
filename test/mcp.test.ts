@@ -271,4 +271,80 @@ describe("MCPManager (Modern Stateless/Stateful Streamable HTTP & Legacy Statefu
       }
     }
   });
+
+  it("supports health probing, automatic reconnect on recovery, and manual reconnect/refresh", async () => {
+    let available = true;
+    const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (!available) {
+        res.statusCode = 503;
+        res.end("Service Unavailable");
+        return;
+      }
+      if (req.url === "/mcp" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const mcpServer = createTestMcpServer("health");
+        const transport = new NodeStreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, body);
+        res.on("close", () => {
+          void transport.close();
+          void mcpServer.close();
+        });
+        return;
+      }
+      res.statusCode = 405;
+      res.end("Method Not Allowed");
+    });
+    serversToClose.push(httpServer);
+    const baseUrl = await listenServer(httpServer);
+
+    const registry = new ToolRegistry();
+    const manager = new MCPManager(registry);
+    const statusEvents: boolean[] = [];
+    const unsub = manager.subscribe((list) => {
+      const s = list.find((item) => item.name === "health_srv");
+      if (s) statusEvents.push(s.connected);
+    });
+
+    try {
+      await manager.connectAll({
+        health_srv: {
+          transport: "streamable-http",
+          url: `${baseUrl}/mcp`,
+          enabled: true,
+          timeoutMs: 3_000,
+        },
+      });
+      expect(manager.listStatus()[0]?.connected).toBe(true);
+      expect(registry.has("mcp__health_srv__ping")).toBe(true);
+
+      // Healthy probe succeeds
+      const healthy = await manager.probeServer("health_srv", { autoReconnect: false });
+      expect(healthy?.connected).toBe(true);
+      expect(healthy?.lastCheckedAt).toBeTruthy();
+
+      // Simulate server outage -> probe detects failure and unregisters stale tools
+      available = false;
+      const down = await manager.probeServer("health_srv", { autoReconnect: false });
+      expect(down?.connected).toBe(false);
+      expect(down?.error).toBeTruthy();
+      expect(registry.has("mcp__health_srv__ping")).toBe(false);
+
+      // Server recovers -> probeAll with autoReconnect brings it back automatically
+      available = true;
+      const recovered = await manager.probeAll({ autoReconnect: true });
+      expect(recovered[0]?.connected).toBe(true);
+      expect(registry.has("mcp__health_srv__ping")).toBe(true);
+
+      // Manual reconnectAll refreshes connection cleanly
+      const refreshed = await manager.reconnectAll();
+      expect(refreshed[0]?.connected).toBe(true);
+      expect(statusEvents.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      unsub();
+      await manager.disconnectAll();
+    }
+  });
 });

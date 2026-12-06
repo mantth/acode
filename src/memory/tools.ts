@@ -42,6 +42,14 @@ const MemoryDeleteParams = z.object({
   id: z.string().min(1).describe("Memory ID (e.g., mem_xxxxxxxxxxxx) to delete"),
 });
 
+const MemoryUpdateParams = z.object({
+  id: z.string().min(1).describe("Memory ID (e.g., mem_xxxxxxxxxxxx) to update"),
+  content: z.string().min(1).optional().describe("Updated concise memory content"),
+  category: z.string().min(1).optional().describe("Updated category"),
+  tags: z.array(z.string()).optional().describe("Updated keyword tags"),
+  importance: z.number().int().min(1).max(5).optional().describe("Updated importance 1-5"),
+});
+
 export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[] {
   const saveTool: ToolDefinition<typeof MemorySaveParams> = {
     name: "memory_save",
@@ -104,9 +112,37 @@ export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[
     },
   };
 
+  const updateTool: ToolDefinition<typeof MemoryUpdateParams> = {
+    name: "memory_update",
+    description:
+      "Update/rewrite an existing memory in place (content, category, tags, or importance) by ID within visible scopes.",
+    category: "memory",
+    parameters: MemoryUpdateParams,
+    async execute(rawArgs, ctx) {
+      const args = rawArgs as z.infer<typeof MemoryUpdateParams>;
+      const updated = memoryManager.update(
+        args.id,
+        {
+          content: args.content,
+          category: args.category,
+          tags: args.tags,
+          importance: args.importance,
+        },
+        { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
+      );
+      return {
+        content: updated
+          ? `Updated memory ${updated.id} [${updated.category}, importance=${updated.importance}]: ${updated.content}`
+          : `Memory ${args.id} was not found in visible scopes.`,
+        isError: !updated,
+      };
+    },
+  };
+
   return [
     saveTool as unknown as ToolDefinition,
     searchTool as unknown as ToolDefinition,
+    updateTool as unknown as ToolDefinition,
     deleteTool as unknown as ToolDefinition,
   ];
 }

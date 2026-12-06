@@ -786,12 +786,12 @@ export const builtinCommandsPlugin: AgentPlugin = {
     api.registerCommand({
       name: "memory",
       aliases: ["mem"],
-      description: "List, search, or save multi-layer memories",
+      description: "List, search, save, or groom/reorganize multi-layer memories",
       descriptionI18n: {
-        zh: "查看、搜索或保存多层持久化记忆",
+        zh: "查看、搜索、保存或重整多层持久化记忆",
       },
-      usage: "[list | search <query> | save <session|workspace|global> <text>]",
-      execute({ controller, args, print }) {
+      usage: "[list | search <query> | save <session|workspace|global> <text> | groom]",
+      async execute({ controller, args, print }) {
         const locale = controller.getLocale();
         const s = controller.getSessionInfo();
         const scopeCtx = { workspaceId: s.workspaceId, sessionId: s.sessionId };
@@ -855,11 +855,43 @@ export const builtinCommandsPlugin: AgentPlugin = {
           return;
         }
 
+        if (sub === "groom" || sub === "reorganize") {
+          if (!controller.reorganizeMemories) {
+            print(
+              pickText(
+                locale,
+                "Memory reorganization is not supported by this runtime.",
+                "当前运行时不支持记忆重整。",
+              ),
+            );
+            return;
+          }
+          const result = await controller.reorganizeMemories();
+          if (result.mergedCount === 0 && result.updatedCount === 0 && result.deletedCount === 0) {
+            print(
+              pickText(
+                locale,
+                `Inspected ${result.inspectedCount} memories — already clean, no changes needed.`,
+                `已检查 ${result.inspectedCount} 条记忆，当前已足够整洁，无需调整。`,
+              ),
+            );
+            return;
+          }
+          print(
+            pickText(
+              locale,
+              `Reorganized ${result.inspectedCount} memories: ${result.mergedCount} merged, ${result.updatedCount} updated, ${result.deletedCount} removed.`,
+              `已重整 ${result.inspectedCount} 条记忆：合并 ${result.mergedCount} 组，更新 ${result.updatedCount} 条，清理 ${result.deletedCount} 条。`,
+            ),
+          );
+          return;
+        }
+
         print(
           pickText(
             locale,
-            "Usage: /memory [list | search <query> | save <session|workspace|global> <text>]",
-            "用法：/memory [list | search <query> | save <session|workspace|global> <text>]",
+            "Usage: /memory [list | search <query> | save <session|workspace|global> <text> | groom]",
+            "用法：/memory [list | search <query> | save <session|workspace|global> <text> | groom]",
           ),
         );
       },
@@ -1043,12 +1075,49 @@ export const builtinCommandsPlugin: AgentPlugin = {
 
     api.registerCommand({
       name: "mcp",
-      description: "List connected MCP servers and their resolved transport mode",
+      description: "List connected MCP servers or reconnect/refresh them",
       descriptionI18n: {
-        zh: "列出已连接的 MCP 服务及其传输模式",
+        zh: "列出已连接的 MCP 服务，或手动重连/刷新 MCP 服务",
       },
-      execute({ controller, print }) {
+      usage: "[reconnect [name] | refresh]",
+      async execute({ controller, args, print }) {
         const locale = controller.getLocale();
+        const parts = args.trim().split(/\s+/).filter(Boolean);
+        const sub = parts[0]?.toLowerCase();
+        if (sub === "reconnect" || sub === "refresh" || sub === "reload") {
+          const targetName = parts[1];
+          if (!controller.reconnectMcpServer) {
+            print(
+              pickText(
+                locale,
+                "MCP reconnect is not supported by this runtime.",
+                "当前运行时不支持手动重连 MCP 服务。",
+              ),
+            );
+            return;
+          }
+          const updated = await controller.reconnectMcpServer(targetName);
+          if (updated.length === 0) {
+            print(pickText(locale, "No MCP servers configured.", "暂未配置 MCP 服务。"));
+            return;
+          }
+          print(
+            updated
+              .map((m) => {
+                const state = m.connected
+                  ? pickText(locale, "connected", "已连接")
+                  : pickText(
+                      locale,
+                      `error: ${m.error ?? "disconnected"}`,
+                      `错误: ${m.error ?? "未连接"}`,
+                    );
+                const toolLabel = pickText(locale, `${m.toolCount} tools`, `${m.toolCount} 个工具`);
+                return `- ${m.name} [${m.transport}] ${state} (${toolLabel})`;
+              })
+              .join("\n"),
+          );
+          return;
+        }
         const servers = controller.listMcpServers();
         if (servers.length === 0) {
           print(

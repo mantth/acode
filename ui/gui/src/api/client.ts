@@ -7,6 +7,7 @@ import type {
   ImageContentBlock,
   ListedModel,
   Locale,
+  MCPServerStatus,
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
@@ -486,6 +487,16 @@ export const guiApi = {
     return apiFetch("/api/skills/reload", { method: "POST" });
   },
 
+  reconnectMcp(name?: string, sessionId?: string): Promise<{ mcpServers: MCPServerStatus[] }> {
+    return apiFetch("/api/mcp/reconnect", {
+      method: "POST",
+      body: JSON.stringify({
+        ...(name ? { name } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      }),
+    });
+  },
+
   listMemories(q?: string): Promise<{ memories: MemoryRecord[] }> {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
@@ -508,6 +519,18 @@ export const guiApi = {
   deleteMemory(id: string): Promise<{ ok: boolean }> {
     return apiFetch(`/api/memories/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    });
+  },
+
+  reorganizeMemories(sessionId?: string): Promise<{
+    inspectedCount: number;
+    mergedCount: number;
+    updatedCount: number;
+    deletedCount: number;
+  }> {
+    return apiFetch("/api/memories/reorganize", {
+      method: "POST",
+      body: JSON.stringify(sessionId ? { sessionId } : {}),
     });
   },
 
