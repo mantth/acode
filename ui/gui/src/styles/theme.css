@@ -2666,7 +2666,8 @@ pre,
   flex-direction: column;
   gap: 6px;
   margin: 0 auto 8px;
-  width: min(100%, 840px);
+  width: min(calc(100% - 40px), 780px);
+  box-sizing: border-box;
 }
 
 .plugin-toast {
@@ -2933,7 +2934,8 @@ pre,
 }
 
 .error-toast {
-  max-width: 780px;
+  width: min(calc(100% - 40px), 780px);
+  box-sizing: border-box;
   margin: 0 auto 8px;
   padding: 8px 12px;
   border-radius: 8px;

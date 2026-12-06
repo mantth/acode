@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import type { Locale, PluginAction, PluginPanel } from "../types";
@@ -15,7 +15,7 @@ interface PluginPanelViewProps {
   onStateRefresh?: () => void;
 }
 
-function readThemeVarsCss(): string {
+function readThemeSnapshot(): { theme: "light" | "dark"; themeCss: string } {
   const styles = getComputedStyle(document.documentElement);
   const vars = [
     "--bg-canvas",
@@ -27,6 +27,7 @@ function readThemeVarsCss(): string {
     "--text-secondary",
     "--text-muted",
     "--border-hairline",
+    "--border-subtle",
     "--border-strong",
     "--accent",
     "--accent-ink",
@@ -37,6 +38,7 @@ function readThemeVarsCss(): string {
     "--warning-soft",
     "--danger",
     "--danger-soft",
+    "--shadow-sm",
   ];
   const entries = vars
     .map((name) => {
@@ -45,10 +47,18 @@ function readThemeVarsCss(): string {
     })
     .filter(Boolean);
   const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  return `:root { color-scheme: ${theme}; ${entries.join(" ")} }`;
+  return {
+    theme,
+    themeCss: `:root { color-scheme: ${theme}; ${entries.join(" ")} }`,
+  };
 }
 
-function buildSandboxedSrcDoc(panelId: string, bodyHtml: string, themeCss: string): string {
+function buildSandboxedSrcDoc(
+  panelId: string,
+  bodyHtml: string,
+  theme: "light" | "dark",
+  themeCss: string,
+): string {
   const safePanelId = JSON.stringify(panelId);
   const bridgeScript = `
 <script>
@@ -58,7 +68,16 @@ function buildSandboxedSrcDoc(panelId: string, bodyHtml: string, themeCss: strin
   var seq = 0;
   window.addEventListener("message", function (ev) {
     var d = ev && ev.data;
-    if (!d || d.type !== "acode:panel-action-result" || !d.requestId) return;
+    if (!d || typeof d !== "object") return;
+    if (d.type === "acode:panel-theme" && typeof d.themeCss === "string") {
+      var styleEl = document.getElementById("acode-theme-vars");
+      if (styleEl) styleEl.textContent = d.themeCss;
+      if (d.theme === "dark" || d.theme === "light") {
+        document.documentElement.dataset.theme = d.theme;
+      }
+      return;
+    }
+    if (d.type !== "acode:panel-action-result" || !d.requestId) return;
     var entry = pending[d.requestId];
     if (!entry) return;
     delete pending[d.requestId];
@@ -89,9 +108,9 @@ function buildSandboxedSrcDoc(panelId: string, bodyHtml: string, themeCss: strin
 })();
 </script>`;
 
+  const themeStyle = `<style id="acode-theme-vars">${themeCss}</style>`;
   const baseStyle = `
 <style>
-${themeCss}
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
@@ -106,12 +125,12 @@ html, body {
 
   if (/<html[\s>]/i.test(bodyHtml)) {
     if (/<head[\s>]/i.test(bodyHtml)) {
-      return bodyHtml.replace(/<head([^>]*)>/i, `<head$1>${baseStyle}${bridgeScript}`);
+      return bodyHtml.replace(/<head([^>]*)>/i, `<head$1>${themeStyle}${baseStyle}${bridgeScript}`);
     }
-    return `${baseStyle}${bridgeScript}${bodyHtml}`;
+    return `${themeStyle}${baseStyle}${bridgeScript}${bodyHtml}`;
   }
 
-  return `<!doctype html><html><head><meta charset="utf-8" />${baseStyle}${bridgeScript}</head><body>${bodyHtml}</body></html>`;
+  return `<!doctype html><html data-theme="${theme}"><head><meta charset="utf-8" />${themeStyle}${baseStyle}${bridgeScript}</head><body>${bodyHtml}</body></html>`;
 }
 
 export function PluginPanelView({
@@ -129,8 +148,30 @@ export function PluginPanelView({
 
   const srcDoc = useMemo(() => {
     if (!panel.html) return "";
-    return buildSandboxedSrcDoc(panel.id, panel.html, readThemeVarsCss());
+    const { theme, themeCss } = readThemeSnapshot();
+    return buildSandboxedSrcDoc(panel.id, panel.html, theme, themeCss);
   }, [panel.id, panel.html]);
+
+  const syncThemeToIframe = useCallback(() => {
+    const iframeWin = iframeRef.current?.contentWindow;
+    if (!iframeWin) return;
+    const { theme, themeCss } = readThemeSnapshot();
+    iframeWin.postMessage({ type: "acode:panel-theme", theme, themeCss }, "*");
+  }, []);
+
+  // Keep sandboxed iframe theme CSS variables in sync whenever light/dark/system theme changes
+  useEffect(() => {
+    if (!panel.html) return;
+    const observer = new MutationObserver(() => {
+      syncThemeToIframe();
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    syncThemeToIframe();
+    return () => observer.disconnect();
+  }, [panel.html, syncThemeToIframe]);
 
   useEffect(() => {
     if (!panel.html) return;
@@ -237,6 +278,7 @@ export function PluginPanelView({
           title={title}
           sandbox="allow-scripts"
           srcDoc={srcDoc}
+          onLoad={syncThemeToIframe}
         />
       ) : panel.markdown ? (
         <div className="plugin-panel-markdown">
