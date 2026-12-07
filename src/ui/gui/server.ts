@@ -210,6 +210,9 @@ interface SessionSlot {
   owned: boolean;
   unsubscribeEventBus: () => void;
   runningPrompt: Promise<void> | null;
+  /** Deferred autoPromptRef keys queued while the slot is busy, resolved lazily once idle */
+  pendingAutoPromptRefs: Set<string>;
+  drainingAutoPrompts: boolean;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -507,6 +510,11 @@ export class GuiServer {
     }
     const unsubscribeEventBus = controller.eventBus.subscribe((event) => {
       this.broadcastSse("agent_event", event);
+      if (event.type === "agent_end" && slot.pendingAutoPromptRefs.size > 0) {
+        queueMicrotask(() => {
+          void this.drainPendingAutoPrompts(slot);
+        });
+      }
     });
     const unsubscribeMcp = isSessionRuntime(controller)
       ? controller.mcpManager.subscribe(() => {
@@ -525,8 +533,18 @@ export class GuiServer {
           const notification = event.notification;
           if (!notification.autoPrompt && !notification.autoPromptRef) return;
 
-          const dispatch = (promptText: string) => {
-            if (this.activeSessionId !== info.sessionId) return;
+          if (notification.autoPromptRef) {
+            // Defer resolution until the slot is actually idle so multiple poll ticks during a
+            // busy turn coalesce into one live check instead of queueing stale followUp snapshots.
+            slot.pendingAutoPromptRefs.add(notification.autoPromptRef);
+            if (!this.isSlotRunning(slot)) {
+              void this.drainPendingAutoPrompts(slot);
+            }
+            return;
+          }
+
+          if (notification.autoPrompt) {
+            const promptText = notification.autoPrompt;
             if (this.isSlotRunning(slot)) {
               slot.controller.followUp(promptText);
               return;
@@ -540,21 +558,9 @@ export class GuiServer {
                   reason: "plugin_auto_prompt",
                   sessionId: slot.sessionId,
                 });
+                void this.drainPendingAutoPrompts(slot);
               });
-          };
-
-          if (notification.autoPromptRef) {
-            // Resolve against live state instead of replaying the snapshot captured when the
-            // notification was created; `null` means the work is already done, so skip.
-            void controller.pluginHost
-              .resolveAutoPrompt(notification.autoPromptRef)
-              .then((resolved) => {
-                if (resolved) dispatch(resolved);
-              })
-              .catch(() => {});
-            return;
           }
-          if (notification.autoPrompt) dispatch(notification.autoPrompt);
         })
       : () => {};
     const unsubscribePluginStatus = isSessionRuntime(controller)
@@ -589,15 +595,81 @@ export class GuiServer {
         unsubscribePluginPanels();
       },
       runningPrompt: null,
+      pendingAutoPromptRefs: new Set(),
+      drainingAutoPrompts: false,
     };
     this.sessionSlots.set(info.sessionId, slot);
     return slot;
+  }
+
+  /**
+   * Resolves queued `autoPromptRef` keys against live plugin state once a slot becomes idle.
+   * If the session becomes busy while resolving (e.g. user submits a prompt), the ref is
+   * re-queued instead of freezing into a stale `followUp` string.
+   */
+  private async drainPendingAutoPrompts(slot: SessionSlot): Promise<void> {
+    if (
+      slot.drainingAutoPrompts ||
+      this.isSlotRunning(slot) ||
+      this.activeSessionId !== slot.sessionId ||
+      slot.pendingAutoPromptRefs.size === 0 ||
+      !isSessionRuntime(slot.controller)
+    ) {
+      return;
+    }
+
+    slot.drainingAutoPrompts = true;
+    try {
+      while (
+        slot.pendingAutoPromptRefs.size > 0 &&
+        !this.isSlotRunning(slot) &&
+        this.activeSessionId === slot.sessionId &&
+        this.sessionSlots.get(slot.sessionId) === slot
+      ) {
+        const nextRef = slot.pendingAutoPromptRefs.values().next().value;
+        if (!nextRef) break;
+        slot.pendingAutoPromptRefs.delete(nextRef);
+
+        const resolved = await slot.controller.pluginHost
+          .resolveAutoPrompt(nextRef)
+          .catch(() => null);
+        if (!resolved) continue;
+
+        if (
+          this.activeSessionId !== slot.sessionId ||
+          this.sessionSlots.get(slot.sessionId) !== slot
+        ) {
+          break;
+        }
+        if (this.isSlotRunning(slot)) {
+          // Session became busy while resolving; re-queue so it resolves freshly once idle again
+          slot.pendingAutoPromptRefs.add(nextRef);
+          break;
+        }
+
+        slot.runningPrompt = slot.controller
+          .prompt(resolved)
+          .catch(() => {})
+          .finally(() => {
+            slot.runningPrompt = null;
+            this.broadcastSse("state_changed", {
+              reason: "plugin_auto_prompt",
+              sessionId: slot.sessionId,
+            });
+            void this.drainPendingAutoPrompts(slot);
+          });
+        break;
+      }
+    } finally {
+      slot.drainingAutoPrompts = false;
+    }
   }
 
   private async disposeSessionSlot(sessionId: string): Promise<void> {
     const slot = this.sessionSlots.get(sessionId);
     if (!slot) return;
     this.sessionSlots.delete(sessionId);
+    slot.pendingAutoPromptRefs.clear();
     slot.unsubscribeEventBus();
     slot.controller.setApprovalHandler(null);
 
@@ -2536,6 +2608,7 @@ export class GuiServer {
             reason: "prompt_finished",
             sessionId: slot.sessionId,
           });
+          void this.drainPendingAutoPrompts(slot);
         });
 
       slot.runningPrompt = run;

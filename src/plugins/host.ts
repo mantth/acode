@@ -506,5 +506,6 @@ export class PluginHost {
     this.notifications.clear();
     this.statusItems.clear();
     this.panels.clear();
+    this.autoPromptResolvers.clear();
   }
 }

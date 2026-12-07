@@ -258,6 +258,12 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   let timer: ReturnType<typeof setInterval> | null = null;
   let unsubscribeMcp: (() => void) | null = null;
   let polling = false;
+  let activePollPromise: Promise<{
+    servers: number;
+    totalMessages: number;
+    totalApprovals: number;
+  }> | null = null;
+  let recheckAfterPoll = false;
   let running = false;
 
   const persistCurrentSettings = () => {
@@ -474,6 +480,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     const pollIntervalSec = Math.round(pollIntervalMs / 1000);
     const html = `
 <style>
+  [hidden] { display: none !important; }
   body { padding: 8px 10px; }
   .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
   .meta { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono, ui-monospace, monospace); }
@@ -507,7 +514,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 <div class="toolbar">
   <span class="meta">${running ? `Polling ${pollIntervalSec}s` : "Paused"} · FIFO · Auto: ${autoConsume ? "ON" : "OFF"}</span>
   <div class="row-actions">
-    <button class="btn" id="btn-settings">Settings</button>
+    <button class="btn" id="btn-settings" aria-expanded="false">Settings</button>
     <button class="btn" id="btn-refresh">Refresh</button>
   </div>
 </div>
@@ -553,8 +560,13 @@ ${cardsHtml.join("")}
     errBox.hidden = true;
     errBox.textContent = "";
   }
-  document.getElementById("btn-settings")?.addEventListener("click", function () {
-    if (settingsBox) settingsBox.hidden = !settingsBox.hidden;
+  var btnSettings = document.getElementById("btn-settings");
+  btnSettings?.addEventListener("click", function () {
+    if (!settingsBox) return;
+    settingsBox.hidden = !settingsBox.hidden;
+    var isOpen = !settingsBox.hidden;
+    btnSettings.classList.toggle("active", isOpen);
+    btnSettings.setAttribute("aria-expanded", String(isOpen));
   });
   document.querySelectorAll("[data-preset-sec]").forEach(function (el) {
     el.addEventListener("click", function () {
@@ -633,7 +645,7 @@ ${cardsHtml.join("")}
               await ensureServerConnected(srv.serverName, true);
             }
           }
-          return await pollOnce(false);
+          return await pollOnce(false, { waitIfBusy: true });
         }
         if (action === "set_settings") {
           if (typeof payload?.pollIntervalSec === "number") {
@@ -743,7 +755,7 @@ ${cardsHtml.join("")}
             apiRef.dismissNotification(`ateam-inbox:${serverName}`);
           }
           syncStatusAndPanel();
-          await pollOnce(false);
+          await pollOnce(false, { waitIfBusy: true });
           return { acked: deliveryId };
         }
         throw new Error(`Unknown panel action: ${action}`);
@@ -787,18 +799,22 @@ ${cardsHtml.join("")}
    * Only cacheable:false context is affected, so the prompt prefix cache is untouched.
    */
   const handleToolCallSettled = (toolName: string, args: Record<string, unknown>) => {
-    const isAck = toolName.endsWith("ack_message");
-    // nack returns a delivery to pending, so it must NOT be removed optimistically;
-    // only the follow-up poll reconciles that case.
-    const isNack = toolName.endsWith("nack_message");
-    const isPoll = toolName.endsWith("poll_inbox");
-    const isApproval = toolName.endsWith("review_approval");
-    if (!isAck && !isNack && !isPoll && !isApproval) return;
+    const match = /^mcp__(.+)__(ack_message|nack_message|review_approval)$/.exec(toolName);
+    if (!match) return;
+    const matchedServer = match[1];
+    const actionName = match[2];
 
-    if (isAck) {
+    // Only `ack_message` removes a delivery optimistically; `nack_message` returns it to
+    // pending and `review_approval` updates approvals, so both rely on the reconciling poll.
+    if (actionName === "ack_message") {
       const deliveryId = typeof args.delivery_id === "string" ? args.delivery_id : null;
       if (deliveryId) {
-        for (const [serverName, items] of latestItemsByServer.entries()) {
+        const targetServers =
+          matchedServer && latestItemsByServer.has(matchedServer)
+            ? [matchedServer]
+            : [...latestItemsByServer.keys()];
+        for (const serverName of targetServers) {
+          const items = latestItemsByServer.get(serverName) ?? [];
           const nextItems = items.filter((item) => item.deliveryId !== deliveryId);
           if (nextItems.length === items.length) continue;
           latestItemsByServer.set(serverName, nextItems);
@@ -813,18 +829,32 @@ ${cardsHtml.join("")}
       }
     }
 
-    // Reconcile with server truth in the background; never blocks the tool result.
-    void pollOnce(false).catch(() => {});
+    // Reconcile with server truth in the background; if a poll is already in-flight, mark a
+    // trailing recheck so this settlement is never silently dropped.
+    void pollOnce(false, { scheduleIfBusy: true }).catch(() => {});
   };
 
   const pollOnce = async (
     notifyOnNew = true,
+    pollOptions?: { waitIfBusy?: boolean; scheduleIfBusy?: boolean },
   ): Promise<{
     servers: number;
     totalMessages: number;
     totalApprovals: number;
   }> => {
-    if (!apiRef || polling) {
+    if (!apiRef) {
+      return { servers: 0, totalMessages: 0, totalApprovals: 0 };
+    }
+    if (polling && activePollPromise) {
+      if (pollOptions?.waitIfBusy) {
+        await activePollPromise.catch(() => {});
+        // Re-poll once against live server state now that the previous tick has settled
+        if (!polling) {
+          return await pollOnce(notifyOnNew);
+        }
+      } else if (pollOptions?.scheduleIfBusy) {
+        recheckAfterPoll = true;
+      }
       return {
         servers: discoverServers().length,
         totalMessages: [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0),
@@ -833,135 +863,145 @@ ${cardsHtml.join("")}
     }
     polling = true;
 
-    try {
-      const servers = discoverServers();
-      lastPollAt = new Date().toISOString();
+    const run = (async () => {
+      try {
+        const servers = discoverServers();
+        lastPollAt = new Date().toISOString();
 
-      for (const srv of servers) {
-        const pollRes = await apiRef.executeTool(
-          srv.pollToolName,
-          { peek: true, limit: 25 },
-          AbortSignal.timeout(10_000),
-        );
-        if (pollRes.isError) {
-          serverErrors.set(srv.serverName, pollRes.content);
-          await ensureServerConnected(srv.serverName, true);
-          continue;
-        }
-        serverErrors.delete(srv.serverName);
-        const items = parsePollInboxOutput(pollRes.content);
-        latestItemsByServer.set(srv.serverName, items);
-
-        let approvals: ATeamPendingApproval[] = [];
-        if (srv.approvalsToolName) {
-          const appRes = await apiRef.executeTool(
-            srv.approvalsToolName,
-            { status: "pending", limit: 20 },
+        for (const srv of servers) {
+          const pollRes = await apiRef.executeTool(
+            srv.pollToolName,
+            { peek: true, limit: 25 },
             AbortSignal.timeout(10_000),
           );
-          if (!appRes.isError) {
-            approvals = parsePendingApprovalsOutput(appRes.content);
+          if (pollRes.isError) {
+            serverErrors.set(srv.serverName, pollRes.content);
+            await ensureServerConnected(srv.serverName, true);
+            continue;
           }
-        }
-        latestApprovalsByServer.set(srv.serverName, approvals);
+          serverErrors.delete(srv.serverName);
+          const items = parsePollInboxOutput(pollRes.content);
+          latestItemsByServer.set(srv.serverName, items);
 
-        const notifId = `ateam-inbox:${srv.serverName}`;
-        if (items.length === 0 && approvals.length === 0) {
-          apiRef.dismissNotification(notifId);
-        }
-
-        // Deduplicate against previously notified IDs and prune acknowledged IDs
-        const seenDeliveries = seenDeliveryIdsByServer.get(srv.serverName) ?? new Set<string>();
-        const currentDeliveryIds = new Set(items.map((i) => i.deliveryId));
-        for (const oldId of [...seenDeliveries]) {
-          if (!currentDeliveryIds.has(oldId)) {
-            seenDeliveries.delete(oldId);
-          }
-        }
-        const newMessages = items.filter((i) => !seenDeliveries.has(i.deliveryId));
-        for (const m of newMessages) {
-          seenDeliveries.add(m.deliveryId);
-        }
-        seenDeliveryIdsByServer.set(srv.serverName, seenDeliveries);
-
-        const seenApprovals = seenApprovalIdsByServer.get(srv.serverName) ?? new Set<string>();
-        const currentApprovalIds = new Set(approvals.map((a) => a.id));
-        for (const oldId of [...seenApprovals]) {
-          if (!currentApprovalIds.has(oldId)) {
-            seenApprovals.delete(oldId);
-          }
-        }
-        const newApprovals = approvals.filter((a) => !seenApprovals.has(a.id));
-        for (const a of newApprovals) {
-          seenApprovals.add(a.id);
-        }
-        seenApprovalIdsByServer.set(srv.serverName, seenApprovals);
-
-        if (notifyOnNew && (newMessages.length > 0 || newApprovals.length > 0)) {
-          const previewEnParts: string[] = [];
-          const previewZhParts: string[] = [];
-          if (newMessages.length > 0) {
-            const first = newMessages[0];
-            const firstFrom = first?.sender ? `${first.sender}: ` : "";
-            const firstPreview = first ? clipPreview(first.content, 90) : "";
-            previewEnParts.push(
-              `${newMessages.length} new message(s)${firstPreview ? ` — ${firstFrom}${firstPreview}` : ""}`,
+          let approvals: ATeamPendingApproval[] = [];
+          if (srv.approvalsToolName) {
+            const appRes = await apiRef.executeTool(
+              srv.approvalsToolName,
+              { status: "pending", limit: 20 },
+              AbortSignal.timeout(10_000),
             );
-            previewZhParts.push(
-              `收到 ${newMessages.length} 条新消息${firstPreview ? ` — ${firstFrom}${firstPreview}` : ""}`,
-            );
+            if (!appRes.isError) {
+              approvals = parsePendingApprovalsOutput(appRes.content);
+            }
           }
-          if (newApprovals.length > 0) {
-            previewEnParts.push(`${newApprovals.length} pending approval(s)`);
-            previewZhParts.push(`${newApprovals.length} 条待审批`);
+          latestApprovalsByServer.set(srv.serverName, approvals);
+
+          const notifId = `ateam-inbox:${srv.serverName}`;
+          if (items.length === 0 && approvals.length === 0) {
+            apiRef.dismissNotification(notifId);
           }
 
-          // Single source of truth: the manual "Handle Now" button and the deferred
-          // auto-prompt resolver must never drift apart.
-          const consumePrompt = buildConsumePrompt(srv) ?? "";
+          // Deduplicate against previously notified IDs and prune acknowledged IDs
+          const seenDeliveries = seenDeliveryIdsByServer.get(srv.serverName) ?? new Set<string>();
+          const currentDeliveryIds = new Set(items.map((i) => i.deliveryId));
+          for (const oldId of [...seenDeliveries]) {
+            if (!currentDeliveryIds.has(oldId)) {
+              seenDeliveries.delete(oldId);
+            }
+          }
+          const newMessages = items.filter((i) => !seenDeliveries.has(i.deliveryId));
+          for (const m of newMessages) {
+            seenDeliveries.add(m.deliveryId);
+          }
+          seenDeliveryIdsByServer.set(srv.serverName, seenDeliveries);
 
-          apiRef.notify({
-            id: notifId,
-            level: newApprovals.length > 0 ? "warning" : "info",
-            title: srv.serverName,
-            message: `[${srv.serverName}] ${previewEnParts.join(" · ")}`,
-            messageI18n: { zh: `[${srv.serverName}] ${previewZhParts.join(" · ")}` },
-            actions: autoConsume
-              ? undefined
-              : [
-                  {
-                    id: "check",
-                    label: "Open Panel",
-                    labelI18n: { zh: "打开面板" },
-                    kind: "open_panel",
-                    payload: "ateam-inbox",
-                    variant: "secondary",
-                  },
-                  {
-                    id: "handle",
-                    label: "Handle Now",
-                    labelI18n: { zh: "立即处理" },
-                    kind: "prompt",
-                    payload: consumePrompt,
-                    variant: "primary",
-                  },
-                ],
-            autoPromptRef: autoConsume ? `${PLUGIN_NAME}:${srv.serverName}` : undefined,
-            desktopNotify: true,
-          });
+          const seenApprovals = seenApprovalIdsByServer.get(srv.serverName) ?? new Set<string>();
+          const currentApprovalIds = new Set(approvals.map((a) => a.id));
+          for (const oldId of [...seenApprovals]) {
+            if (!currentApprovalIds.has(oldId)) {
+              seenApprovals.delete(oldId);
+            }
+          }
+          const newApprovals = approvals.filter((a) => !seenApprovals.has(a.id));
+          for (const a of newApprovals) {
+            seenApprovals.add(a.id);
+          }
+          seenApprovalIdsByServer.set(srv.serverName, seenApprovals);
+
+          if (notifyOnNew && (newMessages.length > 0 || newApprovals.length > 0)) {
+            const previewEnParts: string[] = [];
+            const previewZhParts: string[] = [];
+            if (newMessages.length > 0) {
+              const first = newMessages[0];
+              const firstFrom = first?.sender ? `${first.sender}: ` : "";
+              const firstPreview = first ? clipPreview(first.content, 90) : "";
+              previewEnParts.push(
+                `${newMessages.length} new message(s)${firstPreview ? ` — ${firstFrom}${firstPreview}` : ""}`,
+              );
+              previewZhParts.push(
+                `收到 ${newMessages.length} 条新消息${firstPreview ? ` — ${firstFrom}${firstPreview}` : ""}`,
+              );
+            }
+            if (newApprovals.length > 0) {
+              previewEnParts.push(`${newApprovals.length} pending approval(s)`);
+              previewZhParts.push(`${newApprovals.length} 条待审批`);
+            }
+
+            // Single source of truth: the manual "Handle Now" button and the deferred
+            // auto-prompt resolver must never drift apart.
+            const consumePrompt = buildConsumePrompt(srv) ?? "";
+
+            apiRef.notify({
+              id: notifId,
+              level: newApprovals.length > 0 ? "warning" : "info",
+              title: srv.serverName,
+              message: `[${srv.serverName}] ${previewEnParts.join(" · ")}`,
+              messageI18n: { zh: `[${srv.serverName}] ${previewZhParts.join(" · ")}` },
+              actions: autoConsume
+                ? undefined
+                : [
+                    {
+                      id: "check",
+                      label: "Open Panel",
+                      labelI18n: { zh: "打开面板" },
+                      kind: "open_panel",
+                      payload: "ateam-inbox",
+                      variant: "secondary",
+                    },
+                    {
+                      id: "handle",
+                      label: "Handle Now",
+                      labelI18n: { zh: "立即处理" },
+                      kind: "prompt",
+                      payload: consumePrompt,
+                      variant: "primary",
+                    },
+                  ],
+              autoPromptRef: autoConsume ? `${PLUGIN_NAME}:${srv.serverName}` : undefined,
+              desktopNotify: true,
+            });
+          }
+        }
+
+        syncStatusAndPanel();
+
+        return {
+          servers: servers.length,
+          totalMessages: [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0),
+          totalApprovals: [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0),
+        };
+      } finally {
+        polling = false;
+        activePollPromise = null;
+        if (recheckAfterPoll) {
+          recheckAfterPoll = false;
+          void pollOnce(false).catch(() => {});
         }
       }
+    })();
 
-      syncStatusAndPanel();
-
-      return {
-        servers: servers.length,
-        totalMessages: [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0),
-        totalApprovals: [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0),
-      };
-    } finally {
-      polling = false;
-    }
+    activePollPromise = run;
+    return await run;
   };
 
   const stopPolling = () => {
@@ -1061,11 +1101,11 @@ ${cardsHtml.join("")}
       api.registerAutoPromptResolver(async (ref: string) => {
         const separator = ref.indexOf(":");
         const serverName = separator === -1 ? "" : ref.slice(separator + 1);
-        if (!serverName || !running) return null;
+        if (!serverName || !running || !autoConsume) return null;
         const srv = discoverServers().find((s) => s.serverName === serverName);
         if (!srv) return null;
-        // Refresh before deciding: the agent may have acked everything since this tick fired.
-        await pollOnce(false).catch(() => {});
+        // Refresh before deciding: wait for any in-flight poll so we check live server truth.
+        await pollOnce(false, { waitIfBusy: true }).catch(() => {});
         return buildConsumePrompt(srv);
       });
 

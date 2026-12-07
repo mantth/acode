@@ -382,6 +382,8 @@ export function MessageList({
   const prevLastMsgIdRef = useRef<string | undefined>(undefined);
   const prevSessionIdRef = useRef<string>(sessionId);
   const skipNextAutoScrollRef = useRef(false);
+  const scrollSpyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressScrollSpyUntilRef = useRef(0);
   const t = uiMessages.messageList;
 
   // Build map from toolCallId -> ToolResultContentBlock across persisted tool messages
@@ -494,6 +496,14 @@ export function MessageList({
   const updateActiveTurn = () => {
     const el = scrollRef.current;
     if (!el || userTurns.length === 0) return;
+    // When pinned at or near the bottom (e.g. during live thinking / tool execution),
+    // always highlight the latest turn instead of bouncing back to the previous turn.
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom <= 48) {
+      const latestId = userTurns[userTurns.length - 1]?.id ?? null;
+      setActiveTurnId((prev) => (prev === latestId ? prev : latestId));
+      return;
+    }
     const nodes = el.querySelectorAll<HTMLElement>("[data-turn-id]");
     if (nodes.length === 0) return;
     const containerTop = el.getBoundingClientRect().top;
@@ -506,8 +516,17 @@ export function MessageList({
         break;
       }
     }
-    setActiveTurnId(current);
+    setActiveTurnId((prev) => (prev === current ? prev : current));
   };
+
+  useEffect(() => {
+    return () => {
+      if (scrollSpyTimerRef.current !== null) {
+        clearTimeout(scrollSpyTimerRef.current);
+        scrollSpyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: coalesce scroll updates via rAF on live stream updates
   useEffect(() => {
@@ -516,9 +535,11 @@ export function MessageList({
       return;
     }
     const frameId = requestAnimationFrame(() => {
+      suppressScrollSpyUntilRef.current = performance.now() + 250;
       bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
       if (userTurns.length > 0) {
-        setActiveTurnId(userTurns[userTurns.length - 1]?.id ?? null);
+        const latestId = userTurns[userTurns.length - 1]?.id ?? null;
+        setActiveTurnId((prev) => (prev === latestId ? prev : latestId));
       }
     });
     return () => cancelAnimationFrame(frameId);
@@ -550,7 +571,15 @@ export function MessageList({
     if (el.scrollTop < 100 && hasMoreHistory && !loadingHistory) {
       triggerLoadMore();
     }
-    updateActiveTurn();
+    if (performance.now() < suppressScrollSpyUntilRef.current) return;
+    if (scrollSpyTimerRef.current !== null) {
+      clearTimeout(scrollSpyTimerRef.current);
+    }
+    scrollSpyTimerRef.current = setTimeout(() => {
+      scrollSpyTimerRef.current = null;
+      if (performance.now() < suppressScrollSpyUntilRef.current) return;
+      updateActiveTurn();
+    }, 120);
   };
 
   const jumpToTurn = (turnId: string) => {
@@ -558,6 +587,11 @@ export function MessageList({
     if (!el) return;
     const target = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
     if (target) {
+      if (scrollSpyTimerRef.current !== null) {
+        clearTimeout(scrollSpyTimerRef.current);
+        scrollSpyTimerRef.current = null;
+      }
+      suppressScrollSpyUntilRef.current = performance.now() + 600;
       target.scrollIntoView({ behavior: "smooth", block: "start" });
       setActiveTurnId(turnId);
     }

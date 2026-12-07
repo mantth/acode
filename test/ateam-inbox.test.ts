@@ -404,9 +404,43 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       inboxItems = [];
       const afterAllAcks = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
       expect(afterAllAcks).toBeNull();
+
+      // Re-seed an item and verify nack_message does NOT optimistically remove it (regression for
+      // "nack_message".endsWith("ack_message")), and turning autoConsume off causes resolver to return null.
+      inboxItems = [{ delivery_id: "dlv_c", seq: 43, sender: "human", content: "retry me" }];
+      await pluginHost.invokePanelAction("ateam-inbox", "refresh");
+      expect(pluginHost.listPanels()[0]?.html).toContain("[hidden] { display: none !important; }");
+      await pluginHost.runAfterToolCall(
+        {
+          sessionId: "s1",
+          workspaceId: "ws-live",
+          toolCallId: "call_nack_c",
+          toolName: "mcp__ateam_test_agent__nack_message",
+          category: "mcp",
+          args: { delivery_id: "dlv_c" },
+        },
+        {
+          type: "tool_result",
+          toolCallId: "call_nack_c",
+          toolName: "mcp__ateam_test_agent__nack_message",
+          content: JSON.stringify({ ok: true }),
+        },
+      );
+      const afterNackSegs = await pluginHost.collectContextSegments({
+        sessionId: "s1",
+        workspaceId: "ws-live",
+        messages: [],
+      });
+      expect(afterNackSegs.map((s) => s.text).join("\n")).toContain("dlv_c");
+
+      // Disabling autoConsume makes deferred auto-prompt resolve to null immediately
+      await pluginHost.invokePanelAction("ateam-inbox", "toggle_auto");
+      expect(await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent")).toBeNull();
     } finally {
       await pluginHost.teardownAll();
     }
+    // Teardown clears registered auto-prompt resolvers
+    expect(await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent")).toBeNull();
   });
 
   it("returns null for unknown auto-prompt refs instead of throwing", async () => {
