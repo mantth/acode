@@ -474,30 +474,30 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 <style>
   body { padding: 8px 10px; }
   .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
-  .meta { font-size: 11px; color: var(--text-muted); font-family: ui-monospace, monospace; }
-  .btn { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 11.5px; cursor: pointer; }
+  .meta { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono, ui-monospace, monospace); }
+  .btn { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 12px; cursor: pointer; }
   .btn:hover:not(:disabled) { background: var(--bg-hover); }
   .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   .btn.active { border-color: var(--accent); color: var(--accent); }
   .settings-box { margin-bottom: 10px; padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; gap: 7px; }
-  .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
-  .settings-input { width: 70px; height: 24px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-canvas); color: var(--text-primary); font-family: ui-monospace, monospace; font-size: 11.5px; }
+  .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .settings-input { width: 70px; height: 24px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-canvas); color: var(--text-primary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
   .preset-group { display: flex; gap: 4px; flex-wrap: wrap; }
-  .err-box { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; word-break: break-word; }
+  .err-box { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 12px; word-break: break-word; }
   .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
   .srv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text-secondary); }
   .srv-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
   .dot.ok { background: var(--success, #16a34a); }
   .dot.err { background: var(--danger, #dc2626); }
-  .srv-err { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; }
+  .srv-err { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 12px; }
   .subhead { font-size: 11px; font-weight: 600; color: var(--warning); margin-top: 4px; }
   .card { padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-surface); display: flex; flex-direction: column; gap: 5px; }
   .card.warn { border-color: var(--warning); }
   .card-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .sender { font-weight: 600; font-size: 12px; }
-  .pill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .body { font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
   .row-actions { display: flex; gap: 6px; }
   .empty { font-size: 12px; color: var(--text-muted); padding: 4px 2px; }

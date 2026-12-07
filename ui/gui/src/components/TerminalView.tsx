@@ -136,8 +136,9 @@ export function TerminalView({
     const term = new Terminal({
       cursorBlink: true,
       cursorStyle: "bar",
-      fontFamily: '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, Monaco, Consolas, monospace',
-      fontSize: 12.5,
+      fontFamily:
+        '"Cascadia Mono", "JetBrains Mono", "Fira Code", "SF Mono", Menlo, Monaco, Consolas, "Noto Sans SC", "Microsoft YaHei UI", monospace',
+      fontSize: 13,
       lineHeight: 1.35,
       scrollback: 5000,
       theme: readCurrentTheme(),

@@ -39,6 +39,8 @@ function readThemeSnapshot(): { theme: "light" | "dark"; themeCss: string } {
     "--danger",
     "--danger-soft",
     "--shadow-sm",
+    "--font-sans",
+    "--font-mono",
   ];
   const entries = vars
     .map((name) => {
@@ -117,8 +119,8 @@ html, body {
   padding: 0;
   background: var(--bg-sidebar, var(--bg-canvas));
   color: var(--text-primary);
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-  font-size: 12.5px;
+  font-family: var(--font-sans, "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif);
+  font-size: 13px;
   line-height: 1.5;
 }
 </style>`;

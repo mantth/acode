@@ -107,6 +107,26 @@
   background: transparent;
 }
 
+:root {
+  --font-sans:
+    "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB",
+    "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC",
+    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", sans-serif;
+  --font-mono:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Noto Sans SC",
+    "Microsoft YaHei UI", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei",
+    monospace;
+}
+
+html[data-os="windows"] {
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Inter", sans-serif;
+  --font-mono:
+    "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "Noto Sans SC",
+    "Microsoft YaHei UI", ui-monospace, monospace;
+}
+
 html,
 body,
 #root {
@@ -116,13 +136,17 @@ body,
   width: 100%;
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-family:
-    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei",
-    "WenQuanYi Zen Hei", sans-serif;
+  font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+}
+
+html[data-os="windows"],
+html[data-os="windows"] body,
+html[data-os="windows"] #root {
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
 }
 
 button,
@@ -136,9 +160,7 @@ select {
 code,
 pre,
 .mono {
-  font-family:
-    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC",
-    "Microsoft YaHei", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", monospace;
+  font-family: var(--font-mono);
 }
 
 /* Workbench Shell */
@@ -463,7 +485,7 @@ pre,
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   padding: 6px 4px;
   border-radius: 6px;
@@ -622,7 +644,7 @@ pre,
 }
 
 .sidebar-row-meta {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   display: flex;
   align-items: center;
@@ -661,7 +683,7 @@ pre,
 }
 
 .sidebar-card-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -683,7 +705,7 @@ pre,
 }
 
 .sidebar-count {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -707,7 +729,7 @@ pre,
   outline: none;
   background: transparent;
   width: 100%;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-primary);
 }
 
@@ -757,7 +779,7 @@ pre,
   border: 1px solid var(--border-hairline);
   border-radius: 6px;
   padding: 6px 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   background: var(--bg-canvas);
   outline: none;
 }
@@ -833,7 +855,7 @@ pre,
   border: 1px solid var(--border-hairline);
   background: var(--bg-canvas);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -848,7 +870,7 @@ pre,
   padding: 20px 10px;
   text-align: center;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 /* Center Conversation Canvas */
@@ -976,7 +998,7 @@ pre,
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -1007,7 +1029,7 @@ pre,
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   text-align: left;
@@ -1019,7 +1041,7 @@ pre,
 
 .thinking-content {
   padding: 2px 12px 11px 28px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-secondary);
   white-space: pre-wrap;
   border-top: 1px solid var(--border-hairline);
@@ -1044,7 +1066,7 @@ pre,
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   text-align: left;
@@ -1080,7 +1102,7 @@ pre,
   border-radius: 7px;
   background: var(--bg-subtle);
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 5px 10px;
   text-align: center;
   cursor: pointer;
@@ -1127,8 +1149,8 @@ pre,
 }
 
 .tool-name {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
 }
@@ -1146,7 +1168,7 @@ pre,
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -1201,7 +1223,7 @@ pre,
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   flex-wrap: wrap;
 }
@@ -1397,7 +1419,7 @@ pre,
   font-size: 16px;
 }
 .md-body h3 {
-  font-size: 14.5px;
+  font-size: 15px;
 }
 
 .md-p {
@@ -1430,7 +1452,7 @@ pre,
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--bg-subtle);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .md-link {
@@ -1455,7 +1477,7 @@ pre,
   justify-content: space-between;
   padding: 5px 10px;
   border-bottom: 1px solid var(--border-hairline);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -1463,7 +1485,7 @@ pre,
   margin: 0;
   padding: 11px 12px;
   overflow-x: auto;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
 }
 
@@ -1572,7 +1594,7 @@ pre,
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1581,7 +1603,7 @@ pre,
 .workspace-modal-error {
   padding: 8px 10px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .workspace-modal-warn {
@@ -1602,7 +1624,7 @@ pre,
 }
 
 .workspace-section-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1623,7 +1645,7 @@ pre,
   border: 1px solid var(--border-strong);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .workspace-path-input:focus {
@@ -1653,7 +1675,7 @@ pre,
 .workspace-browser-path {
   min-width: 0;
   flex: 1;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1686,7 +1708,7 @@ pre,
   border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -1745,7 +1767,7 @@ pre,
 }
 
 .workspace-recent-path {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1785,7 +1807,7 @@ pre,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -1816,8 +1838,8 @@ pre,
 }
 
 .slash-item-cmd {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
@@ -1955,7 +1977,7 @@ pre,
   background: var(--bg-canvas);
   color: var(--text-primary);
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   max-width: 175px;
   min-width: 0;
   outline: none;
@@ -2018,7 +2040,7 @@ pre,
 }
 
 .composer-icon-badge {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
   line-height: 1;
 }
@@ -2083,7 +2105,7 @@ pre,
   border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -2130,7 +2152,7 @@ pre,
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2245,7 +2267,7 @@ pre,
 }
 
 .inspector-pane-path {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2294,7 +2316,7 @@ pre,
   flex: 1;
   min-height: 0;
   overflow: auto;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   background: var(--bg-code);
 }
@@ -2431,7 +2453,7 @@ pre,
 }
 
 .inspector-file-size {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -2464,7 +2486,7 @@ pre,
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   background: var(--bg-code);
   color: var(--text-primary);
@@ -2476,7 +2498,7 @@ pre,
   max-height: none;
   border: none;
   border-radius: 0;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .terminal-output-scroll {
@@ -2506,7 +2528,7 @@ pre,
 }
 
 .terminal-entry-cmd {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--accent);
   overflow: hidden;
@@ -2518,7 +2540,7 @@ pre,
 
 .terminal-entry-pre {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--text-primary);
   white-space: pre-wrap;
@@ -2543,7 +2565,7 @@ pre,
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -2610,8 +2632,8 @@ pre,
   border-radius: 6px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 11.5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   color: var(--text-secondary);
 }
 
@@ -2624,7 +2646,7 @@ pre,
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -2680,7 +2702,7 @@ pre,
   border: 1px solid var(--accent);
   background: var(--accent-soft);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .plugin-toast.level-success {
@@ -2762,7 +2784,7 @@ pre,
 }
 
 .plugin-panel-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
@@ -2941,7 +2963,7 @@ pre,
   border-radius: 8px;
   background: var(--danger-soft);
   color: var(--danger);
-  font-size: 12.5px;
+  font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3033,7 +3055,7 @@ pre,
   display: flex;
   align-items: flex-start;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.4;
   color: var(--text-primary);
 }
@@ -3146,7 +3168,7 @@ pre,
   border: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -3169,7 +3191,7 @@ pre,
 }
 
 .project-branch {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-muted);
   background: var(--bg-surface);
@@ -3187,7 +3209,7 @@ pre,
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--accent);
   background: var(--accent-soft);
@@ -3242,7 +3264,7 @@ pre,
 
 .empty-hint.compact {
   padding: 6px 8px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .sidebar-row-title-line {
@@ -3330,7 +3352,7 @@ pre,
 }
 
 .worktree-actions > button {
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 5px 8px;
   display: inline-flex;
   align-items: center;
@@ -3371,7 +3393,6 @@ pre,
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  transform: translateY(0.5px);
 }
 
 .inspector-heading-actions {
@@ -3401,7 +3422,7 @@ pre,
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .ext-whitelist-input:focus {
@@ -3465,7 +3486,7 @@ pre,
   min-height: 0;
   overflow: auto;
   padding: 6px 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   background: var(--bg-code);
   color: var(--text-primary);
@@ -3676,7 +3697,7 @@ pre,
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -3698,14 +3719,14 @@ pre,
 }
 
 .settings-model-head {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
   padding: 0 2px;
 }
 
 .settings-model-id {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3722,7 +3743,7 @@ pre,
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -3771,7 +3792,7 @@ pre,
 
 .confirm-modal-desc {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.55;
   color: var(--text-primary);
 }
@@ -3906,7 +3927,7 @@ pre,
 
 .settings-section-title {
   margin: 4px 0 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
@@ -4077,7 +4098,7 @@ details.settings-hint[open] > summary {
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   resize: vertical;
   outline: none;
@@ -4089,7 +4110,7 @@ details.settings-hint[open] > summary {
 
 .settings-feedback {
   padding: 8px 18px;
-  font-size: 12.5px;
+  font-size: 13px;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -4223,7 +4244,7 @@ details.settings-hint[open] > summary {
 }
 
 .trust-recent-path {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4244,7 +4265,7 @@ details.settings-hint[open] > summary {
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -4296,7 +4317,7 @@ details.settings-hint[open] > summary {
   border-radius: 6px;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -4610,7 +4631,7 @@ details.settings-hint[open] > summary {
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.35;
   box-shadow: var(--shadow-float);
   white-space: nowrap;

@@ -8,12 +8,18 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <script>
       (() => {
         try {
+          const ua = `${navigator.platform || ""} ${navigator.userAgent || ""}`;
+          document.documentElement.dataset.os = /win/i.test(ua)
+            ? "windows"
+            : /mac/i.test(ua)
+              ? "macos"
+              : "linux";
           const pref = localStorage.getItem("acode-theme") || "system";
           const dark =
             pref === "dark" ||
