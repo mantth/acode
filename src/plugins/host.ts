@@ -234,6 +234,7 @@ export class PluginHost {
           plugin: pluginName,
           title: input.title,
           ...(input.titleI18n ? { titleI18n: input.titleI18n } : {}),
+          ...(input.icon ? { icon: input.icon.trim() } : {}),
           placement: input.placement ?? "sidebar",
           ...(input.badge !== undefined ? { badge: input.badge } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),

@@ -619,6 +619,7 @@ ${cardsHtml.join("")}
       id: "ateam-inbox",
       title: "ATeam Inbox",
       titleI18n: { zh: "ATeam 收件箱" },
+      icon: "inbox",
       placement: "sidebar",
       badge: total > 0 ? String(total) : disconnectedServers.length > 0 ? "!" : undefined,
       html,

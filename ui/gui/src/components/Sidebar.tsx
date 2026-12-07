@@ -24,6 +24,7 @@ import {
   ForkIcon,
   GitBranchIcon,
   PinIcon,
+  PluginPanelIcon,
   PlusIcon,
   RefreshIcon,
   RestoreIcon,
@@ -1151,7 +1152,11 @@ export function Sidebar({
                       }
                     }}
                   >
-                    <SparkleIcon size={12} className="sidebar-plugin-dock-icon" />
+                    <PluginPanelIcon
+                      icon={panel.icon}
+                      size={12}
+                      className="sidebar-plugin-dock-icon"
+                    />
                     <span className="sidebar-plugin-dock-title">{panelTitle}</span>
                     {panel.badge && <span className="plugin-tab-badge">{panel.badge}</span>}
                   </button>

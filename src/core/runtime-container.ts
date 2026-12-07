@@ -9,6 +9,7 @@ import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
 import { createATeamInboxPlugin } from "../plugins/ateam-inbox/index.js";
 import { PluginHost } from "../plugins/host.js";
+import { createTraceInspectorPlugin } from "../plugins/trace-inspector/index.js";
 import type { AgentPlugin } from "../plugins/types.js";
 import {
   createDeepSeekSearchPlugin,
@@ -126,6 +127,11 @@ function initCapabilitiesLayer(params: {
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
   pluginHost.registerOptionalPluginFactory("ateam-inbox", () => createATeamInboxPlugin());
+  pluginHost.registerOptionalPluginFactory("trace-inspector", () =>
+    createTraceInspectorPlugin({
+      tracesDir: join(params.workspace.workspaceDataDir, "traces"),
+    }),
+  );
 
   // Register core workspace tools, background process tools, todo tools, multi-layer memory tools & progressive skill tools
   for (const tool of createBuiltinTools({ sandbox: params.config.sandbox })) {

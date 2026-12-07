@@ -420,6 +420,7 @@ export interface PluginPanel {
   plugin: string;
   title: string;
   titleI18n?: Partial<Record<Locale, string>>;
+  icon?: string;
   placement: "sidebar" | "inspector" | "modal";
   badge?: string;
   html?: string;

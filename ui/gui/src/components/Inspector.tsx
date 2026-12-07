@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { guiApi } from "../api/client";
@@ -29,6 +30,7 @@ import {
   ArrowUpIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   ColumnsIcon,
   CompressIcon,
@@ -40,10 +42,11 @@ import {
   GitMergeIcon,
   LayersIcon,
   ListChecksIcon,
+  PluginPanelIcon,
   PlusIcon,
+  PuzzleIcon,
   RefreshIcon,
   ShieldIcon,
-  SparkleIcon,
   TerminalIcon,
   TrashIcon,
   WrenchIcon,
@@ -334,11 +337,50 @@ export function Inspector({
     () => pluginPanels.filter((p) => p.placement === "inspector"),
     [pluginPanels],
   );
+  const [pluginMenuOpen, setPluginMenuOpen] = useState(false);
+  const pluginMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeInspectorPlugin = useMemo(() => {
+    if (!tab.startsWith("plugin:")) return null;
+    const id = tab.slice("plugin:".length);
+    return inspectorPluginPanels.find((p) => p.id === id) ?? null;
+  }, [tab, inspectorPluginPanels]);
+
+  const multiPluginBadge = useMemo(() => {
+    if (activeInspectorPlugin?.badge) return activeInspectorPlugin.badge;
+    if (inspectorPluginPanels.some((p) => p.badge === "!")) return "!";
+    return inspectorPluginPanels.find((p) => p.badge)?.badge;
+  }, [activeInspectorPlugin, inspectorPluginPanels]);
+
+  useEffect(() => {
+    if (!pluginMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (pluginMenuRef.current && !pluginMenuRef.current.contains(event.target as Node)) {
+        setPluginMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPluginMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pluginMenuOpen]);
+
+  useEffect(() => {
+    if (inspectorPluginPanels.length <= 1 && pluginMenuOpen) {
+      setPluginMenuOpen(false);
+    }
+  }, [inspectorPluginPanels.length, pluginMenuOpen]);
 
   useEffect(() => {
     if (!requestedPluginPanelId) return;
     if (inspectorPluginPanels.some((p) => p.id === requestedPluginPanelId)) {
       setTab(`plugin:${requestedPluginPanelId}`);
+      setPluginMenuOpen(false);
       onClearRequestedPluginPanel?.();
     }
   }, [requestedPluginPanelId, inspectorPluginPanels, onClearRequestedPluginPanel]);
@@ -388,7 +430,10 @@ export function Inspector({
             title={t.tabOverview}
             aria-label={t.tabOverview}
             className={`segmented-tab-btn${tab === "overview" ? " active" : ""}`}
-            onClick={() => setTab("overview")}
+            onClick={() => {
+              setPluginMenuOpen(false);
+              setTab("overview");
+            }}
           >
             <LayersIcon size={14} />
           </button>
@@ -399,7 +444,10 @@ export function Inspector({
             title={t.tabFiles}
             aria-label={t.tabFiles}
             className={`segmented-tab-btn${tab === "files" ? " active" : ""}`}
-            onClick={() => setTab("files")}
+            onClick={() => {
+              setPluginMenuOpen(false);
+              setTab("files");
+            }}
           >
             <FileTextIcon size={14} />
           </button>
@@ -410,7 +458,10 @@ export function Inspector({
             title={t.tabDiff}
             aria-label={t.tabDiff}
             className={`segmented-tab-btn${tab === "diff" ? " active" : ""}`}
-            onClick={() => setTab("diff")}
+            onClick={() => {
+              setPluginMenuOpen(false);
+              setTab("diff");
+            }}
           >
             <FileDiffIcon size={14} />
           </button>
@@ -421,29 +472,98 @@ export function Inspector({
             title={t.tabTerminal}
             aria-label={t.tabTerminal}
             className={`segmented-tab-btn${tab === "terminal" ? " active" : ""}`}
-            onClick={() => setTab("terminal")}
+            onClick={() => {
+              setPluginMenuOpen(false);
+              setTab("terminal");
+            }}
           >
             <TerminalIcon size={14} />
           </button>
-          {inspectorPluginPanels.map((panel) => {
-            const panelTitle = panel.titleI18n?.[locale] ?? panel.title;
-            const panelTab: InspectorTab = `plugin:${panel.id}`;
-            return (
+          {inspectorPluginPanels.length === 1 &&
+            (() => {
+              const panel = inspectorPluginPanels[0];
+              if (!panel) return null;
+              const panelTitle = panel.titleI18n?.[locale] ?? panel.title;
+              const panelTab: InspectorTab = `plugin:${panel.id}`;
+              return (
+                <button
+                  key={panel.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === panelTab}
+                  title={panelTitle}
+                  aria-label={panelTitle}
+                  className={`segmented-tab-btn plugin-tab-btn${tab === panelTab ? " active" : ""}`}
+                  onClick={() => setTab(panelTab)}
+                >
+                  <PluginPanelIcon icon={panel.icon} size={14} />
+                  {panel.badge && <span className="plugin-tab-badge">{panel.badge}</span>}
+                </button>
+              );
+            })()}
+          {inspectorPluginPanels.length > 1 && (
+            <div ref={pluginMenuRef} className="inspector-plugin-menu-wrap">
               <button
-                key={panel.id}
                 type="button"
                 role="tab"
-                aria-selected={tab === panelTab}
-                title={panelTitle}
-                aria-label={panelTitle}
-                className={`segmented-tab-btn plugin-tab-btn${tab === panelTab ? " active" : ""}`}
-                onClick={() => setTab(panelTab)}
+                aria-selected={Boolean(activeInspectorPlugin)}
+                aria-haspopup="menu"
+                aria-expanded={pluginMenuOpen}
+                title={
+                  activeInspectorPlugin
+                    ? (activeInspectorPlugin.titleI18n?.[locale] ?? activeInspectorPlugin.title)
+                    : locale === "zh"
+                      ? "插件"
+                      : "Plugins"
+                }
+                aria-label={locale === "zh" ? "插件菜单" : "Plugin panels"}
+                className={`segmented-tab-btn plugin-tab-btn plugin-menu-trigger${
+                  activeInspectorPlugin || pluginMenuOpen ? " active" : ""
+                }`}
+                onClick={() => setPluginMenuOpen((prev) => !prev)}
               >
-                <SparkleIcon size={13} />
-                {panel.badge && <span className="plugin-tab-badge">{panel.badge}</span>}
+                {activeInspectorPlugin ? (
+                  <PluginPanelIcon icon={activeInspectorPlugin.icon} size={14} />
+                ) : (
+                  <PuzzleIcon size={14} />
+                )}
+                {multiPluginBadge && <span className="plugin-tab-badge">{multiPluginBadge}</span>}
+                <ChevronDownIcon
+                  size={10}
+                  className={`plugin-menu-caret${pluginMenuOpen ? " open" : ""}`}
+                />
               </button>
-            );
-          })}
+              {pluginMenuOpen && (
+                <div className="inspector-plugin-menu" role="menu">
+                  {inspectorPluginPanels.map((panel) => {
+                    const panelTitle = panel.titleI18n?.[locale] ?? panel.title;
+                    const panelTab: InspectorTab = `plugin:${panel.id}`;
+                    const isSelected = tab === panelTab;
+                    return (
+                      <button
+                        key={panel.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        className={`inspector-plugin-menu-item${isSelected ? " active" : ""}`}
+                        onClick={() => {
+                          setTab(panelTab);
+                          setPluginMenuOpen(false);
+                        }}
+                      >
+                        <PluginPanelIcon icon={panel.icon} size={14} />
+                        <span className="inspector-plugin-menu-title">{panelTitle}</span>
+                        {panel.badge && <span className="plugin-tab-badge">{panel.badge}</span>}
+                        {isSelected && (
+                          <CheckIcon size={12} className="inspector-plugin-menu-check" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

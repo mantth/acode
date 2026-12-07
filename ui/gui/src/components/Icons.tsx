@@ -472,6 +472,108 @@ export function BotIcon(props: IconProps) {
   );
 }
 
+export function ActivityIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+    </Icon>
+  );
+}
+
+export function InboxIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+    </Icon>
+  );
+}
+
+export function PuzzleIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z" />
+    </Icon>
+  );
+}
+
+export function PluginPanelIcon({
+  icon,
+  size = 14,
+  className,
+}: {
+  icon?: string;
+  size?: number;
+  className?: string;
+}) {
+  const key = (icon ?? "").trim().toLowerCase();
+  const props: IconProps = { size, className };
+  switch (key) {
+    case "activity":
+    case "trace":
+    case "pulse":
+      return <ActivityIcon {...props} />;
+    case "inbox":
+    case "mail":
+      return <InboxIcon {...props} />;
+    case "puzzle":
+    case "plugin":
+    case "plugins":
+      return <PuzzleIcon {...props} />;
+    case "terminal":
+      return <TerminalIcon {...props} />;
+    case "search":
+      return <SearchIcon {...props} />;
+    case "layers":
+      return <LayersIcon {...props} />;
+    case "wrench":
+    case "tool":
+      return <WrenchIcon {...props} />;
+    case "bot":
+    case "agent":
+      return <BotIcon {...props} />;
+    case "server":
+    case "mcp":
+      return <ServerIcon {...props} />;
+    case "shield":
+      return <ShieldIcon {...props} />;
+    case "zap":
+      return <ZapIcon {...props} />;
+    case "eye":
+      return <EyeIcon {...props} />;
+    case "compass":
+      return <CompassIcon {...props} />;
+    case "checklist":
+    case "todo":
+      return <ListChecksIcon {...props} />;
+    case "file":
+      return <FileTextIcon {...props} />;
+    case "diff":
+      return <FileDiffIcon {...props} />;
+    case "settings":
+      return <SettingsIcon {...props} />;
+    case "play":
+      return <PlayIcon {...props} />;
+    case "sparkles":
+      return <SparkleIcon {...props} />;
+    default: {
+      const trimmed = (icon ?? "").trim();
+      if (trimmed && !trimmed.startsWith("<") && [...trimmed].length <= 2) {
+        return (
+          <span
+            aria-hidden="true"
+            className={className ? `plugin-custom-glyph ${className}` : "plugin-custom-glyph"}
+            style={{ fontSize: `${size}px`, lineHeight: 1 }}
+          >
+            {trimmed}
+          </span>
+        );
+      }
+      return <SparkleIcon {...props} />;
+    }
+  }
+}
+
 export function AcodeLogo({ size = 22, className }: { size?: number; className?: string }) {
   return (
     <img

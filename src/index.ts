@@ -295,6 +295,14 @@ export {
 } from "./plugins/ateam-inbox/index.js";
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
+export {
+  createTraceInspectorPlugin,
+  listTraceSessions,
+  loadTraceSnapshot,
+  type TraceInspectorPluginOptions,
+  type TraceInspectorSnapshot,
+  type TraceSessionListItem,
+} from "./plugins/trace-inspector/index.js";
 export type {
   AgentController,
   AgentPlugin,

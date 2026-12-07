@@ -165,6 +165,8 @@ export interface PluginPanel {
   plugin: string;
   title: string;
   titleI18n?: Partial<Record<Locale, string>>;
+  /** Optional icon name (e.g. "activity", "inbox", "puzzle", "wrench") or emoji glyph */
+  icon?: string;
   /** Where the panel renders in GUI: left Sidebar bottom dock (default), right Inspector tab, or modal dialog */
   placement: "sidebar" | "inspector" | "modal";
   /** Optional compact badge (e.g. unread count "3") */
@@ -182,6 +184,8 @@ export interface PluginPanelInput {
   id: string;
   title: string;
   titleI18n?: Partial<Record<Locale, string>>;
+  /** Optional icon name (e.g. "activity", "inbox", "puzzle", "wrench") or emoji glyph */
+  icon?: string;
   placement?: "sidebar" | "inspector" | "modal";
   badge?: string;
   html?: string;
