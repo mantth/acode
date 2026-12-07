@@ -1,3 +1,11 @@
+export {
+  ACP_PROTOCOL_VERSION,
+  type AcpPromptContentBlock,
+  type AcpRuntimeFactoryParams,
+  AcpServer,
+  type AcpServerOptions,
+  extractAcpPromptInput,
+} from "./acp/server.js";
 export { runCli } from "./cli.js";
 export {
   buildDefaultConfigTemplate,

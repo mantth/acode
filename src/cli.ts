@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { AcpServer } from "./acp/server.js";
 import { initConfig } from "./config/init.js";
 import { loadConfig, resolveHomeDir } from "./config/loader.js";
 import type { AgentConfig } from "./config/types.js";
@@ -31,7 +32,7 @@ export const OUTPUT_FORMATS = ["text", "json", "stream-json"] as const;
 export type OutputFormat = (typeof OUTPUT_FORMATS)[number];
 
 export interface CliArgs {
-  command?: "init" | "sessions";
+  command?: "init" | "sessions" | "acp";
   subcommand?: string;
   provider?: string;
   model?: string;
@@ -227,6 +228,8 @@ export function parseCliArgs(argv: string[]): CliArgs {
       }
     } else if (token === "init" && !args.command && !args.printPrompt) {
       args.command = "init";
+    } else if (token === "--acp" || (token === "acp" && !args.command && !args.printPrompt)) {
+      args.command = "acp";
     } else if (token === "sessions" && !args.command && !args.printPrompt) {
       args.command = "sessions";
     } else if (args.command === "sessions" && !args.subcommand && !token.startsWith("-")) {
@@ -534,6 +537,7 @@ function printHelp(locale: Locale = "en"): void {
   acode [选项] [提示词]
   acode init [选项]            初始化生成 config.json（默认 .acode/config.json）
   acode sessions [list] [选项] 列出当前工作区的历史会话
+  acode acp [选项]             启动 ACP (Agent Client Protocol) stdio JSON-RPC 服务（也支持 --acp）
 
 选项:
   -p, --print [prompt]         以无头打印模式运行单次提示并退出（传入 "-" 或省略时从 stdin 读取）
@@ -578,6 +582,7 @@ Usage:
   acode [options] [prompt]
   acode init [options]         Initialize a starter config.json (default: .acode/config.json)
   acode sessions [list] [opts] List recorded sessions for the workspace
+  acode acp [options]          Start the ACP (Agent Client Protocol) stdio JSON-RPC server (also --acp)
 
 Options:
   -p, --print [prompt]         Run a single prompt in headless print mode (pass "-" or omit to read stdin)
@@ -779,6 +784,44 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
 
     return cfg;
   };
+
+  if (parsed.command === "acp") {
+    const restoreConsole = redirectConsoleToStderr(parsed.quiet);
+    const acpServer = new AcpServer({
+      defaultCwd: workspaceRoot,
+      createRuntime: async ({ cwd, sessionId }) => {
+        const sessionConfig = buildConfigForWorkspace(cwd);
+        const runtime = await SessionRuntime.create({
+          workspaceRoot: cwd,
+          config: sessionConfig,
+          sessionId,
+          plugins: [builtinCommandsPlugin],
+        });
+        if (parsed.allowedTools.length > 0 || parsed.disallowedTools.length > 0) {
+          applyToolFilters(runtime.toolRegistry, {
+            allowedTools: parsed.allowedTools,
+            disallowedTools: parsed.disallowedTools,
+          });
+        }
+        return runtime;
+      },
+    });
+
+    const onSignal = () => {
+      void acpServer.stop();
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    try {
+      await acpServer.start();
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      await acpServer.stop();
+      restoreConsole();
+    }
+    return;
+  }
 
   const config = buildConfigForWorkspace(workspaceRoot);
 
