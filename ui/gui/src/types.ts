@@ -424,6 +424,7 @@ export interface PluginPanel {
   placement: "sidebar" | "inspector" | "modal";
   badge?: string;
   html?: string;
+  data?: unknown;
   markdown?: string;
   actions?: PluginAction[];
   updatedAt: string;

@@ -81,6 +81,34 @@ export interface MCPServerStatus {
   sessionId?: string;
   error?: string;
   lastCheckedAt?: string;
+  /** True when the connected MCP server advertises `capabilities.resources.subscribe` */
+  supportsResourceSubscribe?: boolean;
+  /** Negotiated MCP protocol version (e.g. "2026-07-28", "2025-11-25") */
+  protocolVersion?: string;
+  /** Negotiated MCP protocol era ("modern" = 2026-07-28+ `subscriptions/listen`, "legacy" = 2025-era) */
+  protocolEra?: "modern" | "legacy";
+}
+
+export interface MCPResourceInfo {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface MCPResourceReadResult {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+}
+
+export interface MCPNotificationEvent {
+  serverName: string;
+  /** Sanitized identifier matching `mcp__<safeServerName>__*` tool prefixes */
+  safeServerName: string;
+  method: string;
+  params?: Record<string, unknown>;
 }
 
 export interface PluginAction {
@@ -180,6 +208,8 @@ export interface PluginPanel {
   badge?: string;
   /** Optional custom HTML rendered inside a sandboxed iframe (allow-scripts, opaque origin) */
   html?: string;
+  /** Optional structured data hot-pushed into the iframe via `window.acodePanel.onData` without reloading `srcDoc` */
+  data?: unknown;
   /** Optional Markdown rendered natively when custom HTML is not needed */
   markdown?: string;
   /** Optional declarative actions shown in the panel header */
@@ -196,6 +226,8 @@ export interface PluginPanelInput {
   placement?: "sidebar" | "inspector" | "modal";
   badge?: string;
   html?: string;
+  /** Optional structured data hot-pushed into the iframe without reloading `srcDoc` */
+  data?: unknown;
   markdown?: string;
   actions?: PluginAction[];
   /** Optional server-side callback triggered when the iframe calls window.acodePanel.invoke(action, payload) */
@@ -354,6 +386,14 @@ export interface PluginAPI {
   ): Promise<MCPServerStatus[]>;
   /** Subscribe to MCP server status changes (connect, disconnect, reconnect) */
   onMcpStatusChange(listener: (statuses: MCPServerStatus[]) => void): () => void;
+  /** Subscribe to server-pushed MCP notifications (e.g. notifications/resources/updated) */
+  onMcpNotification(listener: (event: MCPNotificationEvent) => void): () => void;
+  /** List MCP resources exposed by a connected server */
+  listMcpResources(serverName: string): Promise<MCPResourceInfo[]>;
+  /** Read a single MCP resource URI from a connected server */
+  readMcpResource(serverName: string, uri: string): Promise<MCPResourceReadResult[]>;
+  /** Subscribe to live updates for an MCP resource URI (auto-resubscribed on reconnect) */
+  subscribeMcpResource(serverName: string, uri: string): Promise<() => Promise<void>>;
 }
 
 export interface AgentPlugin {

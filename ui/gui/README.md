@@ -106,7 +106,7 @@ Register a persistent UI panel rendered in one of three placements:
 A panel can render either:
 
 - **Native Markdown** (`markdown: "## Summary\n..."`) using acode's built-in Markdown renderer, or
-- **Custom HTML** (`html: "<style>...</style><div>...</div><script>...</script>"`) inside an isolated `<iframe sandbox="allow-scripts">` (opaque origin).
+- **Custom HTML** (`html: "<style>...</style><div>...</div><script>...</script>"`) inside an isolated `<iframe sandbox="allow-scripts">` (opaque origin), optionally paired with a structured `data` payload that hot-pushes updates via `postMessage` **without reloading the iframe** as long as `html` stays constant.
 
 ```ts
 api.registerPanel({
@@ -148,6 +148,8 @@ Inside an HTML panel's `sandbox="allow-scripts"` iframe, the host automatically 
 | `window.acodePanel.sendPrompt(text)`         | Submits a user prompt to the active session (ignored while the agent is already running).                                                                    |
 | `window.acodePanel.runCommand(command)`      | Executes a registered slash command (must start with `/`, e.g. `"/ateam check"`).                                                                            |
 | `window.acodePanel.invoke(action, payload?)` | Calls `POST /api/plugin-panels/:id/action` and resolves/rejects with the plugin's `onAction` return value or error. Triggers a GUI state refresh on success. |
+| `window.acodePanel.onData(listener)`         | Subscribes to structured `panel.data` hot-pushes (`acode:panel-data`) without reloading the iframe. Returns an unsubscribe function and replays latest data. |
+| `window.acodePanel.getData()`                | Synchronously returns the latest `panel.data` payload received by the iframe.                                                                                |
 
 **Security model:**
 
@@ -170,9 +172,12 @@ Plugins can interact directly with bridged MCP tools and MCP connection health:
 
 - `api.listTools()` — inspect all registered built-in, plugin, and MCP tools (`mcp__<server>__<tool>`).
 - `api.executeTool(name, args, signal?)` — execute any registered tool directly (e.g., background polling).
-- `api.listMcpStatus()` — read current MCP server connection statuses.
+- `api.listMcpStatus()` — read current MCP server connection statuses (including `supportsResourceSubscribe`).
 - `api.checkMcpConnection(serverName?, { autoReconnect })` — probe and optionally auto-reconnect MCP servers.
 - `api.onMcpStatusChange(listener)` — subscribe to connect/disconnect/reconnect updates.
+- `api.onMcpNotification(listener)` — subscribe to server-initiated MCP notifications (e.g. `notifications/resources/updated` over Streamable HTTP SSE).
+- `api.listMcpResources(serverName)` / `api.readMcpResource(serverName, uri)` — list and read MCP resources exposed by a connected server.
+- `api.subscribeMcpResource(serverName, uri)` — subscribe to MCP resource update notifications (`resources/subscribe`), automatically restored across reconnects; returns an async unsubscribe handle.
 - `api.registerHooks({ onContextBuild, ... })` — inject dynamic context (`cacheable: false` segments are attached to the latest user message to preserve KV prefix caching).
 
 ---

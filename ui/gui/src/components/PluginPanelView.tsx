@@ -68,6 +68,9 @@ function buildSandboxedSrcDoc(
   var panelId = ${safePanelId};
   var pending = Object.create(null);
   var seq = 0;
+  var hasData = false;
+  var latestData = undefined;
+  var dataListeners = [];
   window.addEventListener("message", function (ev) {
     var d = ev && ev.data;
     if (!d || typeof d !== "object") return;
@@ -76,6 +79,14 @@ function buildSandboxedSrcDoc(
       if (styleEl) styleEl.textContent = d.themeCss;
       if (d.theme === "dark" || d.theme === "light") {
         document.documentElement.dataset.theme = d.theme;
+      }
+      return;
+    }
+    if (d.type === "acode:panel-data" && d.panelId === panelId) {
+      hasData = true;
+      latestData = d.data;
+      for (var i = 0; i < dataListeners.length; i++) {
+        try { dataListeners[i](latestData); } catch (_) {}
       }
       return;
     }
@@ -92,6 +103,20 @@ function buildSandboxedSrcDoc(
     },
     runCommand: function (command) {
       window.parent.postMessage({ type: "acode:panel-command", panelId: panelId, command: String(command || "") }, "*");
+    },
+    onData: function (listener) {
+      if (typeof listener !== "function") return function () {};
+      dataListeners.push(listener);
+      if (hasData) {
+        try { listener(latestData); } catch (_) {}
+      }
+      return function () {
+        var idx = dataListeners.indexOf(listener);
+        if (idx >= 0) dataListeners.splice(idx, 1);
+      };
+    },
+    getData: function () {
+      return latestData;
     },
     invoke: function (action, payload) {
       var requestId = "req_" + (++seq) + "_" + Date.now();
@@ -160,6 +185,19 @@ export function PluginPanelView({
     const { theme, themeCss } = readThemeSnapshot();
     iframeWin.postMessage({ type: "acode:panel-theme", theme, themeCss }, "*");
   }, []);
+
+  const syncDataToIframe = useCallback(() => {
+    if (panel.data === undefined) return;
+    const iframeWin = iframeRef.current?.contentWindow;
+    if (!iframeWin) return;
+    iframeWin.postMessage({ type: "acode:panel-data", panelId: panel.id, data: panel.data }, "*");
+  }, [panel.id, panel.data]);
+
+  // Hot-push structured panel data whenever it changes without reloading iframe.srcDoc
+  useEffect(() => {
+    if (!panel.html) return;
+    syncDataToIframe();
+  }, [panel.html, syncDataToIframe]);
 
   // Keep sandboxed iframe theme CSS variables in sync whenever light/dark/system theme changes
   useEffect(() => {
@@ -280,7 +318,10 @@ export function PluginPanelView({
           title={title}
           sandbox="allow-scripts"
           srcDoc={srcDoc}
-          onLoad={syncThemeToIframe}
+          onLoad={() => {
+            syncThemeToIframe();
+            syncDataToIframe();
+          }}
         />
       ) : panel.markdown ? (
         <div className="plugin-panel-markdown">

@@ -245,6 +245,7 @@ export class PluginHost {
           placement: input.placement ?? "sidebar",
           ...(input.badge !== undefined ? { badge: input.badge } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),
+          ...(input.data !== undefined ? { data: input.data } : {}),
           ...(input.markdown !== undefined ? { markdown: input.markdown } : {}),
           ...(input.actions && input.actions.length > 0 ? { actions: input.actions } : {}),
           updatedAt: new Date().toISOString(),
@@ -293,6 +294,22 @@ export class PluginHost {
       onMcpStatusChange: (listener: (statuses: MCPServerStatus[]) => void) => {
         if (!this.runtimeCtx.mcpManager) return () => {};
         return this.runtimeCtx.mcpManager.subscribe(listener);
+      },
+      onMcpNotification: (listener) => {
+        if (!this.runtimeCtx.mcpManager) return () => {};
+        return this.runtimeCtx.mcpManager.subscribeNotifications(listener);
+      },
+      listMcpResources: async (serverName: string) => {
+        if (!this.runtimeCtx.mcpManager) return [];
+        return await this.runtimeCtx.mcpManager.listResources(serverName);
+      },
+      readMcpResource: async (serverName: string, uri: string) => {
+        if (!this.runtimeCtx.mcpManager) return [];
+        return await this.runtimeCtx.mcpManager.readResource(serverName, uri);
+      },
+      subscribeMcpResource: async (serverName: string, uri: string) => {
+        if (!this.runtimeCtx.mcpManager) return async () => {};
+        return await this.runtimeCtx.mcpManager.subscribeResource(serverName, uri);
       },
     };
   }

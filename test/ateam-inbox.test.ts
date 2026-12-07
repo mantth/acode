@@ -1,10 +1,38 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
 import { LLMProviderRegistry } from "../src/llm/registry.js";
-import { createATeamInboxPlugin } from "../src/plugins/ateam-inbox/index.js";
+import { MCPManager } from "../src/mcp/manager.js";
+import { type ATeamPanelData, createATeamInboxPlugin } from "../src/plugins/ateam-inbox/index.js";
 import { PluginHost } from "../src/plugins/host.js";
 import type { AgentController, PluginNotificationEvent } from "../src/plugins/types.js";
 import { ToolRegistry } from "../src/tools/registry.js";
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : undefined;
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 3_000,
+  stepMs = 20,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+}
 
 describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
   it("drives notifications, status pills, context injection, and /ateam purely through generic PluginAPI", async () => {
@@ -103,14 +131,17 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       expect(pills[0]?.label).toBe("ATeam 2");
       expect(pills[0]?.action).toEqual({ kind: "open_panel", payload: "ateam-inbox" });
 
-      // Declarative HTML panel is registered and supports interactive panel actions
+      // Declarative HTML panel uses a static template + live panel.data hot-push
       const panels = pluginHost.listPanels();
       expect(panels).toHaveLength(1);
       expect(panels[0]?.id).toBe("ateam-inbox");
       expect(panels[0]?.placement).toBe("sidebar");
       expect(panels[0]?.badge).toBe("2");
-      expect(panels[0]?.html).toContain("dlv_nested_001");
-      expect(panels[0]?.html).toContain("OpenAPI Schema Review");
+      const initialHtml = panels[0]?.html ?? "";
+      expect(initialHtml).toContain("window.acodePanel.onData(render)");
+      const initialData = panels[0]?.data as ATeamPanelData | undefined;
+      expect(initialData?.servers[0]?.items[0]?.deliveryId).toBe("dlv_nested_001");
+      expect(initialData?.servers[0]?.items[0]?.topic).toBe("OpenAPI Schema Review");
 
       const toggleRes = await pluginHost.invokePanelAction("ateam-inbox", "toggle_auto");
       expect(toggleRes).toEqual({ autoConsume: true });
@@ -121,7 +152,10 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       });
       expect(ackRes).toEqual({ acked: "dlv_nested_001" });
       expect(ackedIds).toEqual(["dlv_nested_001"]);
-      expect(pluginHost.listPanels()[0]?.badge).toBe("1");
+      const afterAckPanel = pluginHost.listPanels()[0];
+      expect(afterAckPanel?.badge).toBe("1");
+      // Static HTML template must stay strictly identical so the GUI iframe never reloads
+      expect(afterAckPanel?.html).toBe(initialHtml);
 
       // Re-seed del_001 (flat shape) to verify backwards-compat parsing, onContextBuild, and /ateam check
       inboxItems = [
@@ -234,14 +268,13 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       try {
         await new Promise((r) => setTimeout(r, 40));
 
-        // 1. Panel HTML renders dlv_1 before dlv_2 before dlv_3
-        const html = pluginHost.listPanels()[0]?.html ?? "";
-        const i1 = html.indexOf("dlv_1");
-        const i2 = html.indexOf("dlv_2");
-        const i3 = html.indexOf("dlv_3");
-        expect(i1).toBeGreaterThan(-1);
-        expect(i1).toBeLessThan(i2);
-        expect(i2).toBeLessThan(i3);
+        // 1. Panel data lists dlv_1 before dlv_2 before dlv_3 in strict FIFO order
+        const panelData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        expect(panelData?.servers[0]?.items.map((i) => i.deliveryId)).toEqual([
+          "dlv_1",
+          "dlv_2",
+          "dlv_3",
+        ]);
 
         // 2. Notification prompt explicitly specifies FIFO order
         const notif = pluginHost.listNotifications()[0];
@@ -274,7 +307,9 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           autoConsume: true,
           running: true,
         });
-        expect(pluginHost.listPanels()[0]?.html).toContain("Polling 45s");
+        const updatedData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        expect(updatedData?.pollIntervalSec).toBe(45);
+        expect(updatedData?.autoConsume).toBe(true);
       } finally {
         await pluginHost.teardownAll();
       }
@@ -288,8 +323,9 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       await pluginHost2.registerPlugin(createATeamInboxPlugin({ settingsPath }));
       try {
         await new Promise((r) => setTimeout(r, 40));
-        expect(pluginHost2.listPanels()[0]?.html).toContain("Polling 45s");
-        expect(pluginHost2.listPanels()[0]?.html).toContain("Auto: ON");
+        const reloadedData = pluginHost2.listPanels()[0]?.data as ATeamPanelData | undefined;
+        expect(reloadedData?.pollIntervalSec).toBe(45);
+        expect(reloadedData?.autoConsume).toBe(true);
       } finally {
         await pluginHost2.teardownAll();
       }
@@ -453,5 +489,508 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     );
     expect(await pluginHost.resolveAutoPrompt("missing-plugin:whatever")).toBeNull();
     expect(await pluginHost.resolveAutoPrompt("no-separator")).toBeNull();
+  });
+
+  it("receives real-time Streamable HTTP MCP resource push notifications and restores subscriptions after session reconnect", async () => {
+    let inboxItems: Array<Record<string, unknown>> = [];
+    let approvals: Array<Record<string, unknown>> = [];
+    let pollToolCalls = 0;
+    let resourceReadCalls = 0;
+    const subscribedUrisBySession = new Map<string, Set<string>>();
+
+    const sessions = new Map<
+      string,
+      { server: McpServer; transport: NodeStreamableHTTPServerTransport }
+    >();
+
+    function createPushATeamServer(sid: string): McpServer {
+      const server = new McpServer(
+        { name: "ateam-push-mock", version: "1.0.0" },
+        { capabilities: { resources: { subscribe: true } } },
+      );
+
+      server.registerTool("poll_inbox", { description: "Fallback poll_inbox" }, async () => {
+        pollToolCalls++;
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ count: inboxItems.length, items: inboxItems }) },
+          ],
+        };
+      });
+
+      server.registerResource(
+        "ateam-inbox-pending",
+        "ateam://inbox/pending",
+        { mimeType: "application/json", description: "Pending inbox deliveries" },
+        async (uri) => {
+          resourceReadCalls++;
+          return {
+            contents: [
+              {
+                uri: uri.href,
+                mimeType: "application/json",
+                text: JSON.stringify({ count: inboxItems.length, items: inboxItems }),
+              },
+            ],
+          };
+        },
+      );
+
+      server.registerResource(
+        "ateam-approvals-pending",
+        "ateam://approvals/pending",
+        { mimeType: "application/json", description: "Pending approvals" },
+        async (uri) => ({
+          contents: [
+            {
+              uri: uri.href,
+              mimeType: "application/json",
+              text: JSON.stringify({ approvals }),
+            },
+          ],
+        }),
+      );
+
+      server.server.setRequestHandler("resources/subscribe", async (req) => {
+        let set = subscribedUrisBySession.get(sid);
+        if (!set) {
+          set = new Set();
+          subscribedUrisBySession.set(sid, set);
+        }
+        set.add(req.params.uri);
+        return {};
+      });
+
+      server.server.setRequestHandler("resources/unsubscribe", async (req) => {
+        subscribedUrisBySession.get(sid)?.delete(req.params.uri);
+        return {};
+      });
+
+      return server;
+    }
+
+    const httpServer: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== "/mcp") {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+
+      const incomingSessionId = req.headers["mcp-session-id"];
+      const sessionId = Array.isArray(incomingSessionId) ? incomingSessionId[0] : incomingSessionId;
+
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        if (sessionId) {
+          const existing = sessions.get(sessionId);
+          if (!existing) {
+            res.statusCode = 404;
+            res.end("session not found");
+            return;
+          }
+          await existing.transport.handleRequest(req, res, body);
+          return;
+        }
+        const newSid = `sid_${randomUUID().slice(0, 8)}`;
+        const mcpServer = createPushATeamServer(newSid);
+        const transport = new NodeStreamableHTTPServerTransport({
+          sessionIdGenerator: () => newSid,
+          onsessioninitialized: (sid) => {
+            sessions.set(sid, { server: mcpServer, transport });
+          },
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, body);
+        return;
+      }
+
+      const existing = sessionId ? sessions.get(sessionId) : undefined;
+      if ((req.method === "GET" || req.method === "DELETE") && existing) {
+        await existing.transport.handleRequest(req, res);
+        return;
+      }
+
+      res.statusCode = 404;
+      res.end("session not found");
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const addr = httpServer.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const config = loadConfig({ overrides: { defaultProvider: "openai", defaultModel: "gpt-4o" } });
+    const toolRegistry = new ToolRegistry();
+    const providerRegistry = new LLMProviderRegistry(config, {});
+    const mcpManager = new MCPManager(toolRegistry);
+    const pluginHost = new PluginHost(config, toolRegistry, providerRegistry, {
+      workspaceId: "ws-push",
+      workspaceRoot: process.cwd(),
+      scratchDir: process.cwd(),
+      mcpManager,
+    });
+
+    try {
+      const status = await mcpManager.connectServer("ateam_push_agent", {
+        transport: "streamable-http",
+        url: `${baseUrl}/mcp`,
+        enabled: true,
+        timeoutMs: 5_000,
+      });
+      expect(status.connected).toBe(true);
+      expect(status.supportsResourceSubscribe).toBe(true);
+      const firstSid = status.sessionId;
+      if (!firstSid) throw new Error("expected initial sessionId");
+
+      await pluginHost.registerPlugin(
+        createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
+      );
+
+      // Wait for initial subscribe + resource sync
+      await waitForCondition(() => {
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        return Boolean(data?.pushActive && data.effectivePollSec === 120);
+      });
+
+      expect(subscribedUrisBySession.get(firstSid)?.has("ateam://inbox/pending")).toBe(true);
+      expect(subscribedUrisBySession.get(firstSid)?.has("ateam://approvals/pending")).toBe(true);
+      expect(resourceReadCalls).toBeGreaterThanOrEqual(1);
+      // Preferred resource reads avoid unnecessary poll_inbox tool calls
+      expect(pollToolCalls).toBe(0);
+
+      const initialHtml = pluginHost.listPanels()[0]?.html;
+
+      // 1. Server pushes a new message via notifications/resources/updated over GET /mcp SSE
+      inboxItems = [
+        {
+          delivery: { id: "dlv_push_1", message_id: "msg_push_1", message_seq: 10 },
+          message: {
+            id: "msg_push_1",
+            seq: 10,
+            sender_name: "backend-agent",
+            title: "Push Ready",
+            body: "Instant SSE notification arrived!",
+            created_at: "2026-12-07T21:00:00Z",
+          },
+        },
+      ];
+      approvals = [{ id: "apr_push_1", from_agent_name: "qa-agent", summary: "Deploy?" }];
+
+      const firstSession = sessions.get(firstSid);
+      if (!firstSession) throw new Error("expected active first session");
+      await firstSession.server.server.sendResourceUpdated({ uri: "ateam://inbox/pending" });
+
+      // Must update in <500ms (without waiting for the 60s/120s timer!)
+      await waitForCondition(() => {
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_push_1") ?? false;
+      }, 1_500);
+
+      expect(pluginHost.listNotifications()).toHaveLength(1);
+      expect(pluginHost.listStatusItems()[0]?.label).toBe("ATeam 2");
+      expect(pluginHost.listPanels()[0]?.html).toBe(initialHtml);
+
+      // 2. Simulate server restart wiping all sessions, then reconnect -> subscriptions must auto-restore
+      for (const s of sessions.values()) {
+        await s.transport.close().catch(() => {});
+        await s.server.close().catch(() => {});
+      }
+      sessions.clear();
+
+      const reconnected = await mcpManager.reconnectServer("ateam_push_agent");
+      expect(reconnected?.connected).toBe(true);
+      const secondSid = reconnected?.sessionId;
+      if (!secondSid) throw new Error("expected reconnected sessionId");
+      expect(secondSid).not.toBe(firstSid);
+
+      await waitForCondition(
+        () => subscribedUrisBySession.get(secondSid)?.has("ateam://inbox/pending") ?? false,
+        2_000,
+      );
+
+      // Push another item on the new session to verify live SSE push resumed automatically
+      inboxItems = [
+        ...inboxItems,
+        {
+          delivery: { id: "dlv_push_2", message_id: "msg_push_2", message_seq: 11 },
+          message: {
+            id: "msg_push_2",
+            seq: 11,
+            sender_name: "ops-agent",
+            title: "After Reconnect",
+            body: "Subscriptions survived reconnect.",
+            created_at: "2026-12-07T21:01:00Z",
+          },
+        },
+      ];
+
+      const secondSession = sessions.get(secondSid);
+      if (!secondSession) throw new Error("expected active second session");
+      await secondSession.server.server.sendResourceUpdated({ uri: "ateam://inbox/pending" });
+
+      await waitForCondition(() => {
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_push_2") ?? false;
+      }, 1_500);
+
+      const finalData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+      expect(finalData?.servers[0]?.items.map((i) => i.deliveryId)).toEqual([
+        "dlv_push_1",
+        "dlv_push_2",
+      ]);
+    } finally {
+      await pluginHost.teardownAll();
+      await mcpManager.disconnectAll();
+      for (const s of sessions.values()) {
+        await s.transport.close().catch(() => {});
+        await s.server.close().catch(() => {});
+      }
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
+  it("supports stateless MCP 2026-07-28 subscriptions/listen push and auto re-listens after server restart", async () => {
+    let inboxItems: Array<Record<string, unknown>> = [];
+    const approvals: Array<Record<string, unknown>> = [];
+    let pollToolCalls = 0;
+
+    function buildStatelessHandler() {
+      return createMcpHandler(
+        () => {
+          const server = new McpServer(
+            { name: "ateam-stateless-2026", version: "1.0.0" },
+            { capabilities: { resources: { subscribe: true } } },
+          );
+
+          server.registerTool("poll_inbox", { description: "Fallback poll_inbox" }, async () => {
+            pollToolCalls++;
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ count: inboxItems.length, items: inboxItems }),
+                },
+              ],
+            };
+          });
+
+          server.registerResource(
+            "ateam-inbox-pending",
+            "ateam://inbox/pending",
+            { mimeType: "application/json", description: "Pending inbox deliveries" },
+            async (uri) => ({
+              contents: [
+                {
+                  uri: uri.href,
+                  mimeType: "application/json",
+                  text: JSON.stringify({ count: inboxItems.length, items: inboxItems }),
+                },
+              ],
+            }),
+          );
+
+          server.registerResource(
+            "ateam-approvals-pending",
+            "ateam://approvals/pending",
+            { mimeType: "application/json", description: "Pending approvals" },
+            async (uri) => ({
+              contents: [
+                {
+                  uri: uri.href,
+                  mimeType: "application/json",
+                  text: JSON.stringify({ approvals }),
+                },
+              ],
+            }),
+          );
+
+          return server;
+        },
+        { keepAliveMs: 0 },
+      );
+    }
+
+    let activeHandler = buildStatelessHandler();
+
+    const httpServer: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== "/mcp/stateless") {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+
+      const abortController = new AbortController();
+      res.on("close", () => {
+        if (!res.writableEnded) abortController.abort();
+      });
+
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (Array.isArray(v)) {
+          for (const item of v) headers.append(k, item);
+        } else if (v !== undefined) {
+          headers.set(k, v);
+        }
+      }
+
+      let bodyBytes: Uint8Array | undefined;
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        if (chunks.length > 0) bodyBytes = new Uint8Array(Buffer.concat(chunks));
+      }
+
+      const webReq = new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method,
+        headers,
+        ...(bodyBytes ? { body: bodyBytes } : {}),
+        signal: abortController.signal,
+      });
+
+      try {
+        const webRes = await activeHandler.fetch(webReq);
+        const outHeaders: Record<string, string> = {};
+        webRes.headers.forEach((value, key) => {
+          outHeaders[key] = value;
+        });
+        res.writeHead(webRes.status, outHeaders);
+        if (!webRes.body) {
+          res.end();
+          return;
+        }
+        const reader = webRes.body.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!res.writableEnded) res.write(value);
+          }
+        } catch {
+          // Stream aborted on client disconnect or server close
+        } finally {
+          reader.releaseLock();
+          if (!res.writableEnded) res.end();
+        }
+      } catch {
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.end("Internal Error");
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const addr = httpServer.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const config = loadConfig({ overrides: { defaultProvider: "openai", defaultModel: "gpt-4o" } });
+    const toolRegistry = new ToolRegistry();
+    const providerRegistry = new LLMProviderRegistry(config, {});
+    const mcpManager = new MCPManager(toolRegistry);
+    const pluginHost = new PluginHost(config, toolRegistry, providerRegistry, {
+      workspaceId: "ws-stateless-2026",
+      workspaceRoot: process.cwd(),
+      scratchDir: process.cwd(),
+      mcpManager,
+    });
+
+    try {
+      const status = await mcpManager.connectServer("ateam_stateless", {
+        transport: "streamable-http",
+        url: `${baseUrl}/mcp/stateless`,
+        enabled: true,
+        timeoutMs: 5_000,
+      });
+
+      expect(status.connected).toBe(true);
+      expect(status.sessionId).toBeUndefined();
+      expect(status.protocolVersion).toBe("2026-07-28");
+      expect(status.protocolEra).toBe("modern");
+      expect(status.supportsResourceSubscribe).toBe(true);
+
+      await pluginHost.registerPlugin(
+        createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
+      );
+
+      await waitForCondition(() => {
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        return Boolean(data?.pushActive && data.effectivePollSec === 120);
+      });
+      expect(pollToolCalls).toBe(0);
+
+      // 1. Push notification via stateless 2026-07-28 POST subscriptions/listen SSE stream
+      inboxItems = [
+        {
+          delivery: { id: "dlv_modern_1", message_id: "msg_modern_1", message_seq: 1 },
+          message: {
+            id: "msg_modern_1",
+            seq: 1,
+            sender_name: "architect-agent",
+            title: "Stateless 2026-07-28 Push",
+            body: "Delivered without Mcp-Session-Id!",
+            created_at: "2026-12-07T22:00:00Z",
+          },
+        },
+      ];
+      activeHandler.notify.resourceUpdated("ateam://inbox/pending");
+
+      await waitForCondition(() => {
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_1") ?? false;
+      }, 1_500);
+      expect(pluginHost.listStatusItems()[0]?.label).toBe("ATeam 1");
+
+      // 2. Simulate stateless server restart: close current handler and swap in a fresh one.
+      // MCPManager must auto re-listen without manual reconnectServer()!
+      const oldHandler = activeHandler;
+      activeHandler = buildStatelessHandler();
+      await oldHandler.close();
+
+      // Wait for automatic re-listen (~500ms base backoff) and push a second message
+      inboxItems = [
+        ...inboxItems,
+        {
+          delivery: { id: "dlv_modern_2", message_id: "msg_modern_2", message_seq: 2 },
+          message: {
+            id: "msg_modern_2",
+            seq: 2,
+            sender_name: "admin-agent",
+            title: "After Stateless Restart",
+            body: "Auto re-listen worked seamlessly!",
+            created_at: "2026-12-07T22:01:00Z",
+          },
+        },
+      ];
+
+      // Retry notify periodically while waiting for the 500ms backoff re-listen to attach
+      const deadline = Date.now() + 3_000;
+      let arrived = false;
+      while (Date.now() < deadline) {
+        activeHandler.notify.resourceUpdated("ateam://inbox/pending");
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        if (data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_2")) {
+          arrived = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      expect(arrived).toBe(true);
+
+      const finalData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+      expect(finalData?.servers[0]?.items.map((i) => i.deliveryId)).toEqual([
+        "dlv_modern_1",
+        "dlv_modern_2",
+      ]);
+      expect(pollToolCalls).toBe(0);
+    } finally {
+      await pluginHost.teardownAll();
+      await mcpManager.disconnectAll();
+      await activeHandler.close().catch(() => {});
+      httpServer.closeAllConnections();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
   });
 });

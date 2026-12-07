@@ -61,6 +61,13 @@ export const MCPServerConfigSchema = z.discriminatedUnion("transport", [
     headers: z.record(z.string(), z.string()).optional(),
     /** Optional initial session ID for stateful Streamable HTTP servers */
     sessionId: z.string().optional(),
+    /**
+     * Protocol version negotiation strategy for Streamable HTTP:
+     * - "auto" (default): probe MCP 2026-07-28 (`server/discover` + `subscriptions/listen`),
+     *   transparently falling back to 2025-era `initialize` + `resources/subscribe` when unsupported.
+     * - "legacy": skip 2026-07-28 probe and use 2025-era `initialize` directly.
+     */
+    protocolNegotiation: z.enum(["auto", "legacy"]).optional(),
     enabled: z.boolean().default(true),
     timeoutMs: z.number().int().positive().default(30_000),
   }),

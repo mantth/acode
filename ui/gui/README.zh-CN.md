@@ -106,7 +106,7 @@ api.removeStatusItem("my-plugin:status");
 面板内容支持两种渲染方式：
 
 - **原生 Markdown**（`markdown: "## 概览\n..."`）：直接复用 acode 内置 Markdown 渲染器。
-- **自定义 HTML**（`html: "<style>...</style><div>...</div><script>...</script>"`）：在隔离的 `<iframe sandbox="allow-scripts">`（opaque origin）中渲染。
+- **自定义 HTML**（`html: "<style>...</style><div>...</div><script>...</script>"`）：在隔离的 `<iframe sandbox="allow-scripts">`（opaque origin）中渲染，并可搭配结构化 `data` 字段；只要 `html` 模板保持不变，更新 `data` 会通过 `postMessage` 热推送到 iframe，**不会重载 iframe**。
 
 ```ts
 api.registerPanel({
@@ -148,6 +148,8 @@ api.registerPanel({
 | `window.acodePanel.sendPrompt(text)`         | 向当前活动会话发送提示词（会话运行中时忽略）。                                                                           |
 | `window.acodePanel.runCommand(command)`      | 执行已注册的斜杠命令（需以 `/` 开头，例如 `"/ateam check"`）。                                                           |
 | `window.acodePanel.invoke(action, payload?)` | 调用 `POST /api/plugin-panels/:id/action`，返回 Promise（对应插件 `onAction` 的返回值或错误），成功后自动刷新 GUI 状态。 |
+| `window.acodePanel.onData(listener)`         | 订阅宿主通过 `acode:panel-data` 热推送的结构化 `panel.data`（无需重载 iframe），返回取消订阅函数并自动回放最新数据。   |
+| `window.acodePanel.getData()`                | 同步获取当前 iframe 收到的最新 `panel.data`。                                                                            |
 
 **安全隔离机制：**
 
@@ -170,9 +172,12 @@ api.registerPanel({
 
 - `api.listTools()`：枚举所有已注册的内置工具、插件工具与 MCP 工具（命名格式 `mcp__<server>__<tool>`）。
 - `api.executeTool(name, args, signal?)`：直接调用任意已注册工具（如后台轮询 MCP 接口）。
-- `api.listMcpStatus()`：读取所有 MCP 服务当前连接状态。
+- `api.listMcpStatus()`：读取所有 MCP 服务当前连接状态（包含 `supportsResourceSubscribe` 能力标识）。
 - `api.checkMcpConnection(serverName?, { autoReconnect })`：主动探活并按需触发 MCP 自动重连。
 - `api.onMcpStatusChange(listener)`：订阅 MCP 连接/断联/重连状态变更。
+- `api.onMcpNotification(listener)`：订阅 MCP 服务端通过 Streamable HTTP SSE 主动推送的通知（如 `notifications/resources/updated`）。
+- `api.listMcpResources(serverName)` / `api.readMcpResource(serverName, uri)`：列举并读取 MCP 服务端暴露的资源。
+- `api.subscribeMcpResource(serverName, uri)`：订阅指定 MCP 资源的变更通知（`resources/subscribe`），断线重连后会自动恢复订阅；返回异步取消订阅函数。
 - `api.registerHooks({ onContextBuild, ... })`：向模型注入上下文（动态内容请标记 `cacheable: false`，Provider 会将其放到最新 `user` 消息尾部，避免破坏前缀 KV 缓存）。
 
 ---

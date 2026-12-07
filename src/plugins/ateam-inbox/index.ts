@@ -39,8 +39,309 @@ interface PersistedATeamSettings {
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_MS = 3_000;
 const MAX_POLL_INTERVAL_MS = 3_600_000;
+/** Low-frequency safety-net sync interval used when native MCP resource push is active */
+const PUSH_SAFETY_POLL_INTERVAL_MS = 120_000;
+const ATEAM_INBOX_RESOURCE_URI = "ateam://inbox/pending";
+const ATEAM_APPROVALS_RESOURCE_URI = "ateam://approvals/pending";
 /** Must match the `name` returned by the plugin and therefore the auto-prompt resolver key */
 const PLUGIN_NAME = "ateam-inbox";
+
+export interface ATeamPanelServerData {
+  serverName: string;
+  connected: boolean;
+  pushActive: boolean;
+  error?: string;
+  items: Array<{
+    deliveryId: string;
+    seq?: number;
+    seqLabel: string;
+    sender: string;
+    topic?: string;
+    content: string;
+    handlePrompt: string;
+    canAck: boolean;
+  }>;
+  approvals: Array<{
+    id: string;
+    sender: string;
+    summary: string;
+    reviewPrompt: string;
+  }>;
+}
+
+export interface ATeamPanelData {
+  running: boolean;
+  pollIntervalSec: number;
+  effectivePollSec: number;
+  autoConsume: boolean;
+  pushActive: boolean;
+  servers: ATeamPanelServerData[];
+}
+
+/**
+ * Static HTML shell rendered once inside the sandboxed iframe. Live inbox updates are pushed
+ * incrementally via `window.acodePanel.onData` so scroll position and open Settings controls
+ * are never reset when messages arrive or get acknowledged.
+ */
+const ATEAM_PANEL_TEMPLATE_HTML = `
+<style>
+  [hidden] { display: none !important; }
+  body { padding: 8px 10px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+  .toolbar-status { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+  .meta { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono, ui-monospace, monospace); }
+  .btn { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 12px; cursor: pointer; }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+  .btn.active { border-color: var(--accent); color: var(--accent); }
+  .settings-box { margin-bottom: 10px; padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; gap: 7px; }
+  .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .settings-input { width: 70px; height: 24px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-canvas); color: var(--text-primary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
+  .preset-group { display: flex; gap: 4px; flex-wrap: wrap; }
+  .err-box { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 12px; word-break: break-word; }
+  .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+  .srv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text-secondary); }
+  .srv-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.ok { background: var(--success, #16a34a); }
+  .dot.err { background: var(--danger, #dc2626); }
+  .srv-err { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 12px; }
+  .subhead { font-size: 11px; font-weight: 600; color: var(--warning); margin-top: 4px; }
+  .card { padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-surface); display: flex; flex-direction: column; gap: 5px; }
+  .card.warn { border-color: var(--warning); }
+  .card-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .sender { font-weight: 600; font-size: 12px; }
+  .pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill.push { background: var(--success-soft, rgba(22, 163, 74, 0.14)); color: var(--success, #16a34a); }
+  .body { font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
+  .row-actions { display: flex; gap: 6px; }
+  .empty { font-size: 12px; color: var(--text-muted); padding: 4px 2px; }
+</style>
+<div class="toolbar">
+  <div class="toolbar-status">
+    <span id="push-pill" class="pill push" hidden>Push</span>
+    <span id="toolbar-meta" class="meta">Loading...</span>
+  </div>
+  <div class="row-actions">
+    <button class="btn" id="btn-settings" aria-expanded="false">Settings</button>
+    <button class="btn" id="btn-refresh">Refresh</button>
+  </div>
+</div>
+<div id="settings-box" class="settings-box" hidden>
+  <div class="settings-row">
+    <label for="input-interval">Poll interval (s)</label>
+    <div class="row-actions">
+      <input id="input-interval" class="settings-input" type="number" min="3" max="3600" value="15" />
+      <button class="btn primary" id="btn-save-settings">Save</button>
+    </div>
+  </div>
+  <div class="settings-row">
+    <span class="meta">Presets</span>
+    <div class="preset-group">
+      <button class="btn" data-preset-sec="5">5s</button>
+      <button class="btn" data-preset-sec="15">15s</button>
+      <button class="btn" data-preset-sec="30">30s</button>
+      <button class="btn" data-preset-sec="60">60s</button>
+    </div>
+  </div>
+  <div class="settings-row">
+    <label><input type="checkbox" id="chk-running" checked /> Polling enabled</label>
+    <label><input type="checkbox" id="chk-auto" /> Auto-consume</label>
+  </div>
+</div>
+<div id="err-box" class="err-box" hidden></div>
+<div id="servers-root"></div>
+<script>
+(function () {
+  var errBox = document.getElementById("err-box");
+  var settingsBox = document.getElementById("settings-box");
+  var btnSettings = document.getElementById("btn-settings");
+  var toolbarMeta = document.getElementById("toolbar-meta");
+  var pushPill = document.getElementById("push-pill");
+  var intervalInput = document.getElementById("input-interval");
+  var chkRunning = document.getElementById("chk-running");
+  var chkAuto = document.getElementById("chk-auto");
+  var serversRoot = document.getElementById("servers-root");
+
+  function esc(text) {
+    return String(text == null ? "" : text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+  function showError(msg) {
+    if (!errBox) return;
+    errBox.textContent = msg || "Action failed";
+    errBox.hidden = false;
+  }
+  function clearError() {
+    if (!errBox) return;
+    errBox.hidden = true;
+    errBox.textContent = "";
+  }
+
+  function render(state) {
+    if (!state || typeof state !== "object") return;
+    if (pushPill) pushPill.hidden = !state.pushActive;
+    if (toolbarMeta) {
+      var modeLabel = !state.running
+        ? "Paused"
+        : state.pushActive
+          ? "Live (" + state.effectivePollSec + "s sync)"
+          : "Polling " + state.pollIntervalSec + "s";
+      toolbarMeta.textContent = modeLabel + " · FIFO · Auto: " + (state.autoConsume ? "ON" : "OFF");
+    }
+    if (intervalInput && document.activeElement !== intervalInput) {
+      intervalInput.value = String(state.pollIntervalSec || 15);
+    }
+    if (chkRunning) chkRunning.checked = Boolean(state.running);
+    if (chkAuto) chkAuto.checked = Boolean(state.autoConsume);
+    document.querySelectorAll("[data-preset-sec]").forEach(function (btn) {
+      var sec = Number(btn.getAttribute("data-preset-sec"));
+      btn.classList.toggle("active", sec === state.pollIntervalSec);
+    });
+    if (!serversRoot) return;
+    var servers = Array.isArray(state.servers) ? state.servers : [];
+    var parts = [];
+    for (var i = 0; i < servers.length; i++) {
+      var srv = servers[i];
+      var items = Array.isArray(srv.items) ? srv.items : [];
+      var approvals = Array.isArray(srv.approvals) ? srv.approvals : [];
+      var itemsHtml = items.length === 0
+        ? '<div class="empty">' + (srv.connected ? "No unconsumed messages." : "Disconnected from MCP server.") + "</div>"
+        : items.map(function (item) {
+            return '<div class="card">'
+              + '<div class="card-head">'
+              + '<span class="pill">' + esc(item.seqLabel) + "</span>"
+              + '<span class="sender">' + esc(item.sender) + "</span>"
+              + (item.topic ? '<span class="pill">' + esc(item.topic) + "</span>" : "")
+              + '<span class="meta">' + esc(item.deliveryId) + "</span>"
+              + "</div>"
+              + '<div class="body">' + esc(item.content) + "</div>"
+              + '<div class="row-actions">'
+              + '<button class="btn primary" data-prompt="' + esc(item.handlePrompt) + '">Handle</button>'
+              + (item.canAck
+                  ? '<button class="btn" data-ack-server="' + esc(srv.serverName) + '" data-ack-id="' + esc(item.deliveryId) + '">Ack</button>'
+                  : "")
+              + "</div>"
+              + "</div>";
+          }).join("");
+
+      var approvalsHtml = approvals.length === 0
+        ? ""
+        : '<div class="subhead">Pending Approvals (' + approvals.length + ")</div>"
+          + approvals.map(function (a) {
+              return '<div class="card warn">'
+                + '<div class="card-head">'
+                + '<span class="sender">' + esc(a.sender) + "</span>"
+                + '<span class="meta">' + esc(a.id) + "</span>"
+                + "</div>"
+                + '<div class="body">' + esc(a.summary) + "</div>"
+                + '<div class="row-actions">'
+                + '<button class="btn primary" data-prompt="' + esc(a.reviewPrompt) + '">Review</button>'
+                + "</div>"
+                + "</div>";
+            }).join("");
+
+      var errBanner = srv.error
+        ? '<div class="srv-err"><span>' + esc(srv.error) + '</span>'
+          + '<button class="btn" data-reconnect-server="' + esc(srv.serverName) + '">Reconnect</button></div>'
+        : "";
+
+      parts.push(
+        '<section class="srv">'
+        + '<div class="srv-head">'
+        + '<span class="srv-name">'
+        + '<span class="dot ' + (srv.connected ? "ok" : "err") + '" title="' + (srv.connected ? "Connected" : "Disconnected") + '"></span>'
+        + "<strong>" + esc(srv.serverName) + "</strong>"
+        + (srv.pushActive ? '<span class="pill push">Push</span>' : "")
+        + "</span>"
+        + '<span class="meta">' + items.length + " msg · " + approvals.length + " approval</span>"
+        + "</div>"
+        + errBanner
+        + itemsHtml
+        + approvalsHtml
+        + "</section>"
+      );
+    }
+    serversRoot.innerHTML = parts.join("");
+  }
+
+  btnSettings?.addEventListener("click", function () {
+    if (!settingsBox) return;
+    settingsBox.hidden = !settingsBox.hidden;
+    var isOpen = !settingsBox.hidden;
+    btnSettings.classList.toggle("active", isOpen);
+    btnSettings.setAttribute("aria-expanded", String(isOpen));
+  });
+
+  document.querySelectorAll("[data-preset-sec]").forEach(function (el) {
+    el.addEventListener("click", function () {
+      var sec = Number(el.getAttribute("data-preset-sec"));
+      if (intervalInput) intervalInput.value = String(sec);
+      clearError();
+      window.acodePanel.invoke("set_settings", {
+        pollIntervalSec: sec,
+        running: chkRunning ? chkRunning.checked : true,
+        autoConsume: chkAuto ? chkAuto.checked : false
+      }).catch(function (err) { showError(err && err.message ? err.message : String(err)); });
+    });
+  });
+
+  document.getElementById("btn-save-settings")?.addEventListener("click", function (e) {
+    var b = e.currentTarget; b.disabled = true; clearError();
+    var sec = Number(intervalInput ? intervalInput.value : 15);
+    window.acodePanel.invoke("set_settings", {
+      pollIntervalSec: sec,
+      running: chkRunning ? chkRunning.checked : true,
+      autoConsume: chkAuto ? chkAuto.checked : false
+    })
+      .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
+      .finally(function () { b.disabled = false; });
+  });
+
+  document.getElementById("btn-refresh")?.addEventListener("click", function (e) {
+    var b = e.currentTarget; b.disabled = true; clearError();
+    window.acodePanel.invoke("refresh")
+      .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
+      .finally(function () { b.disabled = false; });
+  });
+
+  serversRoot?.addEventListener("click", function (ev) {
+    var target = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+    if (!target) return;
+    if (target.hasAttribute("data-prompt")) {
+      window.acodePanel.sendPrompt(target.getAttribute("data-prompt") || "");
+      return;
+    }
+    if (target.hasAttribute("data-ack-id")) {
+      target.disabled = true; clearError();
+      window.acodePanel.invoke("ack", {
+        serverName: target.getAttribute("data-ack-server"),
+        deliveryId: target.getAttribute("data-ack-id")
+      }).catch(function (err) {
+        target.disabled = false;
+        showError(err && err.message ? err.message : String(err));
+      });
+      return;
+    }
+    if (target.hasAttribute("data-reconnect-server")) {
+      target.disabled = true; clearError();
+      window.acodePanel.invoke("reconnect", {
+        serverName: target.getAttribute("data-reconnect-server")
+      }).catch(function (err) {
+        target.disabled = false;
+        showError(err && err.message ? err.message : String(err));
+      });
+    }
+  });
+
+  window.acodePanel.onData(render);
+})();
+</script>`;
 
 interface DiscoveredATeamServer {
   serverName: string;
@@ -221,15 +522,6 @@ function clipPreview(text: string, maxLen = 120): string {
   return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen)}…` : oneLine;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 /**
  * Proactive ATeam MCP Inbox plugin built purely on the generic PluginAPI:
  * - Auto-discovers any connected MCP server exposing `poll_inbox` via `api.listTools()`
@@ -256,7 +548,9 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   let settingsFilePath: string | null = options.settingsPath ?? null;
   let apiRef: PluginAPI | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let activeTimerIntervalMs: number | null = null;
   let unsubscribeMcp: (() => void) | null = null;
+  let unsubscribeMcpNotification: (() => void) | null = null;
   let polling = false;
   let activePollPromise: Promise<{
     servers: number;
@@ -280,6 +574,10 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   const latestApprovalsByServer = new Map<string, ATeamPendingApproval[]>();
   const knownServers = new Map<string, DiscoveredATeamServer>();
   const serverErrors = new Map<string, string>();
+  const pushSubscriptions = new Map<string, Array<() => Promise<void>>>();
+  const hasInboxResource = new Set<string>();
+  const hasApprovalsResource = new Set<string>();
+  let ensuringPush = false;
   let lastPollAt: string | null = null;
 
   const matchesServerName = (statusName: string, serverName: string): boolean =>
@@ -354,6 +652,86 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     return [...byName.values()];
   };
 
+  const isServerPushActive = (serverName: string): boolean => {
+    const st = findMcpStatus(serverName);
+    return Boolean(
+      st?.connected && st.supportsResourceSubscribe && pushSubscriptions.has(serverName),
+    );
+  };
+
+  const computeEffectivePollIntervalMs = (): number => {
+    const servers = discoverServers();
+    if (servers.length > 0 && servers.every((srv) => isServerPushActive(srv.serverName))) {
+      return Math.max(pollIntervalMs, PUSH_SAFETY_POLL_INTERVAL_MS);
+    }
+    return pollIntervalMs;
+  };
+
+  const rescheduleTimerIfNeeded = () => {
+    if (!running) return;
+    const nextInterval = computeEffectivePollIntervalMs();
+    if (timer && activeTimerIntervalMs === nextInterval) return;
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    activeTimerIntervalMs = nextInterval;
+    timer = setInterval(() => {
+      if (discoverServers().length > 0) {
+        void pollOnce(true).catch(() => {});
+      }
+    }, nextInterval);
+    timer.unref?.();
+  };
+
+  const ensurePushSubscriptions = async (): Promise<void> => {
+    if (!apiRef || ensuringPush) return;
+    ensuringPush = true;
+    let changed = false;
+    try {
+      const servers = discoverServers();
+      for (const srv of servers) {
+        const st = findMcpStatus(srv.serverName);
+        if (!st?.connected || !st.supportsResourceSubscribe) continue;
+        if (pushSubscriptions.has(srv.serverName)) continue;
+
+        const resources = await apiRef.listMcpResources(srv.serverName).catch(() => []);
+        const uris = new Set(resources.map((r) => r.uri));
+        const targetUris: string[] = [];
+        if (uris.has(ATEAM_INBOX_RESOURCE_URI)) {
+          hasInboxResource.add(srv.serverName);
+          targetUris.push(ATEAM_INBOX_RESOURCE_URI);
+        }
+        if (uris.has(ATEAM_APPROVALS_RESOURCE_URI)) {
+          hasApprovalsResource.add(srv.serverName);
+          targetUris.push(ATEAM_APPROVALS_RESOURCE_URI);
+        }
+        if (targetUris.length === 0) continue;
+
+        const unsubs: Array<() => Promise<void>> = [];
+        for (const uri of targetUris) {
+          try {
+            const unsub = await apiRef.subscribeMcpResource(srv.serverName, uri);
+            unsubs.push(unsub);
+          } catch {
+            // Fall back to polling if subscribe fails on this server
+          }
+        }
+        if (unsubs.length > 0) {
+          pushSubscriptions.set(srv.serverName, unsubs);
+          changed = true;
+        }
+      }
+    } finally {
+      ensuringPush = false;
+    }
+
+    if (changed) {
+      rescheduleTimerIfNeeded();
+      syncStatusAndPanel();
+    }
+  };
+
   const syncStatusAndPanel = () => {
     if (!apiRef) return;
     const servers = listTrackedServers();
@@ -398,8 +776,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       return;
     }
 
-    const cardsHtml: string[] = [];
-    for (const srv of servers) {
+    const panelServers: ATeamPanelServerData[] = servers.map((srv) => {
       const mcpStatus = findMcpStatus(srv.serverName);
       const isConnected = mcpStatus ? mcpStatus.connected : true;
       const errMsg = !isConnected
@@ -407,227 +784,48 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
         : serverErrors.get(srv.serverName);
       const items = latestItemsByServer.get(srv.serverName) ?? [];
       const approvals = latestApprovalsByServer.get(srv.serverName) ?? [];
-      const itemsMarkup =
-        items.length === 0
-          ? `<div class="empty">${isConnected ? "No unconsumed messages." : "Disconnected from MCP server."}</div>`
-          : items
-              .map((item, idx) => {
-                const seqLabel = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
-                const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} (${seqLabel}) from ${item.sender ?? "teammate"} in FIFO order, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
-                return `<div class="card">
-                  <div class="card-head">
-                    <span class="pill">${escapeHtml(seqLabel)}</span>
-                    <span class="sender">${escapeHtml(item.sender ?? "unknown")}</span>
-                    ${item.topic ? `<span class="pill">${escapeHtml(item.topic)}</span>` : ""}
-                    <span class="meta">${escapeHtml(item.deliveryId)}</span>
-                  </div>
-                  <div class="body">${escapeHtml(item.content)}</div>
-                  <div class="row-actions">
-                    <button class="btn primary" data-prompt="${escapeHtml(handlePrompt)}">Handle</button>
-                    ${
-                      srv.ackToolName
-                        ? `<button class="btn" data-ack-server="${escapeHtml(srv.serverName)}" data-ack-id="${escapeHtml(item.deliveryId)}">Ack</button>`
-                        : ""
-                    }
-                  </div>
-                </div>`;
-              })
-              .join("");
 
-      const approvalsMarkup =
-        approvals.length === 0
-          ? ""
-          : `<div class="subhead">Pending Approvals (${approvals.length})</div>` +
-            approvals
-              .map((a) => {
-                const reviewPrompt = `Inspect pending ATeam approval ${a.id} via ${srv.approvalsToolName ?? "list_pending_approvals"} and help review it.`;
-                return `<div class="card warn">
-                  <div class="card-head">
-                    <span class="sender">${escapeHtml(a.sender ?? "approval")}</span>
-                    <span class="meta">${escapeHtml(a.id)}</span>
-                  </div>
-                  <div class="body">${escapeHtml(a.summary)}</div>
-                  <div class="row-actions">
-                    <button class="btn primary" data-prompt="${escapeHtml(reviewPrompt)}">Review</button>
-                  </div>
-                </div>`;
-              })
-              .join("");
-
-      const errBanner = errMsg
-        ? `<div class="srv-err">
-            <span>${escapeHtml(errMsg)}</span>
-            <button class="btn" data-reconnect-server="${escapeHtml(srv.serverName)}">Reconnect</button>
-          </div>`
-        : "";
-
-      cardsHtml.push(
-        `<section class="srv">
-          <div class="srv-head">
-            <span class="srv-name">
-              <span class="dot ${isConnected ? "ok" : "err"}" title="${isConnected ? "Connected" : "Disconnected"}"></span>
-              <strong>${escapeHtml(srv.serverName)}</strong>
-            </span>
-            <span class="meta">${items.length} msg · ${approvals.length} approval</span>
-          </div>
-          ${errBanner}
-          ${itemsMarkup}
-          ${approvalsMarkup}
-        </section>`,
-      );
-    }
+      return {
+        serverName: srv.serverName,
+        connected: isConnected,
+        pushActive: isServerPushActive(srv.serverName),
+        ...(errMsg ? { error: errMsg } : {}),
+        items: items.map((item, idx) => {
+          const seqLabel = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
+          const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} (${seqLabel}) from ${item.sender ?? "teammate"} in FIFO order, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
+          return {
+            deliveryId: item.deliveryId,
+            ...(typeof item.seq === "number" ? { seq: item.seq } : {}),
+            seqLabel,
+            sender: item.sender ?? "unknown",
+            ...(item.topic ? { topic: item.topic } : {}),
+            content: item.content,
+            handlePrompt,
+            canAck: Boolean(srv.ackToolName),
+          };
+        }),
+        approvals: approvals.map((a) => ({
+          id: a.id,
+          sender: a.sender ?? "approval",
+          summary: a.summary,
+          reviewPrompt: `Inspect pending ATeam approval ${a.id} via ${srv.approvalsToolName ?? "list_pending_approvals"} and help review it.`,
+        })),
+      };
+    });
 
     const pollIntervalSec = Math.round(pollIntervalMs / 1000);
-    const html = `
-<style>
-  [hidden] { display: none !important; }
-  body { padding: 8px 10px; }
-  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
-  .meta { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono, ui-monospace, monospace); }
-  .btn { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary); font-size: 12px; cursor: pointer; }
-  .btn:hover:not(:disabled) { background: var(--bg-hover); }
-  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-  .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
-  .btn.active { border-color: var(--accent); color: var(--accent); }
-  .settings-box { margin-bottom: 10px; padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; gap: 7px; }
-  .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; }
-  .settings-input { width: 70px; height: 24px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-canvas); color: var(--text-primary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
-  .preset-group { display: flex; gap: 4px; flex-wrap: wrap; }
-  .err-box { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 12px; word-break: break-word; }
-  .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
-  .srv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text-secondary); }
-  .srv-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-  .dot.ok { background: var(--success, #16a34a); }
-  .dot.err { background: var(--danger, #dc2626); }
-  .srv-err { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 12px; }
-  .subhead { font-size: 11px; font-weight: 600; color: var(--warning); margin-top: 4px; }
-  .card { padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-surface); display: flex; flex-direction: column; gap: 5px; }
-  .card.warn { border-color: var(--warning); }
-  .card-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-  .sender { font-weight: 600; font-size: 12px; }
-  .pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .body { font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
-  .row-actions { display: flex; gap: 6px; }
-  .empty { font-size: 12px; color: var(--text-muted); padding: 4px 2px; }
-</style>
-<div class="toolbar">
-  <span class="meta">${running ? `Polling ${pollIntervalSec}s` : "Paused"} · FIFO · Auto: ${autoConsume ? "ON" : "OFF"}</span>
-  <div class="row-actions">
-    <button class="btn" id="btn-settings" aria-expanded="false">Settings</button>
-    <button class="btn" id="btn-refresh">Refresh</button>
-  </div>
-</div>
-<div id="settings-box" class="settings-box" hidden>
-  <div class="settings-row">
-    <label for="input-interval">Poll interval (s)</label>
-    <div class="row-actions">
-      <input id="input-interval" class="settings-input" type="number" min="3" max="3600" value="${pollIntervalSec}" />
-      <button class="btn primary" id="btn-save-settings">Save</button>
-    </div>
-  </div>
-  <div class="settings-row">
-    <span class="meta">Presets</span>
-    <div class="preset-group">
-      ${[5, 15, 30, 60]
-        .map(
-          (sec) =>
-            `<button class="btn${pollIntervalSec === sec ? " active" : ""}" data-preset-sec="${sec}">${sec}s</button>`,
-        )
-        .join("")}
-    </div>
-  </div>
-  <div class="settings-row">
-    <label><input type="checkbox" id="chk-running" ${running ? "checked" : ""} /> Polling enabled</label>
-    <label><input type="checkbox" id="chk-auto" ${autoConsume ? "checked" : ""} /> Auto-consume</label>
-  </div>
-</div>
-<div id="err-box" class="err-box" hidden></div>
-${cardsHtml.join("")}
-<script>
-  var errBox = document.getElementById("err-box");
-  var settingsBox = document.getElementById("settings-box");
-  var intervalInput = document.getElementById("input-interval");
-  var chkRunning = document.getElementById("chk-running");
-  var chkAuto = document.getElementById("chk-auto");
-  function showError(msg) {
-    if (!errBox) return;
-    errBox.textContent = msg || "Action failed";
-    errBox.hidden = false;
-  }
-  function clearError() {
-    if (!errBox) return;
-    errBox.hidden = true;
-    errBox.textContent = "";
-  }
-  var btnSettings = document.getElementById("btn-settings");
-  btnSettings?.addEventListener("click", function () {
-    if (!settingsBox) return;
-    settingsBox.hidden = !settingsBox.hidden;
-    var isOpen = !settingsBox.hidden;
-    btnSettings.classList.toggle("active", isOpen);
-    btnSettings.setAttribute("aria-expanded", String(isOpen));
-  });
-  document.querySelectorAll("[data-preset-sec]").forEach(function (el) {
-    el.addEventListener("click", function () {
-      var sec = Number(el.getAttribute("data-preset-sec"));
-      if (intervalInput) intervalInput.value = String(sec);
-      clearError();
-      window.acodePanel.invoke("set_settings", {
-        pollIntervalSec: sec,
-        running: chkRunning ? chkRunning.checked : true,
-        autoConsume: chkAuto ? chkAuto.checked : false
-      }).catch(function (err) { showError(err && err.message ? err.message : String(err)); });
-    });
-  });
-  document.getElementById("btn-save-settings")?.addEventListener("click", function (e) {
-    var b = e.currentTarget; b.disabled = true; clearError();
-    var sec = Number(intervalInput ? intervalInput.value : 15);
-    window.acodePanel.invoke("set_settings", {
-      pollIntervalSec: sec,
-      running: chkRunning ? chkRunning.checked : true,
-      autoConsume: chkAuto ? chkAuto.checked : false
-    })
-      .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
-      .finally(function () { b.disabled = false; });
-  });
-  document.getElementById("btn-refresh")?.addEventListener("click", function (e) {
-    var b = e.currentTarget; b.disabled = true; clearError();
-    window.acodePanel.invoke("refresh")
-      .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
-      .finally(function () { b.disabled = false; });
-  });
-  document.querySelectorAll("[data-reconnect-server]").forEach(function (el) {
-    el.addEventListener("click", function () {
-      el.disabled = true; clearError();
-      window.acodePanel.invoke("reconnect", {
-        serverName: el.getAttribute("data-reconnect-server")
-      })
-        .catch(function (err) {
-          el.disabled = false;
-          showError(err && err.message ? err.message : String(err));
-        });
-    });
-  });
-  document.querySelectorAll("[data-prompt]").forEach(function (el) {
-    el.addEventListener("click", function () {
-      window.acodePanel.sendPrompt(el.getAttribute("data-prompt") || "");
-    });
-  });
-  document.querySelectorAll("[data-ack-id]").forEach(function (el) {
-    el.addEventListener("click", function () {
-      el.disabled = true; clearError();
-      window.acodePanel.invoke("ack", {
-        serverName: el.getAttribute("data-ack-server"),
-        deliveryId: el.getAttribute("data-ack-id")
-      })
-        .catch(function (err) {
-          el.disabled = false;
-          showError(err && err.message ? err.message : String(err));
-        });
-    });
-  });
-</script>`;
+    const effectivePollSec = Math.round(computeEffectivePollIntervalMs() / 1000);
+    const allPushActive =
+      panelServers.length > 0 && panelServers.every((s) => s.connected && s.pushActive);
+
+    const panelData: ATeamPanelData = {
+      running,
+      pollIntervalSec,
+      effectivePollSec,
+      autoConsume,
+      pushActive: allPushActive,
+      servers: panelServers,
+    };
 
     apiRef.registerPanel({
       id: "ateam-inbox",
@@ -636,7 +834,8 @@ ${cardsHtml.join("")}
       icon: "inbox",
       placement: "sidebar",
       badge: total > 0 ? String(total) : disconnectedServers.length > 0 ? "!" : undefined,
-      html,
+      html: ATEAM_PANEL_TEMPLATE_HTML,
+      data: panelData,
       onAction: async ({ action, payload }) => {
         if (action === "refresh") {
           for (const srv of listTrackedServers()) {
@@ -645,6 +844,7 @@ ${cardsHtml.join("")}
               await ensureServerConnected(srv.serverName, true);
             }
           }
+          await ensurePushSubscriptions();
           return await pollOnce(false, { waitIfBusy: true });
         }
         if (action === "set_settings") {
@@ -690,7 +890,8 @@ ${cardsHtml.join("")}
           if (!serverName && apiRef) {
             await apiRef.checkMcpConnection(undefined, { autoReconnect: true });
           }
-          await pollOnce(false);
+          await ensurePushSubscriptions();
+          await pollOnce(false, { waitIfBusy: true });
           syncStatusAndPanel();
           if (serverName && !check.connected) {
             throw new Error(
@@ -869,22 +1070,47 @@ ${cardsHtml.join("")}
         lastPollAt = new Date().toISOString();
 
         for (const srv of servers) {
-          const pollRes = await apiRef.executeTool(
-            srv.pollToolName,
-            { peek: true, limit: 25 },
-            AbortSignal.timeout(10_000),
-          );
-          if (pollRes.isError) {
-            serverErrors.set(srv.serverName, pollRes.content);
-            await ensureServerConnected(srv.serverName, true);
-            continue;
+          let inboxRaw: string | null = null;
+          if (hasInboxResource.has(srv.serverName)) {
+            const resContents = await apiRef
+              .readMcpResource(srv.serverName, ATEAM_INBOX_RESOURCE_URI)
+              .catch(() => []);
+            const firstText = resContents.find((c) => typeof c.text === "string")?.text;
+            if (typeof firstText === "string") {
+              inboxRaw = firstText;
+            }
+          }
+          if (inboxRaw === null) {
+            const pollRes = await apiRef.executeTool(
+              srv.pollToolName,
+              { peek: true, limit: 25 },
+              AbortSignal.timeout(10_000),
+            );
+            if (pollRes.isError) {
+              serverErrors.set(srv.serverName, pollRes.content);
+              await ensureServerConnected(srv.serverName, true);
+              continue;
+            }
+            inboxRaw = pollRes.content;
           }
           serverErrors.delete(srv.serverName);
-          const items = parsePollInboxOutput(pollRes.content);
+          const items = parsePollInboxOutput(inboxRaw);
           latestItemsByServer.set(srv.serverName, items);
 
           let approvals: ATeamPendingApproval[] = [];
-          if (srv.approvalsToolName) {
+          let approvalsRaw: string | null = null;
+          if (hasApprovalsResource.has(srv.serverName)) {
+            const appContents = await apiRef
+              .readMcpResource(srv.serverName, ATEAM_APPROVALS_RESOURCE_URI)
+              .catch(() => []);
+            const firstText = appContents.find((c) => typeof c.text === "string")?.text;
+            if (typeof firstText === "string") {
+              approvalsRaw = firstText;
+            }
+          }
+          if (approvalsRaw !== null) {
+            approvals = parsePendingApprovalsOutput(approvalsRaw);
+          } else if (srv.approvalsToolName) {
             const appRes = await apiRef.executeTool(
               srv.approvalsToolName,
               { status: "pending", limit: 20 },
@@ -1006,6 +1232,7 @@ ${cardsHtml.join("")}
 
   const stopPolling = () => {
     running = false;
+    activeTimerIntervalMs = null;
     if (timer) {
       clearInterval(timer);
       timer = null;
@@ -1015,14 +1242,11 @@ ${cardsHtml.join("")}
   const startPolling = () => {
     stopPolling();
     running = true;
-    timer = setInterval(() => {
-      if (discoverServers().length > 0) {
-        void pollOnce(true).catch(() => {});
-      }
-    }, pollIntervalMs);
-    timer.unref?.();
+    rescheduleTimerIfNeeded();
     if (discoverServers().length > 0) {
-      void pollOnce(true).catch(() => {});
+      void ensurePushSubscriptions()
+        .then(() => pollOnce(true))
+        .catch(() => {});
     }
   };
 
@@ -1054,10 +1278,28 @@ ${cardsHtml.join("")}
       }
 
       unsubscribeMcp = api.onMcpStatusChange(() => {
+        rescheduleTimerIfNeeded();
         syncStatusAndPanel();
         if (running && discoverServers().length > 0) {
-          void pollOnce(true).catch(() => {});
+          void ensurePushSubscriptions()
+            .then(() => pollOnce(true))
+            .catch(() => {});
         }
+      });
+
+      unsubscribeMcpNotification = api.onMcpNotification((ev) => {
+        if (!running) return;
+        const isResourceUpdated = ev.method === "notifications/resources/updated";
+        const isCustomEvent = ev.method === "notifications/ateam/event";
+        if (!isResourceUpdated && !isCustomEvent) return;
+        if (isResourceUpdated) {
+          const uri = typeof ev.params?.uri === "string" ? ev.params.uri : "";
+          if (uri !== ATEAM_INBOX_RESOURCE_URI && uri !== ATEAM_APPROVALS_RESOURCE_URI) {
+            return;
+          }
+        }
+        // Real-time MCP server push arrived — fetch live state immediately instead of waiting for timer
+        void pollOnce(true, { scheduleIfBusy: true }).catch(() => {});
       });
 
       api.registerHooks({
@@ -1251,20 +1493,38 @@ ${cardsHtml.join("")}
 
           // status
           const servers = discoverServers();
+          const formatServerTag = (serverName: string): string => {
+            const st = findMcpStatus(serverName);
+            const parts: string[] = [];
+            if (st?.protocolVersion) parts.push(st.protocolVersion);
+            if (isServerPushActive(serverName)) {
+              parts.push(st?.protocolEra === "modern" ? "subscriptions/listen" : "SSE push");
+            }
+            return parts.length > 0 ? `${serverName} [${parts.join(", ")}]` : serverName;
+          };
+          const pushCount = servers.filter((s) => isServerPushActive(s.serverName)).length;
           const totalMsg = [...latestItemsByServer.values()].reduce((s, l) => s + l.length, 0);
           const totalApp = [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0);
+          const modeEn =
+            pushCount > 0
+              ? `Live Push (${pushCount}/${servers.length} server(s), safety sync ${Math.round(computeEffectivePollIntervalMs() / 1000)}s)`
+              : `Polling (interval: ${Math.round(pollIntervalMs / 1000)}s)`;
+          const modeZh =
+            pushCount > 0
+              ? `原生推送（${pushCount}/${servers.length} 个服务已订阅，兜底同步 ${Math.round(computeEffectivePollIntervalMs() / 1000)} 秒）`
+              : `定时轮询（间隔 ${Math.round(pollIntervalMs / 1000)} 秒）`;
           print(
             pickText(
               locale,
               [
-                `ATeam Inbox Plugin: ${running ? "running" : "paused"} (interval: ${Math.round(pollIntervalMs / 1000)}s, auto-consume: ${autoConsume ? "ON" : "OFF"})`,
-                `Detected servers: ${servers.length > 0 ? servers.map((s) => s.serverName).join(", ") : "(none)"}`,
+                `ATeam Inbox Plugin: ${running ? "running" : "paused"} · ${modeEn} · auto-consume: ${autoConsume ? "ON" : "OFF"}`,
+                `Detected servers: ${servers.length > 0 ? servers.map((s) => formatServerTag(s.serverName)).join(", ") : "(none)"}`,
                 `Unconsumed messages: ${totalMsg} · Pending approvals: ${totalApp}`,
                 ...(lastPollAt ? [`Last check: ${lastPollAt}`] : []),
               ].join("\n"),
               [
-                `ATeam 消息插件：${running ? "运行中" : "已暂停"}（间隔 ${Math.round(pollIntervalMs / 1000)} 秒，空闲自动消费：${autoConsume ? "开启" : "关闭"}）`,
-                `已识别服务：${servers.length > 0 ? servers.map((s) => s.serverName).join("、") : "（无）"}`,
+                `ATeam 消息插件：${running ? "运行中" : "已暂停"} · ${modeZh} · 空闲自动消费：${autoConsume ? "开启" : "关闭"}`,
+                `已识别服务：${servers.length > 0 ? servers.map((s) => formatServerTag(s.serverName)).join("、") : "（无）"}`,
                 `未消费消息：${totalMsg} 条 · 待审批：${totalApp} 条`,
                 ...(lastPollAt ? [`上次检查：${lastPollAt}`] : []),
               ].join("\n"),
@@ -1274,10 +1534,22 @@ ${cardsHtml.join("")}
       });
     },
 
-    teardown() {
+    async teardown() {
       stopPolling();
       unsubscribeMcp?.();
       unsubscribeMcp = null;
+      unsubscribeMcpNotification?.();
+      unsubscribeMcpNotification = null;
+      const unsubCalls: Array<Promise<void>> = [];
+      for (const unsubs of pushSubscriptions.values()) {
+        for (const fn of unsubs) {
+          unsubCalls.push(fn().catch(() => {}));
+        }
+      }
+      pushSubscriptions.clear();
+      hasInboxResource.clear();
+      hasApprovalsResource.clear();
+      await Promise.allSettled(unsubCalls);
       apiRef?.removeStatusItem("ateam-inbox");
       apiRef?.removePanel("ateam-inbox");
       apiRef = null;

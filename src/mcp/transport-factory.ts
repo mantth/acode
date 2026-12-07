@@ -37,6 +37,13 @@ function createSseTransport(url: URL, headers?: Record<string, string>): SSEClie
   });
 }
 
+function createStreamableHttpClient(config: { protocolNegotiation?: "auto" | "legacy" }): Client {
+  const mode = config.protocolNegotiation ?? "auto";
+  return new Client(CLIENT_INFO, {
+    versionNegotiation: { mode },
+  });
+}
+
 function createStreamableHttpTransport(
   url: URL,
   headers?: Record<string, string>,
@@ -80,7 +87,7 @@ export async function connectMCPServer(
   const url = new URL(config.url);
 
   if (config.transport === "streamable-http") {
-    const client = new Client(CLIENT_INFO);
+    const client = createStreamableHttpClient(config);
     const transport = createStreamableHttpTransport(url, config.headers, config.sessionId);
     await client.connect(transport);
     return {
@@ -103,8 +110,9 @@ export async function connectMCPServer(
     };
   }
 
-  // "auto": try modern Streamable HTTP first, then fall back to legacy stateful SSE
-  const streamableClient = new Client(CLIENT_INFO);
+  // "auto": try modern Streamable HTTP (2026-07-28 with automatic 2025 fallback) first,
+  // then fall back to legacy stateful SSE
+  const streamableClient = createStreamableHttpClient(config);
   const streamableTransport = createStreamableHttpTransport(url, config.headers, config.sessionId);
   try {
     await streamableClient.connect(streamableTransport);
