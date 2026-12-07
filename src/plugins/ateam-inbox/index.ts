@@ -7,10 +7,12 @@ import type { AgentPlugin, MCPServerStatus, PluginAPI } from "../types.js";
 
 export interface ATeamInboxItem {
   deliveryId: string;
+  messageId?: string;
   seq?: number;
   sender?: string;
   topic?: string;
   content: string;
+  fileIds?: string[];
   createdAt?: string;
 }
 
@@ -28,6 +30,8 @@ export interface ATeamInboxPluginOptions {
   autoConsume?: boolean;
   /** Optional explicit JSON path for persisting plugin settings (defaults to <homeDir>/ateam-inbox-settings.json) */
   settingsPath?: string | null;
+  /** Coalesce debounce window for burst MCP push notifications in ms (default: 350) */
+  pushCoalesceMs?: number;
 }
 
 interface PersistedATeamSettings {
@@ -41,6 +45,11 @@ const MIN_POLL_INTERVAL_MS = 3_000;
 const MAX_POLL_INTERVAL_MS = 3_600_000;
 /** Low-frequency safety-net sync interval used when native MCP resource push is active */
 const PUSH_SAFETY_POLL_INTERVAL_MS = 120_000;
+/** Short debounce window to batch back-to-back push notifications into one FIFO sync/turn */
+const DEFAULT_PUSH_COALESCE_MS = 350;
+/** Per-message and per-batch inline body caps for consume/handle prompts */
+const MAX_INLINE_MESSAGE_CHARS = 1_600;
+const MAX_INLINE_BATCH_CHARS = 6_000;
 const ATEAM_INBOX_RESOURCE_URI = "ateam://inbox/pending";
 const ATEAM_APPROVALS_RESOURCE_URI = "ateam://approvals/pending";
 /** Must match the `name` returned by the plugin and therefore the auto-prompt resolver key */
@@ -443,13 +452,24 @@ function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
     const content =
       typeof contentRaw === "string" ? contentRaw.trim() : JSON.stringify(contentRaw ?? "").trim();
     const createdAtRaw = msg.created_at ?? msg.createdAt ?? delivery?.created_at ?? rec.created_at;
+    const messageIdRaw = delivery?.message_id ?? msg.id ?? msg.message_id;
+    const rawFileIds = Array.isArray(msg.file_ids)
+      ? msg.file_ids
+      : Array.isArray(rec.file_ids)
+        ? rec.file_ids
+        : [];
+    const fileIds = rawFileIds.filter((f): f is string => typeof f === "string" && f.trim() !== "");
 
     items.push({
       deliveryId,
+      ...(typeof messageIdRaw === "string" && messageIdRaw.trim()
+        ? { messageId: messageIdRaw.trim() }
+        : {}),
       seq,
       sender: typeof senderRaw === "string" && senderRaw.trim() ? senderRaw.trim() : undefined,
       topic: typeof topicRaw === "string" && topicRaw.trim() ? topicRaw.trim() : undefined,
       content: content || "(empty message)",
+      ...(fileIds.length > 0 ? { fileIds } : {}),
       createdAt:
         typeof createdAtRaw === "string" && createdAtRaw.trim() ? createdAtRaw.trim() : undefined,
     });
@@ -548,8 +568,13 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       process.env.ACODE_ATEAM_AUTO_CONSUME === "true");
 
   let settingsFilePath: string | null = options.settingsPath ?? null;
+  const pushCoalesceMs =
+    typeof options.pushCoalesceMs === "number" && Number.isFinite(options.pushCoalesceMs)
+      ? Math.max(0, Math.round(options.pushCoalesceMs))
+      : DEFAULT_PUSH_COALESCE_MS;
   let apiRef: PluginAPI | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let activeTimerIntervalMs: number | null = null;
   let unsubscribeMcp: (() => void) | null = null;
   let unsubscribeMcpNotification: (() => void) | null = null;
@@ -806,7 +831,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
         ...(errMsg ? { error: errMsg } : {}),
         items: items.map((item, idx) => {
           const seqLabel = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
-          const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} (${seqLabel}) from ${item.sender ?? "teammate"} in FIFO order, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
+          const handlePrompt = buildSingleHandlePrompt(srv, item, idx);
           return {
             deliveryId: item.deliveryId,
             ...(typeof item.seq === "number" ? { seq: item.seq } : {}),
@@ -978,8 +1003,43 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     });
   };
 
+  const formatInlineMessageBlock = (
+    item: ATeamInboxItem,
+    idx: number,
+    maxChars: number,
+  ): { block: string; truncated: boolean } => {
+    const seqLabel = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
+    const sender = item.sender ?? "teammate";
+    const topicPart = item.topic ? ` | title: ${item.topic}` : "";
+    const filesPart =
+      item.fileIds && item.fileIds.length > 0 ? ` | file_ids: [${item.fileIds.join(", ")}]` : "";
+    const truncated = item.content.length > maxChars;
+    const bodyText = truncated ? `${item.content.slice(0, maxChars)}… [truncated]` : item.content;
+    return {
+      block: `[${idx + 1}] (${seqLabel}) delivery_id=${item.deliveryId} | from=${sender}${topicPart}${filesPart}\n${bodyText}`,
+      truncated,
+    };
+  };
+
+  const buildSingleHandlePrompt = (
+    srv: DiscoveredATeamServer,
+    item: ATeamInboxItem,
+    idx: number,
+  ): string => {
+    const { block, truncated } = formatInlineMessageBlock(item, idx, MAX_INLINE_MESSAGE_CHARS);
+    const ackTool = srv.ackToolName ?? "ack_message";
+    const pushNote = isServerPushActive(srv.serverName)
+      ? ` MCP real-time push is active — after replying/acknowledging, finish your turn normally and do NOT loop or sleep calling ${srv.pollToolName} to wait for replies.`
+      : "";
+    const fetchHint = truncated
+      ? `The message body above was truncated; call ${srv.pollToolName} (peek: false) if you need the full text.`
+      : `The full message content is already provided below from live ATeam sync — do NOT call ${srv.pollToolName} again unless you need extra metadata.`;
+    return `[ATeam Inbox: ${srv.serverName}] Handle this message, reply via send_message if appropriate, and acknowledge it with ${ackTool}(delivery_id="${item.deliveryId}"). ${fetchHint}${pushNote}\n\n${block}`;
+  };
+
   /**
-   * Builds the consume prompt from *current* cached state.
+   * Builds the consume prompt from *current* cached state, inlining message bodies directly
+   * so the agent can respond & ack without spending an extra LLM round-trip on `poll_inbox`.
    *
    * Returns `null` when nothing is pending, which is how a deferred auto-prompt signals
    * "already handled, skip the turn". Deliberately reads `latestItemsByServer` rather than
@@ -989,6 +1049,34 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     const items = sortInboxItemsFifo(latestItemsByServer.get(srv.serverName) ?? []);
     const approvals = latestApprovalsByServer.get(srv.serverName) ?? [];
     if (items.length === 0 && approvals.length === 0) return null;
+
+    const ackTool = srv.ackToolName ?? "ack_message";
+    const sections: string[] = [];
+    let anyTruncated = false;
+
+    if (items.length > 0) {
+      let remainingBudget = MAX_INLINE_BATCH_CHARS;
+      const blocks: string[] = [];
+      for (const [idx, item] of items.entries()) {
+        const cap = Math.min(MAX_INLINE_MESSAGE_CHARS, Math.max(240, remainingBudget));
+        const { block, truncated } = formatInlineMessageBlock(item, idx, cap);
+        if (truncated) anyTruncated = true;
+        blocks.push(block);
+        remainingBudget = Math.max(0, remainingBudget - block.length);
+      }
+      sections.push(`Messages (FIFO order):\n${blocks.join("\n\n")}`);
+    }
+
+    if (approvals.length > 0) {
+      const appLines = approvals.map(
+        (a, idx) =>
+          `[${idx + 1}] approval_id=${a.id} | from=${a.sender ?? "approval"}: ${clipPreview(a.summary, 300)}`,
+      );
+      sections.push(
+        `Pending Approvals${srv.approvalsToolName ? ` (inspect/review via ${srv.approvalsToolName} / review_approval)` : ""}:\n${appLines.join("\n")}`,
+      );
+    }
+
     const orderedDeliveryHint =
       items.length > 0
         ? ` Process and acknowledge them strictly in FIFO order (oldest first): ${items
@@ -999,11 +1087,17 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             )
             .join(" -> ")}.`
         : "";
-    return `Use ${srv.pollToolName} (with peek: false) to fetch pending ATeam inbox messages${
-      srv.approvalsToolName ? ` and ${srv.approvalsToolName} if needed` : ""
-    }.${orderedDeliveryHint} Handle each message in order, reply if appropriate, and acknowledge each processed delivery with ${
-      srv.ackToolName ?? "ack_message"
-    } before moving to the next.`;
+    const fetchHint =
+      items.length === 0
+        ? ""
+        : anyTruncated
+          ? ` Some message bodies were truncated; call ${srv.pollToolName} (peek: false) only if you need the full text.`
+          : ` Full message contents are already included below from live ATeam sync — skip calling ${srv.pollToolName} unless you need extra metadata or attachments.`;
+    const pushNote = isServerPushActive(srv.serverName)
+      ? ` MCP real-time push is active — after replying and acknowledging, finish your turn and do NOT loop or sleep calling ${srv.pollToolName} to wait for teammate replies.`
+      : "";
+
+    return `[ATeam Inbox: ${srv.serverName}] Handle the pending ATeam inbox items below.${orderedDeliveryHint}${fetchHint} Reply if appropriate and acknowledge each processed delivery with ${ackTool} before moving to the next.${pushNote}\n\n${sections.join("\n\n")}`;
   };
 
   /**
@@ -1323,17 +1417,54 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             return;
           }
         }
-        // Real-time MCP server push arrived — fetch live state immediately regardless of periodic polling toggle
-        void pollOnce(true, { scheduleIfBusy: true }).catch(() => {});
+        // Coalesce burst push events within a fixed window (default 350ms) into one FIFO sync
+        // without resetting the timer on every event so continuous traffic can never starve sync.
+        if (pushCoalesceMs <= 0) {
+          void pollOnce(true, { scheduleIfBusy: true }).catch(() => {});
+          return;
+        }
+        if (!pushDebounceTimer) {
+          pushDebounceTimer = setTimeout(() => {
+            pushDebounceTimer = null;
+            void pollOnce(true, { scheduleIfBusy: true }).catch(() => {});
+          }, pushCoalesceMs);
+          pushDebounceTimer.unref?.();
+        }
       });
 
       api.registerHooks({
-        onContextBuild() {
+        onContextBuild(ctx) {
+          const activePushServers = discoverServers()
+            .filter((s) => isServerPushActive(s.serverName))
+            .map((s) => s.serverName);
+          const pushHint =
+            activePushServers.length > 0
+              ? `MCP real-time push is active (${activePushServers.join(", ")}). New replies arrive automatically — do NOT loop or sleep calling \`poll_inbox\` to wait for teammate responses; finish your turn normally.`
+              : null;
+
+          // Collect latest user message text to avoid duplicating inline consume prompts
+          let latestUserText = "";
+          for (let i = ctx.messages.length - 1; i >= 0; i--) {
+            const msg = ctx.messages[i];
+            if (msg?.role === "user") {
+              latestUserText = msg.content
+                .filter((b): b is { type: "text"; text: string } => b.type === "text")
+                .map((b) => b.text)
+                .join("\n");
+              break;
+            }
+          }
+
           const lines: string[] = [];
+          const allDeliveryIds: string[] = [];
           for (const [serverName, items] of latestItemsByServer.entries()) {
-            if (items.length === 0) continue;
-            lines.push(`Server \`${serverName}\` (${items.length} unconsumed, FIFO order):`);
+            const approvals = latestApprovalsByServer.get(serverName) ?? [];
+            if (items.length === 0 && approvals.length === 0) continue;
+            lines.push(
+              `Server \`${serverName}\` (${items.length} unconsumed message(s), ${approvals.length} pending approval(s), FIFO order):`,
+            );
             for (const [idx, item] of items.slice(0, 6).entries()) {
+              allDeliveryIds.push(item.deliveryId);
               const seqTag = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
               const from = item.sender ? ` from ${item.sender}` : "";
               const topic = item.topic ? ` [${item.topic}]` : "";
@@ -1341,16 +1472,58 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
                 `${idx + 1}. (${seqTag}) delivery_id=${item.deliveryId}${from}${topic}: ${clipPreview(item.content, 160)}`,
               );
             }
+            for (const app of approvals.slice(0, 4)) {
+              lines.push(
+                `- [Approval ${app.id}] ${app.sender ? `${app.sender}: ` : ""}${clipPreview(app.summary, 140)}`,
+              );
+            }
           }
-          if (lines.length === 0) return undefined;
-          return [
-            {
-              text: `# Pending ATeam MCP Inbox Messages\n\nThe background ATeam inbox poller detected unconsumed collaboration messages. Process them strictly in FIFO order (1 -> N), calling \`poll_inbox\` to consume and \`ack_message\` once each delivery is handled:\n\n${lines.join("\n")}`,
-              // Must stay non-cacheable: this list changes whenever a delivery is consumed, and a
-              // dynamic segment in the stable prefix would invalidate the KV cache every turn.
-              cacheable: false,
-            },
-          ];
+
+          // If the user's current turn IS already an inline ATeam consume/handle prompt covering
+          // these deliveries, don't duplicate the same summary in <system-reminder>.
+          const promptAlreadyInlined =
+            latestUserText.startsWith("[ATeam Inbox:") &&
+            allDeliveryIds.length > 0 &&
+            allDeliveryIds.every((id) => latestUserText.includes(id));
+
+          if (lines.length > 0 && !promptAlreadyInlined) {
+            const header = autoConsume
+              ? "# Pending ATeam MCP Inbox Messages\n\nUnconsumed ATeam collaboration items are pending (live-synced). Process them strictly in FIFO order (1 -> N) and acknowledge each handled delivery with `ack_message`."
+              : "# Pending ATeam MCP Inbox Messages (FYI — Manual Mode)\n\nUnread ATeam collaboration items are waiting in the inbox. Do NOT interrupt the user's unrelated task unless they ask about ATeam (mention briefly only if relevant). If asked to handle them, process in strict FIFO order (1 -> N) and acknowledge each delivery with `ack_message`.";
+            const text = pushHint
+              ? `${header}\n${pushHint}\n\n${lines.join("\n")}`
+              : `${header}\n\n${lines.join("\n")}`;
+            return [
+              {
+                text,
+                // Must stay non-cacheable: placed at the tail of the latest user turn so
+                // dynamic inbox updates NEVER invalidate the top-level KV prompt prefix cache.
+                cacheable: false,
+              },
+            ];
+          }
+
+          // When inbox is empty (or already inlined), only inject the 1-line anti-polling push
+          // reminder if this conversation recently interacted with an ATeam MCP server.
+          if (pushHint && !promptAlreadyInlined) {
+            const ateamPrefixes = activePushServers.map((s) => `mcp__${s}__`);
+            const recentTouchedATeam = ctx.messages.slice(-12).some((msg) =>
+              msg.content.some((block) => {
+                if (block.type === "tool_call") {
+                  return ateamPrefixes.some((p) => block.name.startsWith(p));
+                }
+                if (block.type === "tool_result") {
+                  return ateamPrefixes.some((p) => block.toolName.startsWith(p));
+                }
+                return false;
+              }),
+            );
+            if (recentTouchedATeam) {
+              return [{ text: pushHint, cacheable: false }];
+            }
+          }
+
+          return undefined;
         },
         afterToolCall(req, result) {
           if (!result.isError) {
@@ -1571,6 +1744,10 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 
     async teardown() {
       stopPolling();
+      if (pushDebounceTimer) {
+        clearTimeout(pushDebounceTimer);
+        pushDebounceTimer = null;
+      }
       unsubscribeMcp?.();
       unsubscribeMcp = null;
       unsubscribeMcpNotification?.();

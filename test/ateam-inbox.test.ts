@@ -648,7 +648,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       // Wait for initial subscribe + resource sync
       await waitForCondition(() => {
         const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
-        return Boolean(data?.pushActive && data.effectivePollSec === 120);
+        return Boolean(data?.pushActive && data.effectivePollSec === 120) && resourceReadCalls >= 1;
       });
 
       expect(subscribedUrisBySession.get(firstSid)?.has("ateam://inbox/pending")).toBe(true);
@@ -1018,6 +1018,95 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
         return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_3") ?? false;
       }, 1_500);
       expect(pollToolCalls).toBe(0);
+
+      // 4. Verify optimized inline consume/handle prompts & KV-prefix-cache-safe onContextBuild
+      const handlePrompt = (pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined)
+        ?.servers[0]?.items[0]?.handlePrompt;
+      expect(handlePrompt).toContain("[ATeam Inbox: ateam_stateless]");
+      expect(handlePrompt).toContain("Delivered without Mcp-Session-Id!");
+      expect(handlePrompt).toContain("do NOT call mcp__ateam_stateless__poll_inbox again");
+      expect(handlePrompt).toContain("MCP real-time push is active");
+
+      // Manual mode (autoConsume=false): passive FYI reminder, always cacheable:false
+      const fyiSegs = await pluginHost.collectContextSegments({
+        sessionId: "s-push",
+        workspaceId: "ws-stateless-2026",
+        messages: [
+          {
+            id: "m1",
+            role: "user",
+            content: [{ type: "text", text: "Fix a CSS typo" }],
+            createdAt: "2026-12-07T22:02:00Z",
+          },
+        ],
+      });
+      expect(fyiSegs).toHaveLength(1);
+      expect(fyiSegs[0]?.cacheable).toBe(false);
+      expect(fyiSegs[0]?.text).toContain("FYI — Manual Mode");
+      expect(fyiSegs[0]?.text).toContain("Do NOT interrupt the user's unrelated task");
+      expect(fyiSegs[0]?.text).toContain("MCP real-time push is active");
+
+      // When the user turn already contains the inline [ATeam Inbox: ...] prompt for all
+      // pending deliveries, onContextBuild avoids duplicating the list in <system-reminder>.
+      const dedupSegs = await pluginHost.collectContextSegments({
+        sessionId: "s-push",
+        workspaceId: "ws-stateless-2026",
+        messages: [
+          {
+            id: "m2",
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "[ATeam Inbox: ateam_stateless] dlv_modern_1 dlv_modern_2 dlv_modern_3 already inline",
+              },
+            ],
+            createdAt: "2026-12-07T22:02:01Z",
+          },
+        ],
+      });
+      expect(dedupSegs).toHaveLength(0);
+
+      // Empty inbox + unrelated conversation -> zero injected segments (0 tokens, 0 cache impact)
+      inboxItems = [];
+      await pluginHost.invokePanelAction("ateam-inbox", "refresh");
+      const emptyUnrelated = await pluginHost.collectContextSegments({
+        sessionId: "s-push",
+        workspaceId: "ws-stateless-2026",
+        messages: [
+          {
+            id: "m3",
+            role: "user",
+            content: [{ type: "text", text: "Refactor parser" }],
+            createdAt: "2026-12-07T22:02:02Z",
+          },
+        ],
+      });
+      expect(emptyUnrelated).toHaveLength(0);
+
+      // Empty inbox + recent ATeam tool call -> concise anti-polling push reminder (cacheable:false)
+      const emptyAfterSend = await pluginHost.collectContextSegments({
+        sessionId: "s-push",
+        workspaceId: "ws-stateless-2026",
+        messages: [
+          {
+            id: "m4",
+            role: "tool",
+            content: [
+              {
+                type: "tool_result",
+                toolCallId: "tc1",
+                toolName: "mcp__ateam_stateless__send_message",
+                content: '{"ok":true}',
+              },
+            ],
+            createdAt: "2026-12-07T22:02:03Z",
+          },
+        ],
+      });
+      expect(emptyAfterSend).toHaveLength(1);
+      expect(emptyAfterSend[0]?.cacheable).toBe(false);
+      expect(emptyAfterSend[0]?.text).toContain("do NOT loop or sleep calling `poll_inbox`");
     } finally {
       await pluginHost.teardownAll();
       await mcpManager.disconnectAll();
