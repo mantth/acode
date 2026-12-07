@@ -521,22 +521,22 @@ export class GuiServer {
           // Only broadcast & auto-consume once from the active session slot to avoid duplicates
           if (this.activeSessionId !== info.sessionId) return;
           this.broadcastSse("plugin_notification", event);
-          if (
-            event.type === "upsert" &&
-            event.notification.autoPrompt &&
-            !this.isSlotRunning(slot)
-          ) {
+          if (event.type === "upsert" && event.notification.autoPrompt) {
             const promptText = event.notification.autoPrompt;
-            slot.runningPrompt = slot.controller
-              .prompt(promptText)
-              .catch(() => {})
-              .finally(() => {
-                slot.runningPrompt = null;
-                this.broadcastSse("state_changed", {
-                  reason: "plugin_auto_prompt",
-                  sessionId: slot.sessionId,
+            if (this.isSlotRunning(slot)) {
+              slot.controller.followUp(promptText);
+            } else {
+              slot.runningPrompt = slot.controller
+                .prompt(promptText)
+                .catch(() => {})
+                .finally(() => {
+                  slot.runningPrompt = null;
+                  this.broadcastSse("state_changed", {
+                    reason: "plugin_auto_prompt",
+                    sessionId: slot.sessionId,
+                  });
                 });
-              });
+            }
           }
         })
       : () => {};

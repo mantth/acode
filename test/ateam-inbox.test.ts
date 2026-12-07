@@ -79,7 +79,9 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     const unsub = pluginHost.subscribeNotifications((ev) => events.push(ev));
 
     // Notice: createATeamInboxPlugin requires NO runtime plumbing — only generic PluginAPI!
-    await pluginHost.registerPlugin(createATeamInboxPlugin({ pollIntervalMs: 60_000 }));
+    await pluginHost.registerPlugin(
+      createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
+    );
 
     try {
       await new Promise((r) => setTimeout(r, 40));
@@ -172,6 +174,127 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     } finally {
       unsub();
       await pluginHost.teardownAll();
+    }
+  });
+
+  it("enforces deterministic FIFO message order and persists poll interval settings via set_settings", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "acode-ateam-settings-"));
+    const settingsPath = join(dir, "ateam-settings.json");
+
+    try {
+      const config = loadConfig({
+        overrides: { defaultProvider: "openai", defaultModel: "gpt-4o" },
+      });
+      const toolRegistry = new ToolRegistry();
+      const providerRegistry = new LLMProviderRegistry(config, {});
+      const pluginHost = new PluginHost(config, toolRegistry, providerRegistry, {
+        workspaceId: "ws-fifo",
+        workspaceRoot: process.cwd(),
+        scratchDir: process.cwd(),
+      });
+
+      // Return messages deliberately out-of-order: seq 3, seq 1, seq 2
+      const unorderedItems = [
+        {
+          delivery_id: "dlv_3",
+          seq: 3,
+          sender: "c",
+          content: "third",
+          created_at: "2026-12-06T03:03:00Z",
+        },
+        {
+          delivery_id: "dlv_1",
+          seq: 1,
+          sender: "a",
+          content: "first",
+          created_at: "2026-12-06T03:01:00Z",
+        },
+        {
+          delivery_id: "dlv_2",
+          seq: 2,
+          sender: "b",
+          content: "second",
+          created_at: "2026-12-06T03:02:00Z",
+        },
+      ];
+      toolRegistry.register({
+        name: "mcp__ateam_team__poll_inbox",
+        description: "Mock out-of-order inbox",
+        category: "mcp",
+        jsonSchema: { type: "object", properties: {} },
+        async execute() {
+          return { content: JSON.stringify({ items: unorderedItems }) };
+        },
+      });
+
+      await pluginHost.registerPlugin(createATeamInboxPlugin({ settingsPath }));
+      try {
+        await new Promise((r) => setTimeout(r, 40));
+
+        // 1. Panel HTML renders dlv_1 before dlv_2 before dlv_3
+        const html = pluginHost.listPanels()[0]?.html ?? "";
+        const i1 = html.indexOf("dlv_1");
+        const i2 = html.indexOf("dlv_2");
+        const i3 = html.indexOf("dlv_3");
+        expect(i1).toBeGreaterThan(-1);
+        expect(i1).toBeLessThan(i2);
+        expect(i2).toBeLessThan(i3);
+
+        // 2. Notification prompt explicitly specifies FIFO order
+        const notif = pluginHost.listNotifications()[0];
+        const handleAction = notif?.actions?.find((a) => a.id === "handle");
+        expect(handleAction?.payload).toContain("#1 (dlv_1) -> #2 (dlv_2) -> #3 (dlv_3)");
+
+        // 3. onContextBuild lists messages strictly in FIFO order
+        const segs = await pluginHost.collectContextSegments({
+          sessionId: "s1",
+          workspaceId: "ws-fifo",
+          messages: [],
+        });
+        const ctxText = segs.map((s) => s.text).join("\n");
+        expect(ctxText.indexOf("dlv_1")).toBeLessThan(ctxText.indexOf("dlv_2"));
+        expect(ctxText.indexOf("dlv_2")).toBeLessThan(ctxText.indexOf("dlv_3"));
+
+        // 4. Panel set_settings updates poll interval + autoConsume and validates bounds
+        await expect(
+          pluginHost.invokePanelAction("ateam-inbox", "set_settings", { pollIntervalSec: 1 }),
+        ).rejects.toThrow(/between 3 and 3600/i);
+
+        const updated = await pluginHost.invokePanelAction("ateam-inbox", "set_settings", {
+          pollIntervalSec: 45,
+          autoConsume: true,
+          running: true,
+        });
+        expect(updated).toEqual({
+          pollIntervalMs: 45_000,
+          pollIntervalSec: 45,
+          autoConsume: true,
+          running: true,
+        });
+        expect(pluginHost.listPanels()[0]?.html).toContain("Polling 45s");
+      } finally {
+        await pluginHost.teardownAll();
+      }
+
+      // 5. Fresh plugin instance reloads persisted 45s interval & autoConsume from disk
+      const pluginHost2 = new PluginHost(config, toolRegistry, providerRegistry, {
+        workspaceId: "ws-fifo",
+        workspaceRoot: process.cwd(),
+        scratchDir: process.cwd(),
+      });
+      await pluginHost2.registerPlugin(createATeamInboxPlugin({ settingsPath }));
+      try {
+        await new Promise((r) => setTimeout(r, 40));
+        expect(pluginHost2.listPanels()[0]?.html).toContain("Polling 45s");
+        expect(pluginHost2.listPanels()[0]?.html).toContain("Auto: ON");
+      } finally {
+        await pluginHost2.teardownAll();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

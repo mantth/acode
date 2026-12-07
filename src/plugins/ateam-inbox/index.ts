@@ -1,3 +1,7 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { resolveHomeDir } from "../../config/loader.js";
+import type { AgentConfig } from "../../config/types.js";
 import { pickText } from "../../i18n/index.js";
 import type { AgentPlugin, MCPServerStatus, PluginAPI } from "../types.js";
 
@@ -22,16 +26,64 @@ export interface ATeamInboxPluginOptions {
   pollIntervalMs?: number;
   /** Auto-trigger agent turn when new messages arrive while idle (default: false or ACODE_ATEAM_AUTO_CONSUME=1) */
   autoConsume?: boolean;
+  /** Optional explicit JSON path for persisting plugin settings (defaults to <homeDir>/ateam-inbox-settings.json) */
+  settingsPath?: string | null;
+}
+
+interface PersistedATeamSettings {
+  pollIntervalMs?: number;
+  autoConsume?: boolean;
+  running?: boolean;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_MS = 3_000;
+const MAX_POLL_INTERVAL_MS = 3_600_000;
 
 interface DiscoveredATeamServer {
   serverName: string;
   pollToolName: string;
   approvalsToolName?: string;
   ackToolName?: string;
+}
+
+function parseTimestampMs(raw?: string): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Deterministic FIFO ordering for ATeam inbox deliveries:
+ * 1. Numeric `seq` ascending (when both items have `seq`)
+ * 2. `createdAt` timestamp ascending (when both parse to valid dates)
+ * 3. `deliveryId` lexicographical ascending as final tie-breaker
+ */
+export function sortInboxItemsFifo(items: ATeamInboxItem[]): ATeamInboxItem[] {
+  return [...items].sort((a, b) => {
+    if (typeof a.seq === "number" && typeof b.seq === "number" && a.seq !== b.seq) {
+      return a.seq - b.seq;
+    }
+    const ta = parseTimestampMs(a.createdAt);
+    const tb = parseTimestampMs(b.createdAt);
+    if (ta !== null && tb !== null && ta !== tb) {
+      return ta - tb;
+    }
+    if (typeof a.seq === "number" && typeof b.seq !== "number") return -1;
+    if (typeof a.seq !== "number" && typeof b.seq === "number") return 1;
+    return a.deliveryId.localeCompare(b.deliveryId);
+  });
+}
+
+function sortApprovalsFifo(list: ATeamPendingApproval[]): ATeamPendingApproval[] {
+  return [...list].sort((a, b) => {
+    const ta = parseTimestampMs(a.createdAt);
+    const tb = parseTimestampMs(b.createdAt);
+    if (ta !== null && tb !== null && ta !== tb) {
+      return ta - tb;
+    }
+    return a.id.localeCompare(b.id);
+  });
 }
 
 function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
@@ -97,7 +149,7 @@ function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
         typeof createdAtRaw === "string" && createdAtRaw.trim() ? createdAtRaw.trim() : undefined,
     });
   }
-  return items;
+  return sortInboxItemsFifo(items);
 }
 
 function parsePendingApprovalsOutput(raw: string): ATeamPendingApproval[] {
@@ -133,7 +185,33 @@ function parsePendingApprovalsOutput(raw: string): ATeamPendingApproval[] {
       createdAt: typeof createdAtRaw === "string" ? createdAtRaw : undefined,
     });
   }
-  return list;
+  return sortApprovalsFifo(list);
+}
+
+function clampPollIntervalMs(ms: number): number {
+  if (!Number.isFinite(ms)) return DEFAULT_POLL_INTERVAL_MS;
+  return Math.max(MIN_POLL_INTERVAL_MS, Math.min(MAX_POLL_INTERVAL_MS, Math.round(ms)));
+}
+
+function loadPersistedSettings(filePath: string | null): PersistedATeamSettings | null {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as PersistedATeamSettings;
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedSettings(filePath: string | null, settings: PersistedATeamSettings): void {
+  if (!filePath) return;
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(settings, null, 2), "utf8");
+  } catch {
+    // Best-effort persistence
+  }
 }
 
 function clipPreview(text: string, maxLen = 120): string {
@@ -154,15 +232,15 @@ function escapeHtml(text: string): string {
  * Proactive ATeam MCP Inbox plugin built purely on the generic PluginAPI:
  * - Auto-discovers any connected MCP server exposing `poll_inbox` via `api.listTools()`
  * - Periodically peeks the durable inbox (`peek: true`) via `api.executeTool()`
+ * - Enforces deterministic FIFO ordering (`seq` -> `createdAt` -> `deliveryId`)
  * - Pushes declarative notifications & action buttons via `api.notify()`
  * - Maintains a live topbar status pill via `api.setStatusItem()`
- * - Injects pending inbox summary into LLM context via `onContextBuild`
- * - Exposes `/ateam` slash command for manual check, interval tuning, and auto-consume toggle
+ * - Injects FIFO-ordered pending inbox summary into LLM context via `onContextBuild`
+ * - Exposes `/ateam` slash command & panel Settings UI for poll interval, pause/resume, and auto-consume
  */
 export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): AgentPlugin {
   const envInterval = Number(process.env.ACODE_ATEAM_POLL_INTERVAL_MS);
-  let pollIntervalMs = Math.max(
-    MIN_POLL_INTERVAL_MS,
+  let pollIntervalMs = clampPollIntervalMs(
     options.pollIntervalMs ??
       (Number.isFinite(envInterval) && envInterval >= MIN_POLL_INTERVAL_MS
         ? envInterval
@@ -173,11 +251,20 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     (process.env.ACODE_ATEAM_AUTO_CONSUME === "1" ||
       process.env.ACODE_ATEAM_AUTO_CONSUME === "true");
 
+  let settingsFilePath: string | null = options.settingsPath ?? null;
   let apiRef: PluginAPI | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let unsubscribeMcp: (() => void) | null = null;
   let polling = false;
   let running = false;
+
+  const persistCurrentSettings = () => {
+    savePersistedSettings(settingsFilePath, {
+      pollIntervalMs,
+      autoConsume,
+      running,
+    });
+  };
 
   const seenDeliveryIdsByServer = new Map<string, Set<string>>();
   const seenApprovalIdsByServer = new Map<string, Set<string>>();
@@ -316,10 +403,12 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
         items.length === 0
           ? `<div class="empty">${isConnected ? "No unconsumed messages." : "Disconnected from MCP server."}</div>`
           : items
-              .map((item) => {
-                const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} from ${item.sender ?? "teammate"}, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
+              .map((item, idx) => {
+                const seqLabel = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
+                const handlePrompt = `Use ${srv.pollToolName} (with peek: false) to process message delivery_id=${item.deliveryId} (${seqLabel}) from ${item.sender ?? "teammate"} in FIFO order, respond if needed, and acknowledge it with ${srv.ackToolName ?? "ack_message"}.`;
                 return `<div class="card">
                   <div class="card-head">
+                    <span class="pill">${escapeHtml(seqLabel)}</span>
                     <span class="sender">${escapeHtml(item.sender ?? "unknown")}</span>
                     ${item.topic ? `<span class="pill">${escapeHtml(item.topic)}</span>` : ""}
                     <span class="meta">${escapeHtml(item.deliveryId)}</span>
@@ -380,6 +469,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       );
     }
 
+    const pollIntervalSec = Math.round(pollIntervalMs / 1000);
     const html = `
 <style>
   body { padding: 8px 10px; }
@@ -389,6 +479,11 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   .btn:hover:not(:disabled) { background: var(--bg-hover); }
   .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+  .btn.active { border-color: var(--accent); color: var(--accent); }
+  .settings-box { margin-bottom: 10px; padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; gap: 7px; }
+  .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+  .settings-input { width: 70px; height: 24px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-canvas); color: var(--text-primary); font-family: ui-monospace, monospace; font-size: 11.5px; }
+  .preset-group { display: flex; gap: 4px; flex-wrap: wrap; }
   .err-box { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; word-break: break-word; }
   .srv { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
   .srv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--text-secondary); }
@@ -408,16 +503,44 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   .empty { font-size: 12px; color: var(--text-muted); padding: 4px 2px; }
 </style>
 <div class="toolbar">
-  <span class="meta">${running ? `Polling ${Math.round(pollIntervalMs / 1000)}s` : "Paused"} · Auto: ${autoConsume ? "ON" : "OFF"}</span>
+  <span class="meta">${running ? `Polling ${pollIntervalSec}s` : "Paused"} · FIFO · Auto: ${autoConsume ? "ON" : "OFF"}</span>
   <div class="row-actions">
-    <button class="btn" id="btn-auto">${autoConsume ? "Auto: ON" : "Auto: OFF"}</button>
+    <button class="btn" id="btn-settings">Settings</button>
     <button class="btn" id="btn-refresh">Refresh</button>
+  </div>
+</div>
+<div id="settings-box" class="settings-box" hidden>
+  <div class="settings-row">
+    <label for="input-interval">Poll interval (s)</label>
+    <div class="row-actions">
+      <input id="input-interval" class="settings-input" type="number" min="3" max="3600" value="${pollIntervalSec}" />
+      <button class="btn primary" id="btn-save-settings">Save</button>
+    </div>
+  </div>
+  <div class="settings-row">
+    <span class="meta">Presets</span>
+    <div class="preset-group">
+      ${[5, 15, 30, 60]
+        .map(
+          (sec) =>
+            `<button class="btn${pollIntervalSec === sec ? " active" : ""}" data-preset-sec="${sec}">${sec}s</button>`,
+        )
+        .join("")}
+    </div>
+  </div>
+  <div class="settings-row">
+    <label><input type="checkbox" id="chk-running" ${running ? "checked" : ""} /> Polling enabled</label>
+    <label><input type="checkbox" id="chk-auto" ${autoConsume ? "checked" : ""} /> Auto-consume</label>
   </div>
 </div>
 <div id="err-box" class="err-box" hidden></div>
 ${cardsHtml.join("")}
 <script>
   var errBox = document.getElementById("err-box");
+  var settingsBox = document.getElementById("settings-box");
+  var intervalInput = document.getElementById("input-interval");
+  var chkRunning = document.getElementById("chk-running");
+  var chkAuto = document.getElementById("chk-auto");
   function showError(msg) {
     if (!errBox) return;
     errBox.textContent = msg || "Action failed";
@@ -428,16 +551,37 @@ ${cardsHtml.join("")}
     errBox.hidden = true;
     errBox.textContent = "";
   }
+  document.getElementById("btn-settings")?.addEventListener("click", function () {
+    if (settingsBox) settingsBox.hidden = !settingsBox.hidden;
+  });
+  document.querySelectorAll("[data-preset-sec]").forEach(function (el) {
+    el.addEventListener("click", function () {
+      var sec = Number(el.getAttribute("data-preset-sec"));
+      if (intervalInput) intervalInput.value = String(sec);
+      clearError();
+      window.acodePanel.invoke("set_settings", {
+        pollIntervalSec: sec,
+        running: chkRunning ? chkRunning.checked : true,
+        autoConsume: chkAuto ? chkAuto.checked : false
+      }).catch(function (err) { showError(err && err.message ? err.message : String(err)); });
+    });
+  });
+  document.getElementById("btn-save-settings")?.addEventListener("click", function (e) {
+    var b = e.currentTarget; b.disabled = true; clearError();
+    var sec = Number(intervalInput ? intervalInput.value : 15);
+    window.acodePanel.invoke("set_settings", {
+      pollIntervalSec: sec,
+      running: chkRunning ? chkRunning.checked : true,
+      autoConsume: chkAuto ? chkAuto.checked : false
+    })
+      .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
+      .finally(function () { b.disabled = false; });
+  });
   document.getElementById("btn-refresh")?.addEventListener("click", function (e) {
     var b = e.currentTarget; b.disabled = true; clearError();
     window.acodePanel.invoke("refresh")
       .catch(function (err) { showError(err && err.message ? err.message : String(err)); })
       .finally(function () { b.disabled = false; });
-  });
-  document.getElementById("btn-auto")?.addEventListener("click", function () {
-    clearError();
-    window.acodePanel.invoke("toggle_auto")
-      .catch(function (err) { showError(err && err.message ? err.message : String(err)); });
   });
   document.querySelectorAll("[data-reconnect-server]").forEach(function (el) {
     el.addEventListener("click", function () {
@@ -488,6 +632,41 @@ ${cardsHtml.join("")}
           }
           return await pollOnce(false);
         }
+        if (action === "set_settings") {
+          if (typeof payload?.pollIntervalSec === "number") {
+            const sec = payload.pollIntervalSec;
+            if (!Number.isFinite(sec) || sec < 3 || sec > 3600) {
+              throw new Error("Poll interval must be between 3 and 3600 seconds.");
+            }
+            pollIntervalMs = clampPollIntervalMs(sec * 1000);
+          } else if (typeof payload?.pollIntervalMs === "number") {
+            const ms = payload.pollIntervalMs;
+            if (!Number.isFinite(ms) || ms < MIN_POLL_INTERVAL_MS || ms > MAX_POLL_INTERVAL_MS) {
+              throw new Error("Poll interval must be between 3 and 3600 seconds.");
+            }
+            pollIntervalMs = clampPollIntervalMs(ms);
+          }
+          if (typeof payload?.autoConsume === "boolean") {
+            autoConsume = payload.autoConsume;
+          }
+          if (typeof payload?.running === "boolean") {
+            if (payload.running) {
+              startPolling();
+            } else {
+              stopPolling();
+            }
+          } else if (running) {
+            startPolling();
+          }
+          persistCurrentSettings();
+          syncStatusAndPanel();
+          return {
+            pollIntervalMs,
+            pollIntervalSec: Math.round(pollIntervalMs / 1000),
+            autoConsume,
+            running,
+          };
+        }
         if (action === "reconnect") {
           const serverName = typeof payload?.serverName === "string" ? payload.serverName : "";
           const check = serverName
@@ -507,6 +686,7 @@ ${cardsHtml.join("")}
         }
         if (action === "toggle_auto") {
           autoConsume = !autoConsume;
+          persistCurrentSettings();
           syncStatusAndPanel();
           return { autoConsume };
         }
@@ -667,7 +847,17 @@ ${cardsHtml.join("")}
             previewZhParts.push(`${newApprovals.length} 条待审批`);
           }
 
-          const consumePrompt = `Use ${srv.pollToolName} (with peek: false) to fetch pending ATeam inbox messages${srv.approvalsToolName ? ` and ${srv.approvalsToolName} if needed` : ""}, process them, reply if appropriate, and acknowledge processed deliveries with ${srv.ackToolName ?? "ack_message"}.`;
+          const orderedDeliveryHint =
+            items.length > 0
+              ? ` Process and acknowledge them strictly in FIFO order (oldest first): ${items
+                  .map((m, idx) =>
+                    typeof m.seq === "number"
+                      ? `#${m.seq} (${m.deliveryId})`
+                      : `#${idx + 1} (${m.deliveryId})`,
+                  )
+                  .join(" -> ")}.`
+              : "";
+          const consumePrompt = `Use ${srv.pollToolName} (with peek: false) to fetch pending ATeam inbox messages${srv.approvalsToolName ? ` and ${srv.approvalsToolName} if needed` : ""}.${orderedDeliveryHint} Handle each message in order, reply if appropriate, and acknowledge each processed delivery with ${srv.ackToolName ?? "ack_message"} before moving to the next.`;
 
           apiRef.notify({
             id: notifId,
@@ -739,11 +929,28 @@ ${cardsHtml.join("")}
     name: "ateam-inbox",
     version: "1.0.0",
     description:
-      "Proactively polls connected ATeam MCP inboxes, pushes generic plugin notifications/status pills, and supports optional auto-consumption.",
+      "Proactively polls connected ATeam MCP inboxes in FIFO order, pushes generic plugin notifications/status pills, and supports configurable poll interval and auto-consumption.",
 
-    setup(api: PluginAPI) {
+    setup(api: PluginAPI, config: AgentConfig) {
       apiRef = api;
-      startPolling();
+      if (options.settingsPath === undefined) {
+        settingsFilePath = join(resolveHomeDir(config.homeDir), "ateam-inbox-settings.json");
+      }
+      const saved = loadPersistedSettings(settingsFilePath);
+      if (saved) {
+        if (options.pollIntervalMs === undefined && typeof saved.pollIntervalMs === "number") {
+          pollIntervalMs = clampPollIntervalMs(saved.pollIntervalMs);
+        }
+        if (options.autoConsume === undefined && typeof saved.autoConsume === "boolean") {
+          autoConsume = saved.autoConsume;
+        }
+      }
+      if (saved?.running === false) {
+        stopPolling();
+        syncStatusAndPanel();
+      } else {
+        startPolling();
+      }
 
       unsubscribeMcp = api.onMcpStatusChange(() => {
         syncStatusAndPanel();
@@ -757,19 +964,20 @@ ${cardsHtml.join("")}
           const lines: string[] = [];
           for (const [serverName, items] of latestItemsByServer.entries()) {
             if (items.length === 0) continue;
-            lines.push(`Server \`${serverName}\` (${items.length} unconsumed):`);
-            for (const item of items.slice(0, 6)) {
+            lines.push(`Server \`${serverName}\` (${items.length} unconsumed, FIFO order):`);
+            for (const [idx, item] of items.slice(0, 6).entries()) {
+              const seqTag = typeof item.seq === "number" ? `#${item.seq}` : `#${idx + 1}`;
               const from = item.sender ? ` from ${item.sender}` : "";
               const topic = item.topic ? ` [${item.topic}]` : "";
               lines.push(
-                `- delivery_id=${item.deliveryId}${from}${topic}: ${clipPreview(item.content, 160)}`,
+                `${idx + 1}. (${seqTag}) delivery_id=${item.deliveryId}${from}${topic}: ${clipPreview(item.content, 160)}`,
               );
             }
           }
           if (lines.length === 0) return undefined;
           return [
             {
-              text: `# Pending ATeam MCP Inbox Messages\n\nThe background ATeam inbox poller detected unconsumed collaboration messages. Call \`poll_inbox\` to consume and \`ack_message\` once processed:\n\n${lines.join("\n")}`,
+              text: `# Pending ATeam MCP Inbox Messages\n\nThe background ATeam inbox poller detected unconsumed collaboration messages. Process them strictly in FIFO order (1 -> N), calling \`poll_inbox\` to consume and \`ack_message\` once each delivery is handled:\n\n${lines.join("\n")}`,
               cacheable: false,
             },
           ];
@@ -791,6 +999,8 @@ ${cardsHtml.join("")}
 
           if (sub === "start") {
             startPolling();
+            persistCurrentSettings();
+            syncStatusAndPanel();
             print(
               pickText(
                 locale,
@@ -803,6 +1013,8 @@ ${cardsHtml.join("")}
 
           if (sub === "stop") {
             stopPolling();
+            persistCurrentSettings();
+            syncStatusAndPanel();
             print(pickText(locale, "ATeam inbox polling paused.", "已暂停 ATeam 消息主动轮询。"));
             return;
           }
@@ -819,8 +1031,10 @@ ${cardsHtml.join("")}
               );
               return;
             }
-            pollIntervalMs = Math.round(sec * 1000);
+            pollIntervalMs = clampPollIntervalMs(sec * 1000);
             if (running) startPolling();
+            persistCurrentSettings();
+            syncStatusAndPanel();
             print(
               pickText(
                 locale,
@@ -840,6 +1054,8 @@ ${cardsHtml.join("")}
             } else {
               autoConsume = !autoConsume;
             }
+            persistCurrentSettings();
+            syncStatusAndPanel();
             print(
               pickText(
                 locale,
