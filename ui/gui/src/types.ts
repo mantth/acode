@@ -71,6 +71,14 @@ export interface TodoItem {
   priority?: TodoPriority;
 }
 
+export interface CheckpointSummary {
+  id: string;
+  sessionId: string;
+  label: string;
+  createdAt: string;
+  files: string[];
+}
+
 export interface AgentMessage {
   id: string;
   role: "system" | "user" | "assistant" | "tool";
@@ -311,6 +319,7 @@ export interface GuiStateSnapshot {
   mcpServers: MCPServerStatus[];
   tools: GuiToolSummary[];
   todos: TodoItem[];
+  checkpoints?: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
   isRunning: boolean;
   runningSessionIds: string[];

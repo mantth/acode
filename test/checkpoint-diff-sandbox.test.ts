@@ -15,6 +15,7 @@ import type { ToolApprovalRequest } from "../src/core/types.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
 import { builtinCommandsPlugin } from "../src/plugins/builtin-commands.js";
 import type { AgentPlugin } from "../src/plugins/types.js";
+import { GuiServer } from "../src/ui/gui/server.js";
 
 const tempDirs: string[] = [];
 
@@ -306,5 +307,90 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
     expect(dockerSpec.args).toContain("--cpus=2");
     expect(dockerSpec.args).toContain("--pids-limit=256");
     expect(dockerSpec.args).toContain("node:22-alpine");
+  });
+
+  it("persists file checkpoints across restarts and exposes them via GUI /api/state & /api/checkpoints/undo", async () => {
+    const wsRoot = mkdtempSync(join(tmpdir(), "acode-cp-persist-ws-"));
+    const homeDir = mkdtempSync(join(tmpdir(), "acode-cp-persist-home-"));
+    tempDirs.push(wsRoot, homeDir);
+    const storageDir = join(homeDir, "checkpoints");
+    const filePath = join(wsRoot, "app.txt");
+    writeFileSync(filePath, "initial\n", "utf8");
+
+    // 1. Capture checkpoint in manager A, then reload from disk in manager B
+    const mgrA = new CheckpointManager({ storageDir });
+    mgrA.beginTurn("sess_p1", "edit app.txt");
+    mgrA.captureBeforeWrite({
+      sessionId: "sess_p1",
+      workspaceRoot: wsRoot,
+      targetPath: "app.txt",
+      toolName: "edit",
+    });
+    writeFileSync(filePath, "changed\n", "utf8");
+    mgrA.endTurn("sess_p1");
+
+    const mgrB = new CheckpointManager({ storageDir });
+    const loaded = mgrB.list("sess_p1");
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]?.files).toEqual(["app.txt"]);
+
+    const undoRes = mgrB.undo("sess_p1");
+    expect(undoRes.restoredFiles).toEqual(["app.txt"]);
+    expect(readFileSync(filePath, "utf8")).toBe("initial\n");
+    expect(new CheckpointManager({ storageDir }).list("sess_p1")).toHaveLength(0);
+
+    // 2. Verify GUI /api/state & POST /api/checkpoints/undo
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      homeDir,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: { defaultModel: "gpt-4o-mini" },
+      }),
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    const server = new GuiServer(runtime, { port: 0, requireAuth: false });
+    try {
+      const { url } = await server.start();
+      const sid = runtime.getSessionInfo().sessionId;
+      runtime.checkpoints.beginTurn(sid, "update app.txt");
+      runtime.checkpoints.captureBeforeWrite({
+        sessionId: sid,
+        workspaceRoot: wsRoot,
+        targetPath: "app.txt",
+        toolName: "write",
+      });
+      writeFileSync(filePath, "gui-changed\n", "utf8");
+      runtime.checkpoints.endTurn(sid);
+
+      const stateRes = await fetch(`${url}/api/state`);
+      expect(stateRes.status).toBe(200);
+      const state = (await stateRes.json()) as {
+        checkpoints: Array<{ id: string; label: string }>;
+      };
+      expect(state.checkpoints).toHaveLength(1);
+      expect(state.checkpoints[0]?.label).toBe("update app.txt");
+
+      const postRes = await fetch(`${url}/api/checkpoints/undo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ checkpointId: state.checkpoints[0]?.id }),
+      });
+      expect(postRes.status).toBe(200);
+      const postJson = (await postRes.json()) as {
+        ok: boolean;
+        checkpoints: unknown[];
+        result: { restoredFiles: string[] };
+      };
+      expect(postJson.ok).toBe(true);
+      expect(postJson.result.restoredFiles).toEqual(["app.txt"]);
+      expect(postJson.checkpoints).toHaveLength(0);
+      expect(readFileSync(filePath, "utf8")).toBe("initial\n");
+    } finally {
+      await server.stop();
+      await runtime.dispose();
+    }
   });
 });

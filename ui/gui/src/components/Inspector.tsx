@@ -9,6 +9,7 @@ import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import type {
   AgentMessage,
+  CheckpointSummary,
   GitDiffResponse,
   GuiToolSummary,
   Locale,
@@ -93,6 +94,7 @@ interface InspectorProps {
   workspaceRoot: string;
   providerDisplayName: string;
   todos: TodoItem[];
+  checkpoints: CheckpointSummary[];
   subagents: SessionRecord[];
   tools: GuiToolSummary[];
   pluginPanels?: PluginPanel[];
@@ -106,6 +108,7 @@ interface InspectorProps {
   isRunning: boolean;
   compacting: boolean;
   onCompact: () => void;
+  onUndoCheckpoint: (checkpointId?: string) => Promise<void>;
   onSwitchSession: (sessionId: string) => void;
   onMergeWorktree: (sessionId: string, removeAfterMerge: boolean) => Promise<void>;
   onRemoveWorktree: (sessionId: string) => Promise<void>;
@@ -128,6 +131,7 @@ export function Inspector({
   workspaceRoot,
   providerDisplayName,
   todos,
+  checkpoints,
   subagents,
   tools,
   pluginPanels = [],
@@ -141,6 +145,7 @@ export function Inspector({
   isRunning,
   compacting,
   onCompact,
+  onUndoCheckpoint,
   onSwitchSession,
   onMergeWorktree,
   onRemoveWorktree,
@@ -169,6 +174,7 @@ export function Inspector({
 
   // Terminal tab state (mounted lazily on first open and kept alive across tab switches)
   const [terminalMounted, setTerminalMounted] = useState(false);
+  const [undoingCheckpointId, setUndoingCheckpointId] = useState<string | null>(null);
 
   const cacheSummary = useMemo(
     () => computeSessionCacheStats(conversationMessages),
@@ -711,6 +717,57 @@ export function Inspector({
                   </div>
                 </button>
               ))
+            )}
+          </div>
+
+          <div className="inspector-section">
+            <div className="inspector-heading">
+              <span className="worktree-heading-label">
+                <ArrowLeftIcon size={13} />
+                <span>{t.checkpoints(checkpoints.length)}</span>
+              </span>
+              {checkpoints.length > 0 && (
+                <button
+                  type="button"
+                  className="icon-text-btn"
+                  disabled={isRunning || undoingCheckpointId !== null}
+                  onClick={() => {
+                    setUndoingCheckpointId("__latest__");
+                    void onUndoCheckpoint(undefined).finally(() => setUndoingCheckpointId(null));
+                  }}
+                >
+                  {t.undoLatest}
+                </button>
+              )}
+            </div>
+            {checkpoints.length === 0 ? (
+              <div className="sidebar-card-desc">{t.noCheckpoints}</div>
+            ) : (
+              <div className="checkpoint-list">
+                {[...checkpoints].reverse().map((cp) => (
+                  <div key={cp.id} className="checkpoint-item" title={cp.files.join("\n")}>
+                    <div className="checkpoint-item-main">
+                      <span className="checkpoint-item-label">{cp.label}</span>
+                      <span className="checkpoint-item-meta mono">
+                        {cp.id} · {t.checkpointFilesCount(cp.files.length)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn compact-icon-btn"
+                      title={t.rollbackToHere}
+                      aria-label={t.rollbackToHere}
+                      disabled={isRunning || undoingCheckpointId !== null}
+                      onClick={() => {
+                        setUndoingCheckpointId(cp.id);
+                        void onUndoCheckpoint(cp.id).finally(() => setUndoingCheckpointId(null));
+                      }}
+                    >
+                      <ArrowLeftIcon size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 

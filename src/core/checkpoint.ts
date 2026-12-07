@@ -1,6 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 
 export interface FileCheckpointSnapshot {
   filePath: string;
@@ -23,6 +30,11 @@ export interface UndoResult {
   deletedFiles: string[];
 }
 
+export interface CheckpointManagerOptions {
+  /** Optional directory where per-session checkpoint JSON files are persisted across restarts */
+  storageDir?: string;
+}
+
 interface InternalCheckpoint {
   id: string;
   sessionId: string;
@@ -32,15 +44,123 @@ interface InternalCheckpoint {
   files: Map<string, FileCheckpointSnapshot>;
 }
 
+interface PersistedCheckpointFile {
+  version: 1;
+  sessionId: string;
+  checkpoints: Array<{
+    id: string;
+    sessionId: string;
+    label: string;
+    createdAt: string;
+    files: FileCheckpointSnapshot[];
+  }>;
+}
+
 const MAX_CHECKPOINTS_PER_SESSION = 50;
+
+function safeSessionFilename(sessionId: string): string {
+  return `${sessionId.replace(/[^a-zA-Z0-9._-]/g, "_")}.json`;
+}
 
 /**
  * Tracks pre-modification file snapshots per turn/session so users can cleanly undo
  * agent edits (`/undo`, `/rewind`, `/checkpoints`) without relying on git history.
+ * When `storageDir` is provided, checkpoints are persisted per session across restarts.
  */
 export class CheckpointManager {
+  private readonly storageDir?: string;
   private readonly sessionCheckpoints = new Map<string, InternalCheckpoint[]>();
+  private readonly loadedSessions = new Set<string>();
   private readonly activeTurnCheckpoint = new Map<string, InternalCheckpoint>();
+  private readonly pendingLabels = new Map<string, string>();
+
+  constructor(options: CheckpointManagerOptions = {}) {
+    this.storageDir = options.storageDir;
+  }
+
+  private sessionFilePath(sessionId: string): string | null {
+    if (!this.storageDir) return null;
+    return join(this.storageDir, safeSessionFilename(sessionId));
+  }
+
+  private ensureLoaded(sessionId: string): InternalCheckpoint[] {
+    const existing = this.sessionCheckpoints.get(sessionId);
+    if (existing) return existing;
+
+    const list: InternalCheckpoint[] = [];
+    this.sessionCheckpoints.set(sessionId, list);
+
+    if (this.loadedSessions.has(sessionId)) return list;
+    this.loadedSessions.add(sessionId);
+
+    const filePath = this.sessionFilePath(sessionId);
+    if (!filePath || !existsSync(filePath)) return list;
+
+    try {
+      const raw = readFileSync(filePath, "utf8");
+      const parsed = JSON.parse(raw) as Partial<PersistedCheckpointFile>;
+      if (Array.isArray(parsed.checkpoints)) {
+        for (const entry of parsed.checkpoints.slice(-MAX_CHECKPOINTS_PER_SESSION)) {
+          if (!entry || typeof entry.id !== "string" || !Array.isArray(entry.files)) continue;
+          const fileMap = new Map<string, FileCheckpointSnapshot>();
+          for (const snap of entry.files) {
+            if (!snap || typeof snap.filePath !== "string") continue;
+            fileMap.set(snap.filePath, {
+              filePath: snap.filePath,
+              relativePath:
+                typeof snap.relativePath === "string" ? snap.relativePath : snap.filePath,
+              existedBefore: Boolean(snap.existedBefore),
+              beforeContent:
+                typeof snap.beforeContent === "string" ? snap.beforeContent : undefined,
+            });
+          }
+          list.push({
+            id: entry.id,
+            sessionId: typeof entry.sessionId === "string" ? entry.sessionId : sessionId,
+            label: typeof entry.label === "string" ? entry.label : entry.id,
+            createdAt:
+              typeof entry.createdAt === "string" ? entry.createdAt : new Date().toISOString(),
+            files: fileMap,
+          });
+        }
+      }
+    } catch {
+      // Ignore corrupt checkpoint files gracefully
+    }
+    return list;
+  }
+
+  private persist(sessionId: string): void {
+    const filePath = this.sessionFilePath(sessionId);
+    if (!filePath) return;
+
+    const list = this.sessionCheckpoints.get(sessionId) ?? [];
+    try {
+      if (list.length === 0) {
+        if (existsSync(filePath)) {
+          unlinkSync(filePath);
+        }
+        return;
+      }
+      mkdirSync(dirname(filePath), { recursive: true });
+      const payload: PersistedCheckpointFile = {
+        version: 1,
+        sessionId,
+        checkpoints: list.map((cp) => ({
+          id: cp.id,
+          sessionId: cp.sessionId,
+          label: cp.label,
+          createdAt: cp.createdAt,
+          files: [...cp.files.values()],
+        })),
+      };
+      const tmpPath = `${filePath}.${randomBytes(3).toString("hex")}.tmp`;
+      writeFileSync(tmpPath, JSON.stringify(payload), "utf8");
+      renameSync(tmpPath, filePath);
+    } catch {
+      // Best-effort persistence: never break agent file edits on storage errors
+    }
+  }
 
   /**
    * Starts a fresh turn grouping so multiple edits within the same turn coalesce
@@ -53,8 +173,6 @@ export class CheckpointManager {
       this.pendingLabels.set(sessionId, label.trim().slice(0, 80));
     }
   }
-
-  private readonly pendingLabels = new Map<string, string>();
 
   endTurn(sessionId: string): void {
     this.activeTurnCheckpoint.delete(sessionId);
@@ -78,6 +196,7 @@ export class CheckpointManager {
     const rel = relative(params.workspaceRoot, absPath);
     const relativePath = rel && !rel.startsWith("..") ? rel : absPath;
 
+    const list = this.ensureLoaded(params.sessionId);
     let cp = this.activeTurnCheckpoint.get(params.sessionId);
     if (!cp) {
       const label =
@@ -91,11 +210,6 @@ export class CheckpointManager {
       };
       this.activeTurnCheckpoint.set(params.sessionId, cp);
 
-      let list = this.sessionCheckpoints.get(params.sessionId);
-      if (!list) {
-        list = [];
-        this.sessionCheckpoints.set(params.sessionId, list);
-      }
       list.push(cp);
       if (list.length > MAX_CHECKPOINTS_PER_SESSION) {
         list.shift();
@@ -113,11 +227,12 @@ export class CheckpointManager {
       });
     }
 
+    this.persist(params.sessionId);
     return this.toSummary(cp);
   }
 
   list(sessionId: string): CheckpointSummary[] {
-    const list = this.sessionCheckpoints.get(sessionId) ?? [];
+    const list = this.ensureLoaded(sessionId);
     return list.map((cp) => this.toSummary(cp));
   }
 
@@ -126,8 +241,8 @@ export class CheckpointManager {
    * checkpoints in reverse chronological order to preserve consistent file state.
    */
   undo(sessionId: string, checkpointId?: string): UndoResult {
-    const list = this.sessionCheckpoints.get(sessionId);
-    if (!list || list.length === 0) {
+    const list = this.ensureLoaded(sessionId);
+    if (list.length === 0) {
       throw new Error("No file checkpoints available to undo in this session.");
     }
 
@@ -169,6 +284,7 @@ export class CheckpointManager {
       }
     }
 
+    this.persist(sessionId);
     return {
       undoneCheckpoints,
       restoredFiles: [...restoredSet],
@@ -178,8 +294,17 @@ export class CheckpointManager {
 
   clear(sessionId: string): void {
     this.sessionCheckpoints.delete(sessionId);
+    this.loadedSessions.delete(sessionId);
     this.activeTurnCheckpoint.delete(sessionId);
     this.pendingLabels.delete(sessionId);
+    const filePath = this.sessionFilePath(sessionId);
+    if (filePath && existsSync(filePath)) {
+      try {
+        unlinkSync(filePath);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private toSummary(cp: InternalCheckpoint): CheckpointSummary {

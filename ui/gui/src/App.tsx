@@ -1443,6 +1443,7 @@ export function App() {
               workspaceRoot={snapshot.workspaceRoot}
               providerDisplayName={snapshot.providerDisplayName}
               todos={snapshot.todos ?? []}
+              checkpoints={snapshot.checkpoints ?? []}
               subagents={snapshot.subagents}
               tools={snapshot.tools}
               pluginPanels={snapshot.pluginPanels ?? []}
@@ -1456,6 +1457,14 @@ export function App() {
               isRunning={activeIsRunning}
               compacting={compacting}
               onCompact={() => void handleCompact()}
+              onUndoCheckpoint={async (checkpointId) => {
+                try {
+                  await guiApi.undoCheckpoint(checkpointId, snapshot.session?.sessionId);
+                  await refreshState();
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
+              }}
               onSwitchSession={(id) => void handleSwitchSession(id)}
               onMergeWorktree={handleMergeWorktree}
               onRemoveWorktree={handleRemoveWorktree}

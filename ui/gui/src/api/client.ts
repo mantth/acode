@@ -431,6 +431,33 @@ export const guiApi = {
     });
   },
 
+  undoCheckpoint(
+    checkpointId?: string,
+    sessionId?: string,
+  ): Promise<{
+    ok: boolean;
+    result: {
+      undoneCheckpoints: Array<{ id: string; label: string; files: string[] }>;
+      restoredFiles: string[];
+      deletedFiles: string[];
+    };
+    checkpoints: Array<{
+      id: string;
+      sessionId: string;
+      label: string;
+      createdAt: string;
+      files: string[];
+    }>;
+  }> {
+    const payload: Record<string, unknown> = {};
+    if (checkpointId) payload.checkpointId = checkpointId;
+    if (sessionId) payload.sessionId = sessionId;
+    return apiFetch("/api/checkpoints/undo", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
   listModels(options?: {
     provider?: string;
     remote?: boolean;

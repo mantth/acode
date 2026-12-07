@@ -264,6 +264,13 @@ export interface GuiMessages {
     terminalClearTitle: string;
     terminalRestartTitle: string;
     terminalEmptyHint: string;
+    checkpoints: (n: number) => string;
+    noCheckpoints: string;
+    undoLatest: string;
+    rollbackToHere: string;
+    checkpointFilesCount: (n: number) => string;
+    jumpRailAria: string;
+    jumpToTurn: (index: number) => string;
   };
 }
 
@@ -577,6 +584,13 @@ const EN_MESSAGES: GuiMessages = {
     terminalClearTitle: "Clear terminal output",
     terminalRestartTitle: "Restart terminal shell",
     terminalEmptyHint: "Run commands in the active workspace.",
+    checkpoints: (n) => `Checkpoints (${n})`,
+    noCheckpoints: "No file checkpoints in this session yet.",
+    undoLatest: "Undo latest",
+    rollbackToHere: "Rollback to before this change",
+    checkpointFilesCount: (n) => `${n} ${n === 1 ? "file" : "files"}`,
+    jumpRailAria: "Quick jump between turns",
+    jumpToTurn: (index) => `Jump to turn #${index}`,
   },
 };
 
@@ -899,6 +913,13 @@ const ZH_MESSAGES: GuiMessages = {
     terminalClearTitle: "清空终端输出",
     terminalRestartTitle: "重启终端 Shell",
     terminalEmptyHint: "在当前工作区运行命令并查看输出。",
+    checkpoints: (n) => `检查点 (${n})`,
+    noCheckpoints: "当前会话暂无文件变更检查点。",
+    undoLatest: "撤销最近一轮",
+    rollbackToHere: "回滚到此变更前",
+    checkpointFilesCount: (n) => `${n} 个文件`,
+    jumpRailAria: "快速跳转到对话轮次",
+    jumpToTurn: (index) => `跳转到第 ${index} 轮`,
   },
 };
 

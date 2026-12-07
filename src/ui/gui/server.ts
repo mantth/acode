@@ -23,6 +23,7 @@ import {
 } from "../../config/loader.js";
 import { type AgentConfig, AgentConfigSchema } from "../../config/types.js";
 import { estimateMessageTokens } from "../../context/token-budget.js";
+import type { CheckpointSummary } from "../../core/checkpoint.js";
 import { runEvalGate } from "../../core/eval.js";
 import { disposeRuntimeContainer, type RuntimeContainer } from "../../core/runtime-container.js";
 import {
@@ -175,6 +176,7 @@ export interface GuiStateSnapshot {
   mcpServers: MCPServerStatus[];
   tools: GuiToolSummary[];
   todos: TodoItem[];
+  checkpoints: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
   isRunning: boolean;
   runningSessionIds: string[];
@@ -1294,6 +1296,7 @@ export class GuiServer {
         mcpServers: [],
         tools: [],
         todos: [],
+        checkpoints: [],
         pendingApprovals: [],
         isRunning: false,
         runningSessionIds: [],
@@ -1370,6 +1373,7 @@ export class GuiServer {
       mcpServers: controller.listMcpServers(),
       tools,
       todos: controller.getTodos(),
+      checkpoints: controller.listCheckpoints(),
       pendingApprovals: [...this.pendingApprovals.values()].map((e) => e.item),
       isRunning: this.isSlotRunning(slot),
       runningSessionIds,
@@ -3042,6 +3046,31 @@ export class GuiServer {
       const result = await slot.controller.compact(instructions);
       this.broadcastSse("state_changed", { reason: "compacted", sessionId: slot.sessionId });
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === "/api/checkpoints/undo" && method === "POST") {
+      const body = await readJsonBody(req);
+      const checkpointId =
+        typeof body.checkpointId === "string" && body.checkpointId.trim()
+          ? body.checkpointId.trim()
+          : undefined;
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      try {
+        const result = slot.controller.undoCheckpoint(checkpointId);
+        this.broadcastSse("state_changed", {
+          reason: "checkpoint_undone",
+          sessionId: slot.sessionId,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          result,
+          checkpoints: slot.controller.listCheckpoints(),
+        });
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+      }
       return;
     }
 

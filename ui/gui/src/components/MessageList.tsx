@@ -147,7 +147,8 @@ function hasToolCalls(msg: AgentMessage): boolean {
   return msg.role === "assistant" && msg.content.some((b) => b.type === "tool_call");
 }
 
-const MAX_LIVE_PROCESS_ITEMS = 10;
+/** Once a running turn exceeds this many tool calls, collapse earlier steps and show only the latest call */
+const LIVE_TOOL_COLLAPSE_THRESHOLD = 3;
 
 type ProcessTimelineItem =
   | { kind: "thinking"; key: string; text: string }
@@ -219,13 +220,23 @@ function ToolProcessGroup({
     }
   }
 
-  // While streaming (not yet collapsed by final output), cap visible items to latest 10
-  // to prevent screen flooding. Once collapsed and manually expanded, show all items.
+  // While streaming (not yet collapsed by turn completion): once tool calls exceed
+  // LIVE_TOOL_COLLAPSE_THRESHOLD, collapse earlier steps and show only the latest tool call.
+  // Once the turn finishes, `collapsedByDefault` collapses the entire group.
   const shouldCapLive = !collapsedByDefault && !showAllWhileLive;
-  const hiddenCount =
-    shouldCapLive && timelineItems.length > MAX_LIVE_PROCESS_ITEMS
-      ? timelineItems.length - MAX_LIVE_PROCESS_ITEMS
-      : 0;
+  let hiddenCount = 0;
+  if (shouldCapLive && totalCalls > LIVE_TOOL_COLLAPSE_THRESHOLD) {
+    let lastToolIdx = -1;
+    for (let idx = timelineItems.length - 1; idx >= 0; idx--) {
+      if (timelineItems[idx]?.kind === "tool_call") {
+        lastToolIdx = idx;
+        break;
+      }
+    }
+    if (lastToolIdx > 0) {
+      hiddenCount = lastToolIdx;
+    }
+  }
   const displayedItems = hiddenCount > 0 ? timelineItems.slice(hiddenCount) : timelineItems;
 
   return (
@@ -413,9 +424,8 @@ export function MessageList({
         }
       }
     }
-    return liveTools
-      .filter((lt) => !renderedToolCallIds.has(lt.toolCallId))
-      .slice(-MAX_LIVE_PROCESS_ITEMS);
+    const unattached = liveTools.filter((lt) => !renderedToolCallIds.has(lt.toolCallId));
+    return unattached.length > LIVE_TOOL_COLLAPSE_THRESHOLD ? unattached.slice(-1) : unattached;
   }, [liveTools, visibleMessages]);
 
   const hasDraftText = Boolean(draft && draft.text.trim().length > 0);
@@ -423,6 +433,29 @@ export function MessageList({
     () => buildRenderSegments(visibleMessages, isRunning, hasDraftText),
     [visibleMessages, isRunning, hasDraftText],
   );
+  const userTurns = useMemo(() => {
+    const turns: Array<{ id: string; index: number; preview: string }> = [];
+    for (const seg of segments) {
+      if (seg.kind === "message" && seg.msg.role === "user") {
+        const rawText = seg.msg.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const preview = rawText
+          ? rawText.length > 72
+            ? `${rawText.slice(0, 72)}…`
+            : rawText
+          : "[image]";
+        turns.push({ id: seg.msg.id, index: turns.length + 1, preview });
+      }
+    }
+    return turns;
+  }, [segments]);
+
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+
   const isEmpty =
     visibleMessages.length === 0 &&
     !draft &&
@@ -458,6 +491,24 @@ export function MessageList({
     prevLastMsgIdRef.current = lastMessageId;
   }, [sessionId, firstMessageId, lastMessageId]);
 
+  const updateActiveTurn = () => {
+    const el = scrollRef.current;
+    if (!el || userTurns.length === 0) return;
+    const nodes = el.querySelectorAll<HTMLElement>("[data-turn-id]");
+    if (nodes.length === 0) return;
+    const containerTop = el.getBoundingClientRect().top;
+    const threshold = containerTop + Math.min(160, el.clientHeight * 0.35);
+    let current = nodes[0]?.dataset.turnId ?? null;
+    for (const node of nodes) {
+      if (node.getBoundingClientRect().top <= threshold) {
+        current = node.dataset.turnId ?? current;
+      } else {
+        break;
+      }
+    }
+    setActiveTurnId(current);
+  };
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: coalesce scroll updates via rAF on live stream updates
   useEffect(() => {
     if (skipNextAutoScrollRef.current) {
@@ -466,6 +517,9 @@ export function MessageList({
     }
     const frameId = requestAnimationFrame(() => {
       bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+      if (userTurns.length > 0) {
+        setActiveTurnId(userTurns[userTurns.length - 1]?.id ?? null);
+      }
     });
     return () => cancelAnimationFrame(frameId);
   }, [
@@ -496,376 +550,410 @@ export function MessageList({
     if (el.scrollTop < 100 && hasMoreHistory && !loadingHistory) {
       triggerLoadMore();
     }
+    updateActiveTurn();
+  };
+
+  const jumpToTurn = (turnId: string) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const target = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      setActiveTurnId(turnId);
+    }
   };
 
   return (
-    <div ref={scrollRef} className="messages-scroll" onScroll={handleScroll}>
-      {isEmpty ? (
-        <div className="welcome-state">
-          <AcodeLogo size={48} className="welcome-logo" />
-          <h1 className="welcome-title">acode</h1>
-          <p className="welcome-sub">
-            {t.welcomeSubtitlePrefix}
-            <code className="md-inline-code">/</code>
-            {t.welcomeSubtitleSuffix}
-          </p>
-          <div className="starter-grid">
-            {t.starterPrompts.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="starter-card"
-                onClick={() => onStarterPrompt(item.prompt)}
-              >
-                <strong>{item.title}</strong>
-                <span>{item.subtitle}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <div className="messages-column">
-          {hasMoreHistory && (
-            <div className="history-load-bar">
-              <button
-                type="button"
-                className="icon-btn compact-icon-btn"
-                title={loadingHistory ? t.loadingOlderHistory : t.loadOlderHistoryTitle}
-                aria-label={loadingHistory ? t.loadingOlderHistory : t.loadOlderHistoryTitle}
-                disabled={loadingHistory}
-                onClick={triggerLoadMore}
-              >
-                {loadingHistory ? (
-                  <RefreshIcon size={14} className="spin-icon" />
-                ) : (
-                  <ArrowUpIcon size={14} />
-                )}
-              </button>
+    <div className="messages-viewport">
+      <div ref={scrollRef} className="messages-scroll" onScroll={handleScroll}>
+        {isEmpty ? (
+          <div className="welcome-state">
+            <AcodeLogo size={48} className="welcome-logo" />
+            <h1 className="welcome-title">acode</h1>
+            <p className="welcome-sub">
+              {t.welcomeSubtitlePrefix}
+              <code className="md-inline-code">/</code>
+              {t.welcomeSubtitleSuffix}
+            </p>
+            <div className="starter-grid">
+              {t.starterPrompts.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="starter-card"
+                  onClick={() => onStarterPrompt(item.prompt)}
+                >
+                  <strong>{item.title}</strong>
+                  <span>{item.subtitle}</span>
+                </button>
+              ))}
             </div>
-          )}
-          {segments.map((seg) => {
-            if (seg.kind === "tool_group") {
-              return (
-                <ToolProcessGroup
-                  key={seg.id}
-                  uiMessages={uiMessages}
-                  steps={seg.steps}
-                  toolResultById={toolResultById}
-                  liveToolById={liveToolById}
-                  isRunning={isRunning}
-                  collapsedByDefault={seg.collapsedByDefault}
-                />
-              );
-            }
+          </div>
+        ) : (
+          <div className="messages-column">
+            {hasMoreHistory && (
+              <div className="history-load-bar">
+                <button
+                  type="button"
+                  className="icon-btn compact-icon-btn"
+                  title={loadingHistory ? t.loadingOlderHistory : t.loadOlderHistoryTitle}
+                  aria-label={loadingHistory ? t.loadingOlderHistory : t.loadOlderHistoryTitle}
+                  disabled={loadingHistory}
+                  onClick={triggerLoadMore}
+                >
+                  {loadingHistory ? (
+                    <RefreshIcon size={14} className="spin-icon" />
+                  ) : (
+                    <ArrowUpIcon size={14} />
+                  )}
+                </button>
+              </div>
+            )}
+            {segments.map((seg) => {
+              if (seg.kind === "tool_group") {
+                return (
+                  <ToolProcessGroup
+                    key={seg.id}
+                    uiMessages={uiMessages}
+                    steps={seg.steps}
+                    toolResultById={toolResultById}
+                    liveToolById={liveToolById}
+                    isRunning={isRunning}
+                    collapsedByDefault={seg.collapsedByDefault}
+                  />
+                );
+              }
 
-            const msg = seg.msg;
-            if (msg.role === "user") {
-              const text = msg.content
-                .filter((b) => b.type === "text")
-                .map((b) => b.text)
-                .join("");
-              const images = msg.content.filter((b) => b.type === "image");
+              const msg = seg.msg;
+              if (msg.role === "user") {
+                const text = msg.content
+                  .filter((b) => b.type === "text")
+                  .map((b) => b.text)
+                  .join("");
+                const images = msg.content.filter((b) => b.type === "image");
+                return (
+                  <div key={msg.id} data-turn-id={msg.id} className="msg-user">
+                    {images.length > 0 && (
+                      <div className="msg-images">
+                        {images.map((img) => (
+                          <img
+                            key={`${img.mediaType}-${img.data.slice(0, 24)}`}
+                            className="msg-image-thumb"
+                            src={`data:${img.mediaType};base64,${img.data}`}
+                            alt={img.filename ?? uiMessages.composer.imageAttachmentAlt}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {text && <div>{text}</div>}
+                  </div>
+                );
+              }
+
+              const thinkingBlocks = msg.content.filter((b) => b.type === "thinking");
+              const textBlocks = msg.content.filter((b) => b.type === "text");
+              const toolCalls = msg.content.filter(
+                (b): b is ToolCallContentBlock => b.type === "tool_call",
+              );
+              const fullThinking = thinkingBlocks
+                .map((b) => b.thinking)
+                .filter((txt) => txt.trim().length > 0)
+                .join("\n\n");
+              const fullText = textBlocks.map((b) => b.text).join("");
+
+              const turnCache = cacheStats.byAssistantMessageId.get(msg.id);
+              const cachePillClass =
+                turnCache && turnCache.hitRate >= 0.5
+                  ? "pill success"
+                  : turnCache && turnCache.hitRate > 0
+                    ? "pill accent"
+                    : "pill";
+
               return (
-                <div key={msg.id} className="msg-user">
-                  {images.length > 0 && (
-                    <div className="msg-images">
-                      {images.map((img) => (
-                        <img
-                          key={`${img.mediaType}-${img.data.slice(0, 24)}`}
-                          className="msg-image-thumb"
-                          src={`data:${img.mediaType};base64,${img.data}`}
-                          alt={img.filename ?? uiMessages.composer.imageAttachmentAlt}
-                        />
-                      ))}
+                <div key={msg.id} className="msg-assistant">
+                  <div className="msg-meta">
+                    <span className="msg-meta-model">{msg.model || t.assistantFallback}</span>
+                  </div>
+
+                  {fullThinking.length > 0 && (
+                    <ThinkingBlock
+                      text={fullThinking}
+                      streamingLabel={t.thinkingStreaming}
+                      doneLabel={t.thoughtProcess}
+                    />
+                  )}
+
+                  {fullText.trim().length > 0 && (
+                    <Markdown
+                      content={fullText}
+                      copyLabel={uiMessages.common.copy}
+                      copiedLabel={uiMessages.common.copied}
+                    />
+                  )}
+
+                  {toolCalls.map((call) => {
+                    const res = toolResultById.get(call.id);
+                    return (
+                      <ToolExecutionCard
+                        key={call.id}
+                        uiMessages={uiMessages}
+                        toolName={call.name}
+                        args={call.arguments}
+                        output={res?.content}
+                        status={
+                          res ? (res.isError ? "error" : "done") : isRunning ? "running" : "done"
+                        }
+                        truncated={res?.truncated}
+                        artifactPath={res?.artifactPath}
+                      />
+                    );
+                  })}
+
+                  {(msg.usage || turnCache) && (
+                    <div className="msg-meta msg-footer-meta">
+                      {msg.usage && (
+                        <span className="mono">
+                          {t.tokensInOut(
+                            msg.usage.inputTokens.toLocaleString(),
+                            msg.usage.outputTokens.toLocaleString(),
+                          )}
+                        </span>
+                      )}
+                      {turnCache && (
+                        <span
+                          className={`${cachePillClass} mono`}
+                          title={t.cacheHitTooltip(
+                            turnCache.cacheReadTokens.toLocaleString(),
+                            turnCache.totalPromptTokens.toLocaleString(),
+                            turnCache.cacheWriteTokens > 0
+                              ? turnCache.cacheWriteTokens.toLocaleString()
+                              : undefined,
+                          )}
+                        >
+                          {t.cacheHitBadge(turnCache.hitRateLabel)}
+                        </span>
+                      )}
                     </div>
                   )}
-                  {text && <div>{text}</div>}
                 </div>
               );
-            }
+            })}
 
-            const thinkingBlocks = msg.content.filter((b) => b.type === "thinking");
-            const textBlocks = msg.content.filter((b) => b.type === "text");
-            const toolCalls = msg.content.filter(
-              (b): b is ToolCallContentBlock => b.type === "tool_call",
-            );
-            const fullThinking = thinkingBlocks
-              .map((b) => b.thinking)
-              .filter((txt) => txt.trim().length > 0)
-              .join("\n\n");
-            const fullText = textBlocks.map((b) => b.text).join("");
-
-            const turnCache = cacheStats.byAssistantMessageId.get(msg.id);
-            const cachePillClass =
-              turnCache && turnCache.hitRate >= 0.5
-                ? "pill success"
-                : turnCache && turnCache.hitRate > 0
-                  ? "pill accent"
-                  : "pill";
-
-            return (
-              <div key={msg.id} className="msg-assistant">
+            {draft && (
+              <div className="msg-assistant">
                 <div className="msg-meta">
-                  <span className="msg-meta-model">{msg.model || t.assistantFallback}</span>
+                  <span className="msg-meta-model">{draft.model}</span>
+                  <span className="pill accent">{t.streaming}</span>
                 </div>
-
-                {fullThinking.length > 0 && (
+                {draft.thinking.length > 0 && (
                   <ThinkingBlock
-                    text={fullThinking}
+                    text={draft.thinking}
+                    streaming
                     streamingLabel={t.thinkingStreaming}
                     doneLabel={t.thoughtProcess}
                   />
                 )}
-
-                {fullText.trim().length > 0 && (
+                {draft.text.length > 0 && (
                   <Markdown
-                    content={fullText}
+                    content={draft.text}
                     copyLabel={uiMessages.common.copy}
                     copiedLabel={uiMessages.common.copied}
                   />
                 )}
+              </div>
+            )}
 
-                {toolCalls.map((call) => {
-                  const res = toolResultById.get(call.id);
-                  return (
-                    <ToolExecutionCard
-                      key={call.id}
-                      uiMessages={uiMessages}
-                      toolName={call.name}
-                      args={call.arguments}
-                      output={res?.content}
-                      status={
-                        res ? (res.isError ? "error" : "done") : isRunning ? "running" : "done"
-                      }
-                      truncated={res?.truncated}
-                      artifactPath={res?.artifactPath}
-                    />
-                  );
-                })}
+            {unattachedLiveTools.map((tool) => (
+              <ToolExecutionCard
+                key={`live-${tool.toolCallId}`}
+                uiMessages={uiMessages}
+                toolName={tool.toolName}
+                args={tool.args}
+                output={tool.output}
+                status={tool.status}
+                durationMs={tool.durationMs}
+                truncated={tool.truncated}
+                artifactPath={tool.artifactPath}
+              />
+            ))}
 
-                {(msg.usage || turnCache) && (
-                  <div className="msg-meta msg-footer-meta">
-                    {msg.usage && (
-                      <span className="mono">
-                        {t.tokensInOut(
-                          msg.usage.inputTokens.toLocaleString(),
-                          msg.usage.outputTokens.toLocaleString(),
-                        )}
-                      </span>
+            {liveSubAgents.map((sub) => (
+              <div key={sub.subSessionId} className="subagent-card">
+                <div className="subagent-card-info">
+                  <div className="subagent-card-title">
+                    <LayersIcon size={14} />
+                    <span>
+                      {t.subAgentPrefix} {sub.role}
+                    </span>
+                    <span className={`pill ${sub.status === "running" ? "accent" : "success"}`}>
+                      {sub.status === "running"
+                        ? t.subAgentRunning
+                        : sub.stopReason || t.subAgentDone}
+                    </span>
+                    <span className="mono">{sub.model}</span>
+                    {typeof sub.durationMs === "number" && (
+                      <span className="mono">{sub.durationMs}ms</span>
                     )}
-                    {turnCache && (
-                      <span
-                        className={`${cachePillClass} mono`}
-                        title={t.cacheHitTooltip(
-                          turnCache.cacheReadTokens.toLocaleString(),
-                          turnCache.totalPromptTokens.toLocaleString(),
-                          turnCache.cacheWriteTokens > 0
-                            ? turnCache.cacheWriteTokens.toLocaleString()
-                            : undefined,
-                        )}
+                  </div>
+                  <div className="subagent-card-task">{sub.task}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn icon-only-btn"
+                  title={t.inspect}
+                  aria-label={t.inspect}
+                  onClick={() => onInspectSubAgent(sub.subSessionId)}
+                >
+                  <EyeIcon size={14} />
+                </button>
+              </div>
+            ))}
+
+            {pendingApprovals.map((item) => (
+              <div key={item.id} className="approval-card" role="alert">
+                <div className="approval-head">
+                  <div className="approval-title">
+                    <ShieldIcon size={15} />
+                    <span>{t.approvalRequired(item.request.toolName)}</span>
+                  </div>
+                  <span className="pill warning">{item.request.category}</span>
+                </div>
+                {item.request.reason && (
+                  <div className="sidebar-card-desc">{item.request.reason}</div>
+                )}
+                {item.request.previewDiff ? (
+                  <div className="diff-preview mono">
+                    {item.request.previewDiff
+                      .split("\n")
+                      .map((line, lineNo) => ({
+                        key: `${item.id}:L${lineNo}:${line.slice(0, 24)}`,
+                        line,
+                        cls:
+                          line.startsWith("+++") || line.startsWith("---")
+                            ? "diff-line diff-line-meta"
+                            : line.startsWith("@@")
+                              ? "diff-line diff-line-hunk"
+                              : line.startsWith("+")
+                                ? "diff-line diff-line-add"
+                                : line.startsWith("-")
+                                  ? "diff-line diff-line-del"
+                                  : "diff-line",
+                      }))
+                      .map((entry) => (
+                        <div key={entry.key} className={entry.cls}>
+                          {entry.line || " "}
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <pre className="tool-pre mono">{JSON.stringify(item.request.args, null, 2)}</pre>
+                )}
+                <div className="approval-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary icon-only-btn"
+                    title={t.allowOnce}
+                    aria-label={t.allowOnce}
+                    onClick={() => onResolveApproval(item.id, "allow")}
+                  >
+                    <CheckIcon size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-success icon-only-btn"
+                    title={t.allowSession}
+                    aria-label={t.allowSession}
+                    onClick={() => onResolveApproval(item.id, "allow_session")}
+                  >
+                    <ShieldCheckIcon size={14} />
+                  </button>
+                  {item.request.reason?.startsWith("Outside workspace") &&
+                    typeof item.request.args.path === "string" &&
+                    item.request.args.path.trim().length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-success icon-only-btn"
+                        title={`${t.allowAndWhitelistDir}: ${item.request.args.path}`}
+                        aria-label={t.allowAndWhitelistDir}
+                        onClick={() => {
+                          const raw = String(item.request.args.path ?? "").trim();
+                          if (raw) {
+                            onResolveApproval(item.id, "allow_session", raw);
+                          }
+                        }}
                       >
-                        {t.cacheHitBadge(turnCache.hitRateLabel)}
-                      </span>
+                        <FolderPlusIcon size={14} />
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    className="btn btn-danger icon-only-btn"
+                    title={t.deny}
+                    aria-label={t.deny}
+                    onClick={() => onResolveApproval(item.id, "deny")}
+                  >
+                    <CloseIcon size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {notices.map((notice) => {
+              const isNoticeRunning = notice.status === "running";
+              const isNoticeError = notice.status === "error";
+              return (
+                <div
+                  key={notice.id}
+                  className={`command-card${isNoticeRunning ? " is-running" : ""}${isNoticeError ? " is-error" : ""}`}
+                  aria-busy={isNoticeRunning || undefined}
+                >
+                  <div className="command-card-head">
+                    <span className="command-card-cmd mono">
+                      {isNoticeRunning && <RefreshIcon size={12} className="spin-icon" />}
+                      <span>{notice.command}</span>
+                    </span>
+                    {isNoticeRunning ? (
+                      <span className="pill accent">{t.commandRunning}</span>
+                    ) : isNoticeError ? (
+                      <span className="pill danger">{t.commandError}</span>
+                    ) : (
+                      <span>{t.commandOutput}</span>
                     )}
                   </div>
-                )}
-              </div>
-            );
-          })}
-
-          {draft && (
-            <div className="msg-assistant">
-              <div className="msg-meta">
-                <span className="msg-meta-model">{draft.model}</span>
-                <span className="pill accent">{t.streaming}</span>
-              </div>
-              {draft.thinking.length > 0 && (
-                <ThinkingBlock
-                  text={draft.thinking}
-                  streaming
-                  streamingLabel={t.thinkingStreaming}
-                  doneLabel={t.thoughtProcess}
-                />
-              )}
-              {draft.text.length > 0 && (
-                <Markdown
-                  content={draft.text}
-                  copyLabel={uiMessages.common.copy}
-                  copiedLabel={uiMessages.common.copied}
-                />
-              )}
-            </div>
-          )}
-
-          {unattachedLiveTools.map((tool) => (
-            <ToolExecutionCard
-              key={`live-${tool.toolCallId}`}
-              uiMessages={uiMessages}
-              toolName={tool.toolName}
-              args={tool.args}
-              output={tool.output}
-              status={tool.status}
-              durationMs={tool.durationMs}
-              truncated={tool.truncated}
-              artifactPath={tool.artifactPath}
-            />
-          ))}
-
-          {liveSubAgents.map((sub) => (
-            <div key={sub.subSessionId} className="subagent-card">
-              <div className="subagent-card-info">
-                <div className="subagent-card-title">
-                  <LayersIcon size={14} />
-                  <span>
-                    {t.subAgentPrefix} {sub.role}
-                  </span>
-                  <span className={`pill ${sub.status === "running" ? "accent" : "success"}`}>
-                    {sub.status === "running"
-                      ? t.subAgentRunning
-                      : sub.stopReason || t.subAgentDone}
-                  </span>
-                  <span className="mono">{sub.model}</span>
-                  {typeof sub.durationMs === "number" && (
-                    <span className="mono">{sub.durationMs}ms</span>
+                  {isNoticeRunning && (
+                    <div className="command-progress-track" aria-hidden="true">
+                      <div className="command-progress-bar" />
+                    </div>
                   )}
+                  <pre className="mono">{notice.lines.join("\n")}</pre>
                 </div>
-                <div className="subagent-card-task">{sub.task}</div>
-              </div>
-              <button
-                type="button"
-                className="btn icon-only-btn"
-                title={t.inspect}
-                aria-label={t.inspect}
-                onClick={() => onInspectSubAgent(sub.subSessionId)}
-              >
-                <EyeIcon size={14} />
-              </button>
-            </div>
-          ))}
+              );
+            })}
 
-          {pendingApprovals.map((item) => (
-            <div key={item.id} className="approval-card" role="alert">
-              <div className="approval-head">
-                <div className="approval-title">
-                  <ShieldIcon size={15} />
-                  <span>{t.approvalRequired(item.request.toolName)}</span>
-                </div>
-                <span className="pill warning">{item.request.category}</span>
-              </div>
-              {item.request.reason && (
-                <div className="sidebar-card-desc">{item.request.reason}</div>
-              )}
-              {item.request.previewDiff ? (
-                <div className="diff-preview mono">
-                  {item.request.previewDiff
-                    .split("\n")
-                    .map((line, lineNo) => ({
-                      key: `${item.id}:L${lineNo}:${line.slice(0, 24)}`,
-                      line,
-                      cls:
-                        line.startsWith("+++") || line.startsWith("---")
-                          ? "diff-line diff-line-meta"
-                          : line.startsWith("@@")
-                            ? "diff-line diff-line-hunk"
-                            : line.startsWith("+")
-                              ? "diff-line diff-line-add"
-                              : line.startsWith("-")
-                                ? "diff-line diff-line-del"
-                                : "diff-line",
-                    }))
-                    .map((entry) => (
-                      <div key={entry.key} className={entry.cls}>
-                        {entry.line || " "}
-                      </div>
-                    ))}
-                </div>
-              ) : (
-                <pre className="tool-pre mono">{JSON.stringify(item.request.args, null, 2)}</pre>
-              )}
-              <div className="approval-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary icon-only-btn"
-                  title={t.allowOnce}
-                  aria-label={t.allowOnce}
-                  onClick={() => onResolveApproval(item.id, "allow")}
-                >
-                  <CheckIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-success icon-only-btn"
-                  title={t.allowSession}
-                  aria-label={t.allowSession}
-                  onClick={() => onResolveApproval(item.id, "allow_session")}
-                >
-                  <ShieldCheckIcon size={14} />
-                </button>
-                {item.request.reason?.startsWith("Outside workspace") &&
-                  typeof item.request.args.path === "string" &&
-                  item.request.args.path.trim().length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-success icon-only-btn"
-                      title={`${t.allowAndWhitelistDir}: ${item.request.args.path}`}
-                      aria-label={t.allowAndWhitelistDir}
-                      onClick={() => {
-                        const raw = String(item.request.args.path ?? "").trim();
-                        if (raw) {
-                          onResolveApproval(item.id, "allow_session", raw);
-                        }
-                      }}
-                    >
-                      <FolderPlusIcon size={14} />
-                    </button>
-                  )}
-                <button
-                  type="button"
-                  className="btn btn-danger icon-only-btn"
-                  title={t.deny}
-                  aria-label={t.deny}
-                  onClick={() => onResolveApproval(item.id, "deny")}
-                >
-                  <CloseIcon size={14} />
-                </button>
-              </div>
-            </div>
-          ))}
+            <div ref={bottomRef} />
+          </div>
+        )}
+      </div>
 
-          {notices.map((notice) => {
-            const isNoticeRunning = notice.status === "running";
-            const isNoticeError = notice.status === "error";
+      {userTurns.length >= 2 && (
+        <nav className="turn-jump-rail" aria-label={uiMessages.inspector.jumpRailAria}>
+          {userTurns.map((turn) => {
+            const isActive = (activeTurnId ?? userTurns[userTurns.length - 1]?.id) === turn.id;
             return (
-              <div
-                key={notice.id}
-                className={`command-card${isNoticeRunning ? " is-running" : ""}${isNoticeError ? " is-error" : ""}`}
-                aria-busy={isNoticeRunning || undefined}
+              <button
+                key={turn.id}
+                type="button"
+                className={`turn-jump-btn${isActive ? " active" : ""}`}
+                title={`#${turn.index} · ${turn.preview}`}
+                aria-label={uiMessages.inspector.jumpToTurn(turn.index)}
+                aria-current={isActive ? "step" : undefined}
+                onClick={() => jumpToTurn(turn.id)}
               >
-                <div className="command-card-head">
-                  <span className="command-card-cmd mono">
-                    {isNoticeRunning && <RefreshIcon size={12} className="spin-icon" />}
-                    <span>{notice.command}</span>
-                  </span>
-                  {isNoticeRunning ? (
-                    <span className="pill accent">{t.commandRunning}</span>
-                  ) : isNoticeError ? (
-                    <span className="pill danger">{t.commandError}</span>
-                  ) : (
-                    <span>{t.commandOutput}</span>
-                  )}
-                </div>
-                {isNoticeRunning && (
-                  <div className="command-progress-track" aria-hidden="true">
-                    <div className="command-progress-bar" />
-                  </div>
-                )}
-                <pre className="mono">{notice.lines.join("\n")}</pre>
-              </div>
+                <span className="turn-jump-indicator" />
+              </button>
             );
           })}
-
-          <div ref={bottomRef} />
-        </div>
+        </nav>
       )}
     </div>
   );

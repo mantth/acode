@@ -104,7 +104,7 @@ export class SessionRuntime implements AgentController {
   readonly compactor: ContextCompactor;
   readonly requestPipeline: LLMRequestPipeline;
   readonly authorizer: ToolAuthorizer;
-  readonly checkpoints = new CheckpointManager();
+  readonly checkpoints: CheckpointManager;
   readonly subAgentManager: SubAgentManager;
   private readonly memoryReorganizer = new MemoryReorganizer();
   /** Durable event trace for measuring agent behaviour (null when tracing is disabled) */
@@ -128,6 +128,9 @@ export class SessionRuntime implements AgentController {
     this.ownsContainer = ownsContainer;
     this.config = container.config;
     this.workspace = container.workspace;
+    this.checkpoints = new CheckpointManager({
+      storageDir: join(container.workspace.workspaceDataDir, "checkpoints"),
+    });
     this.eventBus = new AgentEventBus();
     this.traceSink = createTraceSink({
       dir: join(container.workspace.workspaceDataDir, "traces"),
