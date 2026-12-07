@@ -97,13 +97,14 @@ api.removeStatusItem("my-plugin:status");
 
 支持注册持久化扩展面板，并提供三种展示位置（`placement`）：
 
-| `placement` | GUI 展示位置 | 适用场景 |
-| --- | --- | --- |
-| `"sidebar"` *（默认）* | 左侧栏底部可折叠、可拖拽调整高度的插件停靠区 | 收件箱、实时消息流、后台状态监控、紧凑仪表盘 |
-| `"inspector"` | 右侧检查器顶部单行页签 | 需要较宽视口的列表、详情视图、代码/数据辅助工具 |
-| `"modal"` | 居中模态弹窗（通过 `open_panel` 动作打开） | 复杂表单、大尺寸预览、低频配置界面 |
+| `placement`            | GUI 展示位置                                 | 适用场景                                        |
+| ---------------------- | -------------------------------------------- | ----------------------------------------------- |
+| `"sidebar"` _（默认）_ | 左侧栏底部可折叠、可拖拽调整高度的插件停靠区 | 收件箱、实时消息流、后台状态监控、紧凑仪表盘    |
+| `"inspector"`          | 右侧检查器顶部单行页签                       | 需要较宽视口的列表、详情视图、代码/数据辅助工具 |
+| `"modal"`              | 居中模态弹窗（通过 `open_panel` 动作打开）   | 复杂表单、大尺寸预览、低频配置界面              |
 
 面板内容支持两种渲染方式：
+
 - **原生 Markdown**（`markdown: "## 概览\n..."`）：直接复用 acode 内置 Markdown 渲染器。
 - **自定义 HTML**（`html: "<style>...</style><div>...</div><script>...</script>"`）：在隔离的 `<iframe sandbox="allow-scripts">`（opaque origin）中渲染。
 
@@ -142,17 +143,19 @@ api.registerPanel({
 
 宿主会自动向 `sandbox="allow-scripts"` iframe 注入 `window.acodePanel` 通信桥，并在用户切换**亮色 / 暗色 / 跟随系统**主题时，通过 `postMessage` **热更新 CSS 变量而不刷新 iframe**：
 
-| 方法 | 说明 |
-| --- | --- |
-| `window.acodePanel.sendPrompt(text)` | 向当前活动会话发送提示词（会话运行中时忽略）。 |
-| `window.acodePanel.runCommand(command)` | 执行已注册的斜杠命令（需以 `/` 开头，例如 `"/ateam check"`）。 |
+| 方法                                         | 说明                                                                                                                     |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `window.acodePanel.sendPrompt(text)`         | 向当前活动会话发送提示词（会话运行中时忽略）。                                                                           |
+| `window.acodePanel.runCommand(command)`      | 执行已注册的斜杠命令（需以 `/` 开头，例如 `"/ateam check"`）。                                                           |
 | `window.acodePanel.invoke(action, payload?)` | 调用 `POST /api/plugin-panels/:id/action`，返回 Promise（对应插件 `onAction` 的返回值或错误），成功后自动刷新 GUI 状态。 |
 
 **安全隔离机制：**
+
 - iframe 仅开启 `sandbox="allow-scripts"`，**不开启** `allow-same-origin`，脚本运行在独立 opaque origin 中，无法读取宿主 Cookie、`localStorage` 或访问宿主 DOM。
 - 宿主监听 `message` 时严格校验 `ev.source === iframe.contentWindow` 与 `data.panelId === panel.id`。
 
 **自动注入并实时同步的主题 CSS 变量：**
+
 - `html[data-theme="light" | "dark"]` 以及 `:root { color-scheme: light | dark; }`
 - 背景色：`--bg-canvas`、`--bg-surface`、`--bg-sidebar`、`--bg-subtle`、`--bg-hover`
 - 文字色：`--text-primary`、`--text-secondary`、`--text-muted`

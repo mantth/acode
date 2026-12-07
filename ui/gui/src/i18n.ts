@@ -262,6 +262,7 @@ export interface GuiMessages {
     terminalPlaceholder: string;
     terminalRunTitle: string;
     terminalClearTitle: string;
+    terminalRestartTitle: string;
     terminalEmptyHint: string;
   };
 }
@@ -574,6 +575,7 @@ const EN_MESSAGES: GuiMessages = {
     terminalPlaceholder: "Run shell command in workspace...",
     terminalRunTitle: "Run command",
     terminalClearTitle: "Clear terminal output",
+    terminalRestartTitle: "Restart terminal shell",
     terminalEmptyHint: "Run commands in the active workspace.",
   },
 };
@@ -895,6 +897,7 @@ const ZH_MESSAGES: GuiMessages = {
     terminalPlaceholder: "在当前工作区执行命令...",
     terminalRunTitle: "执行命令",
     terminalClearTitle: "清空终端输出",
+    terminalRestartTitle: "重启终端 Shell",
     terminalEmptyHint: "在当前工作区运行命令并查看输出。",
   },
 };

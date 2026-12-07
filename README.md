@@ -34,7 +34,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
   - `mxc` (Windows): Microsoft Execution Containers enforce the policy through `wxc-exec.exe`, outside the agent process — so the agent cannot widen its own boundary by editing config. Only the workspace is writable, host home and system paths are denied by omission, and network egress defaults to deny. Chosen ahead of docker in `auto` mode because it needs no VM or container runtime.
   - `bwrap` (Linux) with a zero-dependency cBPF seccomp filter, `sandbox-exec`/seatbelt (macOS), and `docker` as the cross-platform fallback; `auto` probes for the cheapest available boundary and `failClosed` refuses to run unsandboxed when a requested backend is missing.
   - A strict env allowlist keeps credentials out of the sandbox, and Windows keeps the loader variables (`SystemRoot`/`ComSpec`) that `cmd.exe` needs to start.
-  - **The Windows MXC backend is an optional install.** It is deliberately *not* declared as a dependency (not even an optional peer): it ships ~119 MB of Windows binaries plus the `koffi`/`node-pty` native modules, and resolvers would otherwise pull that into every platform's lockfile. Provide it by any one of:
+  - **The Windows MXC backend is an optional install.** It is deliberately _not_ declared as a dependency (not even an optional peer): it ships ~119 MB of Windows binaries plus the `koffi`/`node-pty` native modules, and resolvers would otherwise pull that into every platform's lockfile. Provide it by any one of:
     1. `pnpm add -D @microsoft/mxc-sdk` in your project
     2. placing `wxc-exec.exe` in `<ACODE_HOME>/bin/` (usually `~/.acode/bin/`)
     3. setting `sandbox.mxcExecPath` to an existing copy

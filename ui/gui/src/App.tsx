@@ -1440,6 +1440,7 @@ export function App() {
               messages={uiMessages}
               conversationMessages={snapshot.messages}
               session={snapshot.session}
+              workspaceRoot={snapshot.workspaceRoot}
               providerDisplayName={snapshot.providerDisplayName}
               todos={snapshot.todos ?? []}
               subagents={snapshot.subagents}

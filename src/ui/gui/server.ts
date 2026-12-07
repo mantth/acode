@@ -14,6 +14,7 @@ import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type WebSocket, WebSocketServer } from "ws";
 import {
   BUILTIN_PROVIDERS,
   loadConfig,
@@ -82,6 +83,7 @@ import type {
   WorkspaceRecord,
 } from "../../storage/sqlite-store.js";
 import { getSlashSuggestions } from "../tui/slash-hints.js";
+import { spawnTerminalPtySession, type TerminalPtySession } from "./terminal-pty.js";
 
 export interface GuiServerOptions {
   /** Bind host (default: 127.0.0.1 for local-only security) */
@@ -388,6 +390,7 @@ export class GuiServer {
   private pendingLocale: Locale;
 
   private server: Server | null = null;
+  private terminalWss: WebSocketServer | null = null;
   private boundPort: number | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -397,6 +400,7 @@ export class GuiServer {
     string,
     { child: ReturnType<typeof spawn>; kill: () => void }
   >();
+  private readonly activeTerminalPtySessions = new Set<TerminalPtySession>();
   private activeWorkspaceId: string;
   private activeSessionId: string;
 
@@ -646,6 +650,26 @@ export class GuiServer {
       });
     });
 
+    const terminalWss = new WebSocketServer({ noServer: true });
+    this.terminalWss = terminalWss;
+
+    server.on("upgrade", (req, socket, head) => {
+      const url = new URL(req.url ?? "/", `http://${this.host}:${this.port}`);
+      if (url.pathname !== "/api/terminal/ws") {
+        socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      if (!this.isAuthorized(req, url)) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      terminalWss.handleUpgrade(req, socket, head, (ws) => {
+        void this.handleTerminalWebSocket(ws, url);
+      });
+    });
+
     await new Promise<void>((resolveListen, rejectListen) => {
       const onError = (err: Error) => {
         server.off("listening", onListening);
@@ -678,6 +702,101 @@ export class GuiServer {
     return { url: this.url, host: this.host, port: this.port };
   }
 
+  private async handleTerminalWebSocket(ws: WebSocket, url: URL): Promise<void> {
+    const requestedSessionId = url.searchParams.get("sessionId")?.trim() || undefined;
+    const controller =
+      (requestedSessionId ? this.sessionSlots.get(requestedSessionId)?.controller : undefined) ??
+      this.getActiveControllerOrNull();
+    const defaultCwd = controller?.getWorkspaceRoot() || homedir();
+    const requestedCwd = url.searchParams.get("cwd")?.trim();
+    const cwd =
+      requestedCwd && existsSync(requestedCwd)
+        ? resolve(requestedCwd)
+        : existsSync(defaultCwd)
+          ? resolve(defaultCwd)
+          : homedir();
+
+    const colsRaw = Number.parseInt(url.searchParams.get("cols") ?? "80", 10);
+    const rowsRaw = Number.parseInt(url.searchParams.get("rows") ?? "24", 10);
+    const cols = Number.isFinite(colsRaw) ? colsRaw : 80;
+    const rows = Number.isFinite(rowsRaw) ? rowsRaw : 24;
+
+    const sendFrame = (payload: Record<string, unknown>) => {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    };
+
+    let pty: TerminalPtySession;
+    try {
+      pty = await spawnTerminalPtySession({ cwd, cols, rows });
+    } catch (err) {
+      sendFrame({
+        type: "error",
+        message: err instanceof Error ? err.message : String(err),
+      });
+      ws.close(1011, "Failed to spawn terminal");
+      return;
+    }
+
+    this.activeTerminalPtySessions.add(pty);
+    sendFrame({
+      type: "ready",
+      backend: pty.backend,
+      shell: pty.shell,
+      cwd: pty.cwd,
+    });
+
+    const unsubData = pty.onData((data) => {
+      sendFrame({ type: "output", data });
+    });
+
+    const unsubExit = pty.onExit(({ exitCode, signal }) => {
+      this.activeTerminalPtySessions.delete(pty);
+      sendFrame({ type: "exit", exitCode, signal });
+      if (ws.readyState === ws.OPEN) {
+        ws.close(1000, "Terminal process exited");
+      }
+    });
+
+    const cleanup = () => {
+      unsubData();
+      unsubExit();
+      this.activeTerminalPtySessions.delete(pty);
+      try {
+        pty.kill();
+      } catch {
+        // ignore cleanup kill errors
+      }
+    };
+
+    ws.on("message", (raw) => {
+      try {
+        const text = typeof raw === "string" ? raw : raw.toString("utf8");
+        const parsed = JSON.parse(text) as {
+          type?: string;
+          data?: unknown;
+          cols?: unknown;
+          rows?: unknown;
+        };
+        if (parsed.type === "input" && typeof parsed.data === "string") {
+          pty.write(parsed.data);
+        } else if (
+          parsed.type === "resize" &&
+          typeof parsed.cols === "number" &&
+          typeof parsed.rows === "number"
+        ) {
+          pty.resize(parsed.cols, parsed.rows);
+        }
+      } catch {
+        // ignore malformed client frames
+      }
+    });
+
+    ws.on("close", cleanup);
+    ws.on("error", cleanup);
+  }
+
   async stop(): Promise<void> {
     if (this.keepaliveTimer) {
       clearInterval(this.keepaliveTimer);
@@ -697,6 +816,27 @@ export class GuiServer {
         // ignore kill error during shutdown
       }
       this.activeTerminalRuns.delete(runId);
+    }
+
+    for (const pty of this.activeTerminalPtySessions) {
+      try {
+        pty.kill();
+      } catch {
+        // ignore kill error during shutdown
+      }
+    }
+    this.activeTerminalPtySessions.clear();
+
+    if (this.terminalWss) {
+      for (const client of this.terminalWss.clients) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      this.terminalWss.close();
+      this.terminalWss = null;
     }
 
     for (const client of this.sseClients) {

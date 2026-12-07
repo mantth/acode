@@ -97,13 +97,14 @@ api.removeStatusItem("my-plugin:status");
 
 Register a persistent UI panel rendered in one of three placements:
 
-| `placement` | Location in GUI | Best For |
-| --- | --- | --- |
-| `"sidebar"` *(default)* | Collapsible, vertically resizable dock at the bottom of the left sidebar | Inboxes, live feeds, background monitors, compact dashboards |
-| `"inspector"` | Tab in the right Inspector pane | Wide detail views, code/data tables, companion inspectors |
-| `"modal"` | Centered modal dialog (opened via `open_panel` action) | Rich forms, previews, infrequent configuration UIs |
+| `placement`             | Location in GUI                                                          | Best For                                                     |
+| ----------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `"sidebar"` _(default)_ | Collapsible, vertically resizable dock at the bottom of the left sidebar | Inboxes, live feeds, background monitors, compact dashboards |
+| `"inspector"`           | Tab in the right Inspector pane                                          | Wide detail views, code/data tables, companion inspectors    |
+| `"modal"`               | Centered modal dialog (opened via `open_panel` action)                   | Rich forms, previews, infrequent configuration UIs           |
 
 A panel can render either:
+
 - **Native Markdown** (`markdown: "## Summary\n..."`) using acode's built-in Markdown renderer, or
 - **Custom HTML** (`html: "<style>...</style><div>...</div><script>...</script>"`) inside an isolated `<iframe sandbox="allow-scripts">` (opaque origin).
 
@@ -142,17 +143,19 @@ api.registerPanel({
 
 Inside an HTML panel's `sandbox="allow-scripts"` iframe, the host automatically injects `window.acodePanel` and synchronizes light/dark theme tokens in real time via `postMessage` (without reloading the iframe):
 
-| API | Description |
-| --- | --- |
-| `window.acodePanel.sendPrompt(text)` | Submits a user prompt to the active session (ignored while the agent is already running). |
-| `window.acodePanel.runCommand(command)` | Executes a registered slash command (must start with `/`, e.g. `"/ateam check"`). |
+| API                                          | Description                                                                                                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `window.acodePanel.sendPrompt(text)`         | Submits a user prompt to the active session (ignored while the agent is already running).                                                                    |
+| `window.acodePanel.runCommand(command)`      | Executes a registered slash command (must start with `/`, e.g. `"/ateam check"`).                                                                            |
 | `window.acodePanel.invoke(action, payload?)` | Calls `POST /api/plugin-panels/:id/action` and resolves/rejects with the plugin's `onAction` return value or error. Triggers a GUI state refresh on success. |
 
 **Security model:**
+
 - The iframe uses `sandbox="allow-scripts"` **without** `allow-same-origin`, giving it an opaque origin so panel scripts cannot access host cookies, `localStorage`, or DOM.
 - All host communication passes through explicit `postMessage` checks (`ev.source === iframe.contentWindow` and `data.panelId === panel.id`).
 
 **Injected CSS theme variables (auto-updated on Light / Dark / System switch):**
+
 - `html[data-theme="light" | "dark"]` and `:root { color-scheme: light | dark; }`
 - Surfaces: `--bg-canvas`, `--bg-surface`, `--bg-sidebar`, `--bg-subtle`, `--bg-hover`
 - Text: `--text-primary`, `--text-secondary`, `--text-muted`

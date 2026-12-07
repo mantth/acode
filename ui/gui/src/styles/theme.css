@@ -4453,3 +4453,44 @@ details.settings-hint[open] > summary {
   flex-wrap: wrap;
   margin-left: auto;
 }
+
+.xterm-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.xterm-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.xterm-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.xterm-host {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 8px;
+  background: #13151a;
+  overflow: hidden;
+}
+
+:root[data-theme="light"] .xterm-host {
+  background: #f8f9fb;
+}
+
+.xterm-host .xterm {
+  height: 100%;
+}
+
+.xterm-host .xterm-viewport {
+  overflow-y: auto;
+}
