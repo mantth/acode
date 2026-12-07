@@ -595,15 +595,28 @@ export class MCPManager {
     }
 
     const timeout = Math.min(managed.config.timeoutMs, PROBE_TIMEOUT_MS);
+    const isUnsupportedProbeMethod = (errMsg: string): boolean =>
+      errMsg.includes("-32601") ||
+      /method not found/i.test(errMsg) ||
+      /not supported/i.test(errMsg) ||
+      /unsupported/i.test(errMsg);
+
     try {
-      await managed.connection.client.ping({ timeout });
+      // MCP 2026-07-28 stateless endpoints (e.g. go-sdk Stateless: true) often disallow `ping`.
+      // Use `server/discover` on modern 2026-07-28 connections; use `ping` on legacy connections.
+      if (managed.connection.client.getProtocolEra() === "modern") {
+        await managed.connection.client.discover({ timeout });
+      } else {
+        await managed.connection.client.ping({ timeout });
+      }
       managed.error = undefined;
       managed.lastCheckedAt = new Date().toISOString();
       return this.toStatus(managed);
-    } catch (pingErr) {
-      // Some legacy MCP servers do not implement ping (-32601); fall back to listTools()
-      const msg = pingErr instanceof Error ? pingErr.message : String(pingErr);
-      if (msg.includes("-32601") || /method not found/i.test(msg)) {
+    } catch (probeErr) {
+      // Some MCP servers (e.g. stateless HTTP or older servers) do not support ping/discover;
+      // fall back to listTools() before treating the server as disconnected.
+      const msg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+      if (isUnsupportedProbeMethod(msg)) {
         try {
           await managed.connection.client.listTools(undefined, { timeout });
           managed.error = undefined;

@@ -921,6 +921,12 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       });
       expect(pollToolCalls).toBe(0);
 
+      // Health probe on stateless 2026-07-28 uses server/discover (never fails with "ping is not supported")
+      // and must keep the active subscriptions/listen stream intact.
+      const probeStatus = await mcpManager.probeServer("ateam_stateless", { autoReconnect: false });
+      expect(probeStatus?.connected).toBe(true);
+      expect(probeStatus?.error).toBeUndefined();
+
       // 1. Push notification via stateless 2026-07-28 POST subscriptions/listen SSE stream
       inboxItems = [
         {
@@ -984,6 +990,33 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
         "dlv_modern_1",
         "dlv_modern_2",
       ]);
+
+      // 3. Disabling periodic polling (running: false) must NOT disable native MCP push!
+      await pluginHost.invokePanelAction("ateam-inbox", "set_settings", { running: false });
+      const pushOnlyData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+      expect(pushOnlyData?.running).toBe(false);
+      expect(pushOnlyData?.pushActive).toBe(true);
+
+      inboxItems = [
+        ...inboxItems,
+        {
+          delivery: { id: "dlv_modern_3", message_id: "msg_modern_3", message_seq: 3 },
+          message: {
+            id: "msg_modern_3",
+            seq: 3,
+            sender_name: "qa-agent",
+            title: "Push Only Mode",
+            body: "Arrived with periodic polling turned OFF!",
+            created_at: "2026-12-07T22:02:00Z",
+          },
+        },
+      ];
+      activeHandler.notify.resourceUpdated("ateam://inbox/pending");
+
+      await waitForCondition(() => {
+        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_3") ?? false;
+      }, 1_500);
       expect(pollToolCalls).toBe(0);
     } finally {
       await pluginHost.teardownAll();

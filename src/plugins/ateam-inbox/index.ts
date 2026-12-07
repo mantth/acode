@@ -146,7 +146,7 @@ const ATEAM_PANEL_TEMPLATE_HTML = `
     </div>
   </div>
   <div class="settings-row">
-    <label><input type="checkbox" id="chk-running" checked /> Polling enabled</label>
+    <label><input type="checkbox" id="chk-running" checked /> Fallback polling</label>
     <label><input type="checkbox" id="chk-auto" /> Auto-consume</label>
   </div>
 </div>
@@ -187,11 +187,13 @@ const ATEAM_PANEL_TEMPLATE_HTML = `
     if (!state || typeof state !== "object") return;
     if (pushPill) pushPill.hidden = !state.pushActive;
     if (toolbarMeta) {
-      var modeLabel = !state.running
-        ? "Paused"
-        : state.pushActive
+      var modeLabel = state.pushActive
+        ? state.running
           ? "Live (" + state.effectivePollSec + "s sync)"
-          : "Polling " + state.pollIntervalSec + "s";
+          : "Live (push only)"
+        : state.running
+          ? "Polling " + state.pollIntervalSec + "s"
+          : "Paused";
       toolbarMeta.textContent = modeLabel + " · FIFO · Auto: " + (state.autoConsume ? "ON" : "OFF");
     }
     if (intervalInput && document.activeElement !== intervalInput) {
@@ -578,6 +580,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   const hasInboxResource = new Set<string>();
   const hasApprovalsResource = new Set<string>();
   let ensuringPush = false;
+  let recheckPushAfterEnsure = false;
   let lastPollAt: string | null = null;
 
   const matchesServerName = (statusName: string, serverName: string): boolean =>
@@ -684,8 +687,12 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     timer.unref?.();
   };
 
-  const ensurePushSubscriptions = async (): Promise<void> => {
-    if (!apiRef || ensuringPush) return;
+  const ensurePushSubscriptions = async (): Promise<boolean> => {
+    if (!apiRef) return false;
+    if (ensuringPush) {
+      recheckPushAfterEnsure = true;
+      return false;
+    }
     ensuringPush = true;
     let changed = false;
     try {
@@ -730,6 +737,13 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       rescheduleTimerIfNeeded();
       syncStatusAndPanel();
     }
+
+    if (recheckPushAfterEnsure) {
+      recheckPushAfterEnsure = false;
+      const moreChanged = await ensurePushSubscriptions();
+      return changed || moreChanged;
+    }
+    return changed;
   };
 
   const syncStatusAndPanel = () => {
@@ -1273,6 +1287,15 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       if (saved?.running === false) {
         stopPolling();
         syncStatusAndPanel();
+        // Keep native MCP push subscriptions active even when periodic polling is disabled!
+        if (discoverServers().length > 0) {
+          void ensurePushSubscriptions()
+            .then((subscribed) => {
+              if (subscribed) return pollOnce(true);
+              return undefined;
+            })
+            .catch(() => {});
+        }
       } else {
         startPolling();
       }
@@ -1280,15 +1303,17 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       unsubscribeMcp = api.onMcpStatusChange(() => {
         rescheduleTimerIfNeeded();
         syncStatusAndPanel();
-        if (running && discoverServers().length > 0) {
+        if (discoverServers().length > 0) {
           void ensurePushSubscriptions()
-            .then(() => pollOnce(true))
+            .then((subscribed) => {
+              if (running || subscribed) return pollOnce(true);
+              return undefined;
+            })
             .catch(() => {});
         }
       });
 
       unsubscribeMcpNotification = api.onMcpNotification((ev) => {
-        if (!running) return;
         const isResourceUpdated = ev.method === "notifications/resources/updated";
         const isCustomEvent = ev.method === "notifications/ateam/event";
         if (!isResourceUpdated && !isCustomEvent) return;
@@ -1298,7 +1323,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             return;
           }
         }
-        // Real-time MCP server push arrived — fetch live state immediately instead of waiting for timer
+        // Real-time MCP server push arrived — fetch live state immediately regardless of periodic polling toggle
         void pollOnce(true, { scheduleIfBusy: true }).catch(() => {});
       });
 
@@ -1343,7 +1368,9 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       api.registerAutoPromptResolver(async (ref: string) => {
         const separator = ref.indexOf(":");
         const serverName = separator === -1 ? "" : ref.slice(separator + 1);
-        if (!serverName || !running || !autoConsume) return null;
+        if (!serverName || !autoConsume || (!running && !isServerPushActive(serverName))) {
+          return null;
+        }
         const srv = discoverServers().find((s) => s.serverName === serverName);
         if (!srv) return null;
         // Refresh before deciding: wait for any in-flight poll so we check live server truth.
@@ -1507,12 +1534,20 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
           const totalApp = [...latestApprovalsByServer.values()].reduce((s, l) => s + l.length, 0);
           const modeEn =
             pushCount > 0
-              ? `Live Push (${pushCount}/${servers.length} server(s), safety sync ${Math.round(computeEffectivePollIntervalMs() / 1000)}s)`
-              : `Polling (interval: ${Math.round(pollIntervalMs / 1000)}s)`;
+              ? running
+                ? `Live Push (${pushCount}/${servers.length} server(s), safety sync ${Math.round(computeEffectivePollIntervalMs() / 1000)}s)`
+                : `Live Push (${pushCount}/${servers.length} server(s), polling off)`
+              : running
+                ? `Polling (interval: ${Math.round(pollIntervalMs / 1000)}s)`
+                : "Paused";
           const modeZh =
             pushCount > 0
-              ? `原生推送（${pushCount}/${servers.length} 个服务已订阅，兜底同步 ${Math.round(computeEffectivePollIntervalMs() / 1000)} 秒）`
-              : `定时轮询（间隔 ${Math.round(pollIntervalMs / 1000)} 秒）`;
+              ? running
+                ? `原生推送（${pushCount}/${servers.length} 个服务已订阅，兜底同步 ${Math.round(computeEffectivePollIntervalMs() / 1000)} 秒）`
+                : `纯原生推送（${pushCount}/${servers.length} 个服务已订阅，已关闭定时轮询）`
+              : running
+                ? `定时轮询（间隔 ${Math.round(pollIntervalMs / 1000)} 秒）`
+                : "已暂停";
           print(
             pickText(
               locale,
