@@ -124,7 +124,9 @@ function microPruneOldToolResults(
  */
 export class ContextBuilder {
   build(input: BuildContextInput): BuiltContext {
-    const baseSystem = input.config.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
+    const baseSystemRaw = input.config.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
+    const appendSystem = input.config.appendSystemPrompt?.trim();
+    const baseSystem = appendSystem ? `${baseSystemRaw}\n\n${appendSystem}` : baseSystemRaw;
     const systemSegments: Array<{ text: string; cacheable?: boolean }> = [];
 
     // 0. Explicit OS sandbox external-access guidance when sandbox is active

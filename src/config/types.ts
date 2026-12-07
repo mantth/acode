@@ -330,6 +330,7 @@ export const AgentConfigSchema = z.object({
   thinkingLevel: ThinkingLevelSchema.default("off"),
   thinkingBudgetTokens: z.number().int().positive().optional(),
   systemPrompt: z.string().optional(),
+  appendSystemPrompt: z.string().optional(),
   frontend: z.string().default("tui"),
   locale: LocaleSchema.default("en"),
   permissionMode: PermissionModeSchema.default("default"),
