@@ -1,83 +1,23 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
+import {
+  client as createAcpClient,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  type SessionNotification,
+} from "@agentclientprotocol/sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ACP_PROTOCOL_VERSION, AcpServer } from "../src/acp/server.js";
+import { AcpServer } from "../src/acp/server.js";
 import { parseCliArgs } from "../src/cli.js";
 import { loadConfig } from "../src/config/loader.js";
 import { SessionRuntime } from "../src/core/session-runtime.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
 import type { AgentPlugin } from "../src/plugins/types.js";
 
-interface RpcMessage {
-  jsonrpc: string;
-  id?: number | string | null;
-  method?: string;
-  params?: Record<string, unknown>;
-  result?: Record<string, unknown>;
-  error?: { code: number; message: string };
-}
-
-class TestAcpClient {
-  readonly input = new PassThrough();
-  readonly output = new PassThrough();
-  readonly notifications: RpcMessage[] = [];
-  readonly incomingRequests: RpcMessage[] = [];
-  private readonly pendingResponses = new Map<number, (msg: RpcMessage) => void>();
-  private nextId = 1;
-  private buffer = "";
-  onIncomingRequest?: (req: RpcMessage) => void;
-
-  constructor() {
-    this.output.on("data", (chunk: Buffer | string) => {
-      this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      while (true) {
-        const nl = this.buffer.indexOf("\n");
-        if (nl === -1) break;
-        const line = this.buffer.slice(0, nl).trim();
-        this.buffer = this.buffer.slice(nl + 1);
-        if (!line) continue;
-        const msg = JSON.parse(line) as RpcMessage;
-        if (msg.method && msg.id !== undefined) {
-          this.incomingRequests.push(msg);
-          this.onIncomingRequest?.(msg);
-        } else if (msg.method) {
-          this.notifications.push(msg);
-        } else if (typeof msg.id === "number") {
-          const resolver = this.pendingResponses.get(msg.id);
-          if (resolver) {
-            this.pendingResponses.delete(msg.id);
-            resolver(msg);
-          }
-        }
-      }
-    });
-  }
-
-  request(method: string, params: Record<string, unknown> = {}): Promise<RpcMessage> {
-    const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.pendingResponses.set(id, resolve);
-      this.input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
-  }
-
-  notify(method: string, params: Record<string, unknown> = {}): void {
-    this.input.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
-  }
-
-  respond(id: number | string | null, result: Record<string, unknown>): void {
-    this.input.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
-  }
-
-  close(): void {
-    this.input.end();
-  }
-}
-
-describe("ACP (Agent Client Protocol) stdio JSON-RPC 2.0 server", () => {
+describe("ACP (Agent Client Protocol) server via official @agentclientprotocol/sdk", () => {
   const tempDirs: string[] = [];
 
   function makeTempDir(prefix: string): string {
@@ -99,7 +39,7 @@ describe("ACP (Agent Client Protocol) stdio JSON-RPC 2.0 server", () => {
     expect(parseCliArgs(["--acp", "-C", "/tmp/proj"]).cwd).toBe("/tmp/proj");
   });
 
-  it("handles initialize, session/new, streaming session/prompt with interactive permission approval, session/set_mode, session/load, and session/cancel", async () => {
+  it("passes official SDK client roundtrip: initialize, session/new, streaming session/prompt with permission approval, session/set_mode, session/load, session/resume, session/cancel, and session/close", async () => {
     const homeDir = makeTempDir("acode-acp-home-");
     const wsRoot = makeTempDir("acode-acp-ws-");
 
@@ -166,10 +106,12 @@ describe("ACP (Agent Client Protocol) stdio JSON-RPC 2.0 server", () => {
       },
     };
 
-    const client = new TestAcpClient();
+    const clientToServer = new PassThrough();
+    const serverToClient = new PassThrough();
+
     const server = new AcpServer({
-      input: client.input,
-      output: client.output,
+      input: clientToServer,
+      output: serverToClient,
       defaultCwd: wsRoot,
       createRuntime: async ({ cwd, sessionId }) => {
         const config = loadConfig({
@@ -191,92 +133,108 @@ describe("ACP (Agent Client Protocol) stdio JSON-RPC 2.0 server", () => {
       },
     });
 
+    const updates: SessionNotification[] = [];
+    let permissionRequested = false;
+
+    const clientApp = createAcpClient()
+      .onNotification("session/update", ({ params }) => {
+        updates.push(params);
+      })
+      .onRequest("session/request_permission", () => {
+        permissionRequested = true;
+        return {
+          outcome: { outcome: "selected", optionId: "allow_once" },
+        };
+      });
+
     const serverRun = server.start();
+    const clientStream = ndJsonStream(
+      Writable.toWeb(clientToServer) as WritableStream<Uint8Array>,
+      Readable.toWeb(serverToClient) as ReadableStream<Uint8Array>,
+    );
+    const conn = clientApp.connect(clientStream);
 
     try {
       // 1. initialize
-      const initRes = await client.request("initialize", {
-        protocolVersion: ACP_PROTOCOL_VERSION,
-        clientInfo: { name: "test-ide", version: "1.0.0" },
+      const initRes = await conn.agent.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        clientInfo: { name: "official-sdk-test-client", version: "1.0.0" },
       });
-      expect(initRes.error).toBeUndefined();
-      expect(initRes.result?.protocolVersion).toBe(ACP_PROTOCOL_VERSION);
-      expect((initRes.result?.agentCapabilities as { loadSession?: boolean })?.loadSession).toBe(
-        true,
-      );
+      expect(initRes.protocolVersion).toBe(PROTOCOL_VERSION);
+      expect(initRes.agentCapabilities?.loadSession).toBe(true);
+      expect(initRes.agentInfo?.name).toBe("acode");
 
       // 2. session/new
-      const newRes = await client.request("session/new", { cwd: wsRoot });
-      expect(newRes.error).toBeUndefined();
-      const sessionId = newRes.result?.sessionId as string;
-      expect(typeof sessionId).toBe("string");
+      const newRes = await conn.agent.request("session/new", {
+        cwd: wsRoot,
+        mcpServers: [],
+      });
+      const sessionId = newRes.sessionId;
       expect(sessionId.length).toBeGreaterThan(0);
+      expect(newRes.modes?.currentModeId).toBe("default");
 
-      // 3. Auto-approve incoming session/request_permission from agent
-      let permissionRequested = false;
-      client.onIncomingRequest = (req) => {
-        if (req.method === "session/request_permission") {
-          permissionRequested = true;
-          client.respond(req.id ?? null, {
-            outcome: { outcome: "selected", optionId: "allow_once" },
-          });
-        }
-      };
-
-      const promptRes = await client.request("session/prompt", {
+      // 3. session/prompt with interactive permission approval & streaming updates
+      const promptRes = await conn.agent.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "Run the guarded write tool" }],
       });
-      expect(promptRes.error).toBeUndefined();
-      expect(promptRes.result?.stopReason).toBe("end_turn");
+      expect(promptRes.stopReason).toBe("end_turn");
       expect(permissionRequested).toBe(true);
 
-      const updateTypes = client.notifications
-        .filter((n) => n.method === "session/update")
-        .map((n) => (n.params?.update as { sessionUpdate?: string })?.sessionUpdate);
+      const updateTypes = updates.map((u) => u.update.sessionUpdate);
       expect(updateTypes).toContain("agent_thought_chunk");
       expect(updateTypes).toContain("tool_call");
       expect(updateTypes).toContain("tool_call_update");
       expect(updateTypes).toContain("agent_message_chunk");
 
       // 4. session/set_mode
-      const modeRes = await client.request("session/set_mode", {
+      await conn.agent.request("session/set_mode", {
         sessionId,
         modeId: "auto-edit",
       });
-      expect(modeRes.error).toBeUndefined();
       expect(
-        client.notifications.some(
-          (n) =>
-            (n.params?.update as { sessionUpdate?: string; currentModeId?: string })
-              ?.sessionUpdate === "current_mode_update" &&
-            (n.params?.update as { currentModeId?: string })?.currentModeId === "auto-edit",
+        updates.some(
+          (u) =>
+            u.update.sessionUpdate === "current_mode_update" &&
+            u.update.currentModeId === "auto-edit",
         ),
       ).toBe(true);
 
       // 5. session/load replays history
-      const beforeLoadCount = client.notifications.length;
-      const loadRes = await client.request("session/load", { sessionId, cwd: wsRoot });
-      expect(loadRes.error).toBeUndefined();
-      const replayedTypes = client.notifications
-        .slice(beforeLoadCount)
-        .map((n) => (n.params?.update as { sessionUpdate?: string })?.sessionUpdate);
+      const beforeLoad = updates.length;
+      const loadRes = await conn.agent.request("session/load", {
+        sessionId,
+        cwd: wsRoot,
+        mcpServers: [],
+      });
+      expect(loadRes?.modes?.currentModeId).toBe("auto-edit");
+      const replayedTypes = updates.slice(beforeLoad).map((u) => u.update.sessionUpdate);
       expect(replayedTypes).toContain("user_message_chunk");
       expect(replayedTypes).toContain("agent_message_chunk");
 
-      // 6. session/cancel aborts in-flight prompt
+      // 6. session/resume
+      const resumeRes = await conn.agent.request("session/resume", {
+        sessionId,
+        cwd: wsRoot,
+      });
+      expect(resumeRes.modes?.currentModeId).toBe("auto-edit");
+
+      // 7. session/cancel aborts in-flight prompt
       scenario = "slow_cancel";
-      const slowPromise = client.request("session/prompt", {
+      const slowPromise = conn.agent.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "Take a long time" }],
       });
       await new Promise((r) => setTimeout(r, 40));
-      client.notify("session/cancel", { sessionId });
+      await conn.agent.notify("session/cancel", { sessionId });
       const cancelRes = await slowPromise;
-      expect(cancelRes.error).toBeUndefined();
-      expect(cancelRes.result?.stopReason).toBe("cancelled");
+      expect(cancelRes.stopReason).toBe("cancelled");
+
+      // 8. session/close
+      await conn.agent.request("session/close", { sessionId });
     } finally {
-      client.close();
+      conn.close();
+      clientToServer.end();
       await serverRun;
     }
   });
