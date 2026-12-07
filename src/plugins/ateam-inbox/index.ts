@@ -39,6 +39,8 @@ interface PersistedATeamSettings {
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_MS = 3_000;
 const MAX_POLL_INTERVAL_MS = 3_600_000;
+/** Must match the `name` returned by the plugin and therefore the auto-prompt resolver key */
+const PLUGIN_NAME = "ateam-inbox";
 
 interface DiscoveredATeamServer {
   serverName: string;
@@ -749,6 +751,72 @@ ${cardsHtml.join("")}
     });
   };
 
+  /**
+   * Builds the consume prompt from *current* cached state.
+   *
+   * Returns `null` when nothing is pending, which is how a deferred auto-prompt signals
+   * "already handled, skip the turn". Deliberately reads `latestItemsByServer` rather than
+   * a snapshot captured earlier so a queued tick can never replay an acked delivery.
+   */
+  const buildConsumePrompt = (srv: DiscoveredATeamServer): string | null => {
+    const items = sortInboxItemsFifo(latestItemsByServer.get(srv.serverName) ?? []);
+    const approvals = latestApprovalsByServer.get(srv.serverName) ?? [];
+    if (items.length === 0 && approvals.length === 0) return null;
+    const orderedDeliveryHint =
+      items.length > 0
+        ? ` Process and acknowledge them strictly in FIFO order (oldest first): ${items
+            .map((m, idx) =>
+              typeof m.seq === "number"
+                ? `#${m.seq} (${m.deliveryId})`
+                : `#${idx + 1} (${m.deliveryId})`,
+            )
+            .join(" -> ")}.`
+        : "";
+    return `Use ${srv.pollToolName} (with peek: false) to fetch pending ATeam inbox messages${
+      srv.approvalsToolName ? ` and ${srv.approvalsToolName} if needed` : ""
+    }.${orderedDeliveryHint} Handle each message in order, reply if appropriate, and acknowledge each processed delivery with ${
+      srv.ackToolName ?? "ack_message"
+    } before moving to the next.`;
+  };
+
+  /**
+   * Reacts to the agent's own MCP tool calls so the status pill, panel, and the
+   * `onContextBuild` reminder drop acked deliveries immediately instead of waiting for the
+   * next poll tick (up to one full `pollIntervalMs` of stale "unconsumed" state).
+   *
+   * Only cacheable:false context is affected, so the prompt prefix cache is untouched.
+   */
+  const handleToolCallSettled = (toolName: string, args: Record<string, unknown>) => {
+    const isAck = toolName.endsWith("ack_message");
+    // nack returns a delivery to pending, so it must NOT be removed optimistically;
+    // only the follow-up poll reconciles that case.
+    const isNack = toolName.endsWith("nack_message");
+    const isPoll = toolName.endsWith("poll_inbox");
+    const isApproval = toolName.endsWith("review_approval");
+    if (!isAck && !isNack && !isPoll && !isApproval) return;
+
+    if (isAck) {
+      const deliveryId = typeof args.delivery_id === "string" ? args.delivery_id : null;
+      if (deliveryId) {
+        for (const [serverName, items] of latestItemsByServer.entries()) {
+          const nextItems = items.filter((item) => item.deliveryId !== deliveryId);
+          if (nextItems.length === items.length) continue;
+          latestItemsByServer.set(serverName, nextItems);
+          if (
+            nextItems.length === 0 &&
+            (latestApprovalsByServer.get(serverName)?.length ?? 0) === 0
+          ) {
+            apiRef?.dismissNotification(`ateam-inbox:${serverName}`);
+          }
+        }
+        syncStatusAndPanel();
+      }
+    }
+
+    // Reconcile with server truth in the background; never blocks the tool result.
+    void pollOnce(false).catch(() => {});
+  };
+
   const pollOnce = async (
     notifyOnNew = true,
   ): Promise<{
@@ -848,17 +916,9 @@ ${cardsHtml.join("")}
             previewZhParts.push(`${newApprovals.length} 条待审批`);
           }
 
-          const orderedDeliveryHint =
-            items.length > 0
-              ? ` Process and acknowledge them strictly in FIFO order (oldest first): ${items
-                  .map((m, idx) =>
-                    typeof m.seq === "number"
-                      ? `#${m.seq} (${m.deliveryId})`
-                      : `#${idx + 1} (${m.deliveryId})`,
-                  )
-                  .join(" -> ")}.`
-              : "";
-          const consumePrompt = `Use ${srv.pollToolName} (with peek: false) to fetch pending ATeam inbox messages${srv.approvalsToolName ? ` and ${srv.approvalsToolName} if needed` : ""}.${orderedDeliveryHint} Handle each message in order, reply if appropriate, and acknowledge each processed delivery with ${srv.ackToolName ?? "ack_message"} before moving to the next.`;
+          // Single source of truth: the manual "Handle Now" button and the deferred
+          // auto-prompt resolver must never drift apart.
+          const consumePrompt = buildConsumePrompt(srv) ?? "";
 
           apiRef.notify({
             id: notifId,
@@ -886,7 +946,7 @@ ${cardsHtml.join("")}
                     variant: "primary",
                   },
                 ],
-            autoPrompt: autoConsume ? consumePrompt : undefined,
+            autoPromptRef: autoConsume ? `${PLUGIN_NAME}:${srv.serverName}` : undefined,
             desktopNotify: true,
           });
         }
@@ -927,7 +987,7 @@ ${cardsHtml.join("")}
   };
 
   return {
-    name: "ateam-inbox",
+    name: PLUGIN_NAME,
     version: "1.0.0",
     description:
       "Proactively polls connected ATeam MCP inboxes in FIFO order, pushes generic plugin notifications/status pills, and supports configurable poll interval and auto-consumption.",
@@ -979,10 +1039,34 @@ ${cardsHtml.join("")}
           return [
             {
               text: `# Pending ATeam MCP Inbox Messages\n\nThe background ATeam inbox poller detected unconsumed collaboration messages. Process them strictly in FIFO order (1 -> N), calling \`poll_inbox\` to consume and \`ack_message\` once each delivery is handled:\n\n${lines.join("\n")}`,
+              // Must stay non-cacheable: this list changes whenever a delivery is consumed, and a
+              // dynamic segment in the stable prefix would invalidate the KV cache every turn.
               cacheable: false,
             },
           ];
         },
+        afterToolCall(req, result) {
+          if (!result.isError) {
+            handleToolCallSettled(req.toolName, req.args);
+          }
+          return undefined;
+        },
+      });
+
+      /**
+       * Deferred auto-prompt: rebuild the consume prompt from live state at injection time.
+       * Returns null when everything has already been acknowledged, so a queued tick becomes
+       * a no-op instead of replaying a stale delivery list.
+       */
+      api.registerAutoPromptResolver(async (ref: string) => {
+        const separator = ref.indexOf(":");
+        const serverName = separator === -1 ? "" : ref.slice(separator + 1);
+        if (!serverName || !running) return null;
+        const srv = discoverServers().find((s) => s.serverName === serverName);
+        if (!srv) return null;
+        // Refresh before deciding: the agent may have acked everything since this tick fired.
+        await pollOnce(false).catch(() => {});
+        return buildConsumePrompt(srv);
       });
 
       api.registerCommand({

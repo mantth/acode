@@ -15,6 +15,7 @@ import type { MCPManager } from "../mcp/manager.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type {
   AgentPlugin,
+  AutoPromptResolver,
   BeforeToolCallHookResult,
   ContextSegment,
   FrontendAdapter,
@@ -60,6 +61,8 @@ export class PluginHost {
   private readonly notificationListeners = new Set<(event: PluginNotificationEvent) => void>();
   private readonly statusItemListeners = new Set<(items: PluginStatusItem[]) => void>();
   private readonly panelListeners = new Set<(panels: PluginPanel[]) => void>();
+  /** Deferred auto-prompt resolvers, keyed by plugin name (see `AutoPromptResolver`) */
+  private readonly autoPromptResolvers = new Map<string, AutoPromptResolver>();
 
   constructor(
     private readonly config: AgentConfig,
@@ -182,6 +185,9 @@ export class PluginHost {
       registerHooks: (hooks: PluginHooks) => {
         this.hooks.push(hooks);
       },
+      registerAutoPromptResolver: (resolver: AutoPromptResolver) => {
+        this.autoPromptResolvers.set(pluginName, resolver);
+      },
       registerFrontend: (adapter: FrontendAdapter) => {
         this.frontends.set(adapter.name, adapter);
       },
@@ -199,6 +205,7 @@ export class PluginHost {
           ...(input.messageI18n ? { messageI18n: input.messageI18n } : {}),
           ...(input.actions && input.actions.length > 0 ? { actions: input.actions } : {}),
           ...(input.autoPrompt ? { autoPrompt: input.autoPrompt } : {}),
+          ...(input.autoPromptRef ? { autoPromptRef: input.autoPromptRef } : {}),
           ...(input.desktopNotify ? { desktopNotify: input.desktopNotify } : {}),
           timestamp: input.timestamp ?? new Date().toISOString(),
         };
@@ -448,6 +455,26 @@ export class PluginHost {
       }
     }
     return { modifiedArgs: currentArgs };
+  }
+
+  /**
+   * Resolves a deferred auto-prompt against live plugin state.
+   *
+   * Returns `null` when the owning plugin is gone, no resolver is registered, or the plugin
+   * reports the work is already done — in which case the caller must skip the turn entirely.
+   * Errors are swallowed so a misbehaving plugin can never block the agent loop.
+   */
+  async resolveAutoPrompt(ref: string): Promise<string | null> {
+    const separator = ref.indexOf(":");
+    const pluginName = separator === -1 ? ref : ref.slice(0, separator);
+    const resolver = this.autoPromptResolvers.get(pluginName);
+    if (!resolver) return null;
+    try {
+      const text = await resolver(ref);
+      return typeof text === "string" && text.trim() ? text : null;
+    } catch {
+      return null;
+    }
   }
 
   async runAfterToolCall(

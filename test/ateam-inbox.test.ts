@@ -297,4 +297,127 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("defers auto-prompts to live state and drops acked deliveries before the next poll", async () => {
+    const config = loadConfig({ overrides: { defaultProvider: "openai", defaultModel: "gpt-4o" } });
+    const toolRegistry = new ToolRegistry();
+    const providerRegistry = new LLMProviderRegistry(config, {});
+    const pluginHost = new PluginHost(config, toolRegistry, providerRegistry, {
+      workspaceId: "ws-live",
+      workspaceRoot: process.cwd(),
+      scratchDir: process.cwd(),
+    });
+
+    let inboxItems: Array<Record<string, unknown>> = [
+      { delivery_id: "dlv_a", seq: 41, sender: "human", content: "first" },
+      { delivery_id: "dlv_b", seq: 42, sender: "human", content: "second" },
+    ];
+
+    toolRegistry.register({
+      name: "mcp__ateam_test_agent__poll_inbox",
+      description: "Mock poll_inbox",
+      category: "mcp",
+      jsonSchema: { type: "object", properties: {} },
+      async execute() {
+        return { content: JSON.stringify({ count: inboxItems.length, items: inboxItems }) };
+      },
+    });
+    toolRegistry.register({
+      name: "mcp__ateam_test_agent__ack_message",
+      description: "Mock ack_message",
+      category: "mcp",
+      jsonSchema: { type: "object", properties: {} },
+      async execute(args) {
+        const id = String(args.delivery_id ?? "");
+        inboxItems = inboxItems.filter((i) => i.delivery_id !== id);
+        return { content: JSON.stringify({ ok: true }) };
+      },
+    });
+
+    const events: PluginNotificationEvent[] = [];
+    pluginHost.subscribeNotifications((ev) => events.push(ev));
+
+    await pluginHost.registerPlugin(
+      createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null, autoConsume: true }),
+    );
+
+    try {
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Notifications now carry a deferred ref, never a frozen prompt snapshot.
+      const firstUpsert = events.find((e) => e.type === "upsert");
+      if (firstUpsert?.type !== "upsert") throw new Error("expected upsert event");
+      expect(firstUpsert.notification.autoPromptRef).toBe("ateam-inbox:ateam_test_agent");
+      expect(firstUpsert.notification.autoPrompt).toBeUndefined();
+
+      // Resolver builds the prompt from current state and lists pending deliveries in FIFO order.
+      const resolved = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
+      expect(resolved).toContain("dlv_a");
+      expect(resolved).toContain("dlv_b");
+      expect(resolved?.indexOf("dlv_a")).toBeLessThan(resolved?.indexOf("dlv_b") ?? -1);
+
+      // Agent acks dlv_a through the real tool path; the plugin must react to afterToolCall
+      // without waiting for the next 60s poll tick.
+      const ackArgs = { delivery_id: "dlv_a" };
+      await toolRegistry.execute("mcp__ateam_test_agent__ack_message", ackArgs, {
+        sessionId: "s1",
+        workspaceId: "ws-live",
+        workspaceRoot: process.cwd(),
+        scratchDir: process.cwd(),
+        signal: AbortSignal.timeout(5_000),
+      });
+      await pluginHost.runAfterToolCall(
+        {
+          sessionId: "s1",
+          workspaceId: "ws-live",
+          toolCallId: "call_ack_a",
+          toolName: "mcp__ateam_test_agent__ack_message",
+          category: "mcp",
+          args: ackArgs,
+        },
+        {
+          type: "tool_result",
+          toolCallId: "call_ack_a",
+          toolName: "mcp__ateam_test_agent__ack_message",
+          content: JSON.stringify({ ok: true }),
+        },
+      );
+
+      const segments = await pluginHost.collectContextSegments({
+        sessionId: "s1",
+        workspaceId: "ws-live",
+        messages: [],
+      });
+      const reminder = segments.map((s) => s.text).join("\n");
+      expect(reminder).not.toContain("dlv_a");
+      expect(reminder).toContain("dlv_b");
+      // Dynamic inbox summaries must never enter the cached prefix.
+      expect(segments.every((s) => s.cacheable === false)).toBe(true);
+
+      // A deferred tick arriving after the ack resolves to a prompt without the acked delivery.
+      const afterOneAck = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
+      expect(afterOneAck).not.toContain("dlv_a");
+      expect(afterOneAck).toContain("dlv_b");
+
+      // Once everything is consumed a stale tick resolves to null, so the turn is skipped
+      // instead of replaying an already-handled delivery list.
+      inboxItems = [];
+      const afterAllAcks = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
+      expect(afterAllAcks).toBeNull();
+    } finally {
+      await pluginHost.teardownAll();
+    }
+  });
+
+  it("returns null for unknown auto-prompt refs instead of throwing", async () => {
+    const config = loadConfig({ overrides: { defaultProvider: "openai", defaultModel: "gpt-4o" } });
+    const pluginHost = new PluginHost(
+      config,
+      new ToolRegistry(),
+      new LLMProviderRegistry(config, {}),
+      { workspaceId: "ws-none", workspaceRoot: process.cwd(), scratchDir: process.cwd() },
+    );
+    expect(await pluginHost.resolveAutoPrompt("missing-plugin:whatever")).toBeNull();
+    expect(await pluginHost.resolveAutoPrompt("no-separator")).toBeNull();
+  });
 });

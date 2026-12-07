@@ -521,23 +521,40 @@ export class GuiServer {
           // Only broadcast & auto-consume once from the active session slot to avoid duplicates
           if (this.activeSessionId !== info.sessionId) return;
           this.broadcastSse("plugin_notification", event);
-          if (event.type === "upsert" && event.notification.autoPrompt) {
-            const promptText = event.notification.autoPrompt;
+          if (event.type !== "upsert") return;
+          const notification = event.notification;
+          if (!notification.autoPrompt && !notification.autoPromptRef) return;
+
+          const dispatch = (promptText: string) => {
+            if (this.activeSessionId !== info.sessionId) return;
             if (this.isSlotRunning(slot)) {
               slot.controller.followUp(promptText);
-            } else {
-              slot.runningPrompt = slot.controller
-                .prompt(promptText)
-                .catch(() => {})
-                .finally(() => {
-                  slot.runningPrompt = null;
-                  this.broadcastSse("state_changed", {
-                    reason: "plugin_auto_prompt",
-                    sessionId: slot.sessionId,
-                  });
-                });
+              return;
             }
+            slot.runningPrompt = slot.controller
+              .prompt(promptText)
+              .catch(() => {})
+              .finally(() => {
+                slot.runningPrompt = null;
+                this.broadcastSse("state_changed", {
+                  reason: "plugin_auto_prompt",
+                  sessionId: slot.sessionId,
+                });
+              });
+          };
+
+          if (notification.autoPromptRef) {
+            // Resolve against live state instead of replaying the snapshot captured when the
+            // notification was created; `null` means the work is already done, so skip.
+            void controller.pluginHost
+              .resolveAutoPrompt(notification.autoPromptRef)
+              .then((resolved) => {
+                if (resolved) dispatch(resolved);
+              })
+              .catch(() => {});
+            return;
           }
+          if (notification.autoPrompt) dispatch(notification.autoPrompt);
         })
       : () => {};
     const unsubscribePluginStatus = isSessionRuntime(controller)

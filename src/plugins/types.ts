@@ -106,6 +106,11 @@ export interface PluginNotification {
   actions?: PluginAction[];
   /** Optional prompt automatically sent when the active session is idle */
   autoPrompt?: string;
+  /**
+   * Deferred variant of `autoPrompt`: resolved by the owning plugin at injection time so the
+   * prompt is built from live state instead of a stale snapshot. Takes precedence when set.
+   */
+  autoPromptRef?: string;
   /** Whether to also show a native desktop notification when the GUI window is hidden */
   desktopNotify?: boolean;
   timestamp: string;
@@ -120,6 +125,8 @@ export interface PluginNotificationInput {
   messageI18n?: Partial<Record<Locale, string>>;
   actions?: PluginAction[];
   autoPrompt?: string;
+  /** Deferred variant of `autoPrompt`; see {@link PluginNotification.autoPromptRef} */
+  autoPromptRef?: string;
   desktopNotify?: boolean;
   timestamp?: string;
 }
@@ -299,10 +306,23 @@ export interface FrontendAdapter {
   stop?(): Promise<void>;
 }
 
+/**
+ * Builds an auto-prompt lazily, right before it is injected into the agent.
+ *
+ * A notification may carry `autoPromptRef` instead of a frozen `autoPrompt` string. The
+ * plugin resolves the ref against *current* state and returns the prompt text, or `null`
+ * to skip the turn entirely. This prevents queueing stale snapshots: when several poller
+ * ticks fire during one busy turn, later ticks must not replay work that has already been
+ * acknowledged.
+ */
+export type AutoPromptResolver = (ref: string) => Promise<string | null> | string | null;
+
 export interface PluginAPI {
   registerTool(tool: ToolDefinition): void;
   registerCommand(command: SlashCommand): void;
   registerHooks(hooks: PluginHooks): void;
+  /** Register the resolver backing `autoPromptRef`, keyed by this plugin's name */
+  registerAutoPromptResolver(resolver: AutoPromptResolver): void;
   registerFrontend(adapter: FrontendAdapter): void;
   registerProvider(name: string, provider: LLMProvider): void;
   /** Push a declarative notification (with optional action buttons) to active frontends */
