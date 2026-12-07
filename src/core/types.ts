@@ -81,6 +81,10 @@ export interface TodoItem {
   content: string;
   status: TodoStatus;
   priority?: TodoPriority;
+  /** Optional prerequisite todo IDs that must be `completed` before this task can run in parallel */
+  dependsOn?: string[];
+  /** Optional linked child sub-agent session ID when executed via parallel todo runner */
+  subSessionId?: string;
 }
 
 export interface AgentMessage {

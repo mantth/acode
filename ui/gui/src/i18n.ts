@@ -271,6 +271,7 @@ export interface GuiMessages {
     checkpointFilesCount: (n: number) => string;
     jumpRailAria: string;
     jumpToTurn: (index: number) => string;
+    openSubAgentTitle: string;
   };
 }
 
@@ -591,6 +592,7 @@ const EN_MESSAGES: GuiMessages = {
     checkpointFilesCount: (n) => `${n} ${n === 1 ? "file" : "files"}`,
     jumpRailAria: "Quick jump between turns",
     jumpToTurn: (index) => `Jump to turn #${index}`,
+    openSubAgentTitle: "Open linked sub-agent session",
   },
 };
 
@@ -920,6 +922,7 @@ const ZH_MESSAGES: GuiMessages = {
     checkpointFilesCount: (n) => `${n} 个文件`,
     jumpRailAria: "快速跳转到对话轮次",
     jumpToTurn: (index) => `跳转到第 ${index} 轮`,
+    openSubAgentTitle: "查看关联的子智能体会话",
   },
 };
 

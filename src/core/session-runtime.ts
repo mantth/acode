@@ -34,6 +34,12 @@ import type {
   WorkspaceRecord,
 } from "../storage/sqlite-store.js";
 import { ToolRegistry } from "../tools/registry.js";
+import {
+  createTodoParallelRunnerTool,
+  partitionReadyTodos,
+  type RunTodosParallelOptions,
+  type TodoParallelRunItemResult,
+} from "../tools/todo.js";
 import { AgentLoop } from "./agent-loop.js";
 import { CheckpointManager, type CheckpointSummary, type UndoResult } from "./checkpoint.js";
 import { AgentEventBus } from "./event-bus.js";
@@ -219,6 +225,9 @@ export class SessionRuntime implements AgentController {
       }))) {
         this.toolRegistry.register(tool);
       }
+      this.toolRegistry.register(
+        createTodoParallelRunnerTool((opts) => this.runTodosInParallel(opts)),
+      );
     }
 
     this.activeLoop = this.createLoopForSession(session);
@@ -643,6 +652,80 @@ export class SessionRuntime implements AgentController {
 
   getTodos(): TodoItem[] {
     return this.container.todos.get(this.activeSession.sessionId);
+  }
+
+  async runTodosInParallel(
+    options: RunTodosParallelOptions = {},
+  ): Promise<TodoParallelRunItemResult[]> {
+    const sessionId = this.activeSession.sessionId;
+    const allTodos = this.container.todos.get(sessionId);
+    const { ready: targets, blocked } = partitionReadyTodos(allTodos, options.todoIds);
+
+    if (targets.length === 0) {
+      if (options.todoIds && options.todoIds.length > 0 && blocked.length > 0) {
+        const details = blocked
+          .map((b) => `${b.item.id} (waiting on: ${b.unmetDependencies.join(", ")})`)
+          .join("; ");
+        throw new Error(`Requested todo items have unmet dependencies: ${details}`);
+      }
+      return [];
+    }
+
+    const targetIds = new Set(targets.map((t) => t.id));
+    this.container.todos.patchItems(sessionId, (item) =>
+      targetIds.has(item.id) ? { ...item, status: "in_progress" } : item,
+    );
+
+    const role = options.role ?? "general";
+    const subTasks: SubAgentRunOptions[] = targets.map((todo) => ({
+      role,
+      task: `Complete todo task [${todo.id}]: ${todo.content}`,
+      context: options.context,
+      useWorktree: options.useWorktree,
+    }));
+
+    let runResults: SubAgentRunResult[];
+    try {
+      runResults = await this.spawnSubAgentsParallel(subTasks);
+    } catch (err) {
+      this.container.todos.patchItems(sessionId, (item) =>
+        targetIds.has(item.id) && item.status === "in_progress"
+          ? { ...item, status: "pending" }
+          : item,
+      );
+      throw err;
+    }
+
+    const resultByTodoId = new Map<string, SubAgentRunResult>();
+    const combined: TodoParallelRunItemResult[] = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      const todo = targets[i];
+      const res = runResults[i];
+      if (!todo || !res) continue;
+      resultByTodoId.set(todo.id, res);
+      combined.push({
+        todoId: todo.id,
+        content: todo.content,
+        subSessionId: res.subSessionId,
+        stopReason: res.stopReason,
+        finalText: res.output,
+        worktreeBranch: res.worktreeBranch,
+      });
+    }
+
+    this.container.todos.patchItems(sessionId, (item) => {
+      const res = resultByTodoId.get(item.id);
+      if (!res) return item;
+      const succeeded = res.stopReason !== "error" && res.stopReason !== "aborted";
+      return {
+        ...item,
+        status: succeeded ? "completed" : "pending",
+        subSessionId: res.subSessionId,
+      };
+    });
+
+    return combined;
   }
 
   listCommands(): SlashCommand[] {

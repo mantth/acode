@@ -69,6 +69,8 @@ export interface TodoItem {
   content: string;
   status: TodoStatus;
   priority?: TodoPriority;
+  dependsOn?: string[];
+  subSessionId?: string;
 }
 
 export interface CheckpointSummary {

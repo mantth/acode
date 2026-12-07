@@ -393,10 +393,15 @@ export {
 } from "./tools/output-guard.js";
 export { ToolRegistry } from "./tools/registry.js";
 export {
+  createTodoParallelRunnerTool,
   createTodoTools,
   formatTodoSummary,
+  partitionReadyTodos,
+  type ReadyTodosPartition,
+  type RunTodosParallelOptions,
   type TodoChangeListener,
   TodoManager,
+  type TodoParallelRunItemResult,
 } from "./tools/todo.js";
 export {
   createGuiPlugin,

@@ -19,6 +19,7 @@ import type { MemoryManager } from "../memory/manager.js";
 import type { ReorganizeMemoriesResult } from "../memory/reorganizer.js";
 import type { SkillManager } from "../skills/manager.js";
 import type { MemoryScope, SessionRecord, WorkspaceRecord } from "../storage/sqlite-store.js";
+import type { RunTodosParallelOptions, TodoParallelRunItemResult } from "../tools/todo.js";
 
 export interface ContextSegment {
   text: string;
@@ -261,6 +262,7 @@ export interface AgentController {
 
   /** Structured task list */
   getTodos(): TodoItem[];
+  runTodosInParallel?(options?: RunTodosParallelOptions): Promise<TodoParallelRunItemResult[]>;
 
   /** Commands, tools & MCP introspection */
   listCommands(): SlashCommand[];

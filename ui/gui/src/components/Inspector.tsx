@@ -669,7 +669,15 @@ export function Inspector({
                 </div>
                 <ul className="todo-list">
                   {todos.map((item) => (
-                    <li key={item.id} className={`todo-item status-${item.status}`}>
+                    <li
+                      key={item.id}
+                      className={`todo-item status-${item.status}`}
+                      title={
+                        item.dependsOn?.length
+                          ? `dependsOn: ${item.dependsOn.join(", ")}`
+                          : undefined
+                      }
+                    >
                       <span className="todo-marker mono">
                         {item.status === "completed"
                           ? "✓"
@@ -678,6 +686,18 @@ export function Inspector({
                             : "○"}
                       </span>
                       <span className="todo-content">{item.content}</span>
+                      {item.subSessionId && (
+                        <button
+                          type="button"
+                          className="icon-text-btn mono"
+                          title={t.openSubAgentTitle}
+                          onClick={() => {
+                            if (item.subSessionId) onSwitchSession(item.subSessionId);
+                          }}
+                        >
+                          <LayersIcon size={11} />
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
