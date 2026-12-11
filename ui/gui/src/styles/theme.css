@@ -1,78 +1,81 @@
 :root,
 [data-theme="light"] {
-  --bg-canvas: #f8f9fb;
+  /* 90% neutral / 8% cement blue-gray / 2% semantic accents */
+  --bg-canvas: #ffffff;
   --bg-surface: #ffffff;
-  --bg-sidebar: #f2f4f7;
-  --bg-subtle: #ebeff4;
-  --bg-hover: rgba(15, 23, 42, 0.05);
-  --bg-active: rgba(37, 99, 235, 0.09);
-  --bg-code: #f3f5f8;
-  --bg-user: #eef2f8;
+  --bg-sidebar: #f4f6f8;
+  --bg-subtle: #eef2f6;
+  --bg-hover: rgba(29, 42, 58, 0.045);
+  --bg-active: rgba(79, 111, 140, 0.12);
+  --bg-code: #f2f4f7;
+  --bg-user: #eef2f6;
 
-  --text-primary: #14171f;
-  --text-secondary: #576071;
-  --text-muted: #7c8596;
+  --text-primary: #171a20;
+  --text-secondary: #56616f;
+  --text-muted: #7a8594;
 
-  --border-hairline: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-subtle: rgba(29, 42, 58, 0.08);
+  --border-hairline: rgba(29, 42, 58, 0.08);
+  --border-strong: rgba(29, 42, 58, 0.14);
 
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: #4f6f8c;
+  --accent-hover: #405d76;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-soft: rgba(79, 111, 140, 0.12);
 
-  --success: #16a34a;
-  --success-soft: rgba(22, 163, 74, 0.11);
-  --warning: #b45309;
-  --warning-soft: rgba(217, 119, 6, 0.12);
-  --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.1);
+  --success: #16875b;
+  --success-soft: rgba(22, 135, 91, 0.1);
+  --warning: #9a6a18;
+  --warning-soft: rgba(154, 106, 24, 0.1);
+  --danger: #b84a4a;
+  --danger-soft: rgba(184, 74, 74, 0.1);
 
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-md: 0 6px 24px rgba(15, 23, 42, 0.08);
-  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --shadow-sm: 0 1px 2px rgba(20, 30, 45, 0.04);
+  --shadow-md: 0 6px 16px rgba(20, 30, 45, 0.07);
+  --shadow-float: 0 12px 28px rgba(20, 30, 45, 0.1);
 
-  --scrollbar-thumb: rgba(15, 23, 42, 0.14);
-  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
+  --scrollbar-thumb: rgba(29, 42, 58, 0.16);
+  --scrollbar-thumb-hover: rgba(29, 42, 58, 0.3);
 
   color-scheme: light;
 }
 
 [data-theme="dark"] {
-  --bg-canvas: #09090b;
-  --bg-surface: #111215;
-  --bg-sidebar: #0c0d10;
-  --bg-subtle: #16181d;
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(96, 165, 250, 0.14);
-  --bg-code: #0d0e12;
-  --bg-user: #15171c;
+  --bg-canvas: #0e1013;
+  --bg-surface: #121418;
+  --bg-sidebar: #0f1216;
+  --bg-subtle: #1a1f26;
+  --bg-hover: rgba(230, 237, 245, 0.055);
+  --bg-active: rgba(126, 158, 189, 0.18);
+  --bg-code: #171b21;
+  --bg-user: #1b2129;
 
-  --text-primary: #eceef2;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
+  --text-primary: #e6e9ee;
+  --text-secondary: #a4adba;
+  --text-muted: #74808e;
 
-  --border-hairline: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(230, 237, 245, 0.08);
+  --border-hairline: rgba(230, 237, 245, 0.08);
+  --border-strong: rgba(230, 237, 245, 0.14);
 
-  --accent: #60a5fa;
-  --accent-hover: #93c5fd;
-  --accent-ink: #0c1220;
-  --accent-soft: rgba(96, 165, 250, 0.14);
+  --accent: #8aa7c2;
+  --accent-hover: #a4bed5;
+  --accent-ink: #111820;
+  --accent-soft: rgba(138, 167, 194, 0.16);
 
-  --success: #4ade80;
-  --success-soft: rgba(74, 222, 128, 0.14);
-  --warning: #fbbf24;
-  --warning-soft: rgba(251, 191, 36, 0.14);
-  --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, 0.14);
+  --success: #63c995;
+  --success-soft: rgba(99, 201, 149, 0.14);
+  --warning: #d1a85a;
+  --warning-soft: rgba(209, 168, 90, 0.14);
+  --danger: #d98a8a;
+  --danger-soft: rgba(217, 138, 138, 0.14);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.42);
-  --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 8px 22px rgba(0, 0, 0, 0.32);
+  --shadow-float: 0 14px 30px rgba(0, 0, 0, 0.4);
 
-  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb: rgba(230, 237, 245, 0.16);
+  --scrollbar-thumb-hover: rgba(230, 237, 245, 0.3);
 
   color-scheme: dark;
 }
@@ -4721,4 +4724,114 @@ details.settings-hint[open] > summary {
   overflow: hidden;
   text-overflow: ellipsis;
   z-index: 40;
+}
+
+/* ---- Neutral flat visual system: 90% neutrals / 8% cement blue / 2% accents ---- */
+
+/* Only floating layers keep a shadow; inline controls are flat. */
+.welcome-logo,
+.theme-toggle-btn.active,
+.segmented-tab-btn.active,
+.settings-scope-btn.active,
+.new-session-btn,
+.new-worktree-btn,
+.welcome-badge,
+.approval-card,
+.composer-box {
+  box-shadow: none;
+}
+
+.brand-mark {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.theme-toggle-btn.active,
+.segmented-tab-btn.active,
+.settings-scope-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent);
+}
+
+.new-session-btn,
+.new-worktree-btn {
+  border-color: var(--border-hairline);
+}
+
+.new-session-btn:hover,
+.new-worktree-btn:hover {
+  background: var(--bg-subtle);
+}
+
+.composer-box {
+  border-color: var(--border-hairline);
+}
+
+/* Structured content is separated by neutral surface brightness, not card borders. */
+.thinking-box,
+.tool-group,
+.tool-card,
+.subagent-card,
+.starter-card,
+.memory-card,
+.workspace-browser,
+.welcome-badge {
+  border: none;
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+
+.tool-group-body,
+.tool-card-body {
+  border-top: none;
+  background: var(--bg-code);
+}
+
+.thinking-content {
+  border-top: none;
+}
+
+.subagent-card {
+  box-shadow: none;
+}
+
+.msg-user {
+  border: none;
+}
+
+.approval-card {
+  border: none;
+  background: var(--warning-soft);
+}
+
+.md-codeblock,
+.md-table-wrap {
+  border: none;
+  background: var(--bg-code);
+}
+
+.md-codeblock-header {
+  border-bottom: none;
+}
+
+.starter-card:hover {
+  background: var(--bg-code);
+}
+
+.workspace-recent-item {
+  border: none;
+  background: transparent;
+}
+
+.workspace-recent-item:hover {
+  background: var(--bg-subtle);
+}
+
+.sidebar-row.active {
+  border-color: transparent;
+  background: var(--bg-active);
+}
+
+.sidebar-row.active .sidebar-row-title {
+  color: var(--accent);
 }
