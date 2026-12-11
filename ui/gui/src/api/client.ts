@@ -11,6 +11,7 @@ import type {
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PendingQuestionItem,
   PermissionMode,
   PluginNotificationEvent,
   SessionRecord,
@@ -18,6 +19,7 @@ import type {
   TerminalExecResponse,
   ThinkingLevel,
   ToolApprovalDecision,
+  UserQuestionResponse,
   WorkspaceFileContentResponse,
   WorkspaceFileTreeResponse,
   WorkspaceRecord,
@@ -62,6 +64,8 @@ export interface StreamHandlers {
   onAgentEvent?: (event: AgentEvent) => void;
   onApprovalRequired?: (item: PendingApprovalItem) => void;
   onApprovalResolved?: (payload: { id: string; decision: ToolApprovalDecision }) => void;
+  onQuestionRequired?: (item: PendingQuestionItem) => void;
+  onQuestionResolved?: (payload: { id: string; response: UserQuestionResponse }) => void;
   onStateChanged?: (payload: { reason: string }) => void;
   onPluginNotification?: (event: PluginNotificationEvent) => void;
   onError?: () => void;
@@ -597,6 +601,13 @@ export const guiApi = {
     });
   },
 
+  answerQuestion(id: string, response: UserQuestionResponse): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/questions/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: JSON.stringify(response),
+    });
+  },
+
   resolveApproval(
     id: string,
     decision: ToolApprovalDecision,
@@ -642,6 +653,27 @@ export const guiApi = {
           decision: ToolApprovalDecision;
         };
         handlers.onApprovalResolved?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    source.addEventListener("question_required", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as PendingQuestionItem;
+        handlers.onQuestionRequired?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    source.addEventListener("question_resolved", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          id: string;
+          response: UserQuestionResponse;
+        };
+        handlers.onQuestionResolved?.(parsed);
       } catch {
         // ignore
       }

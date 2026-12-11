@@ -6,10 +6,12 @@ import type {
   LiveSubAgentActivity,
   LiveToolActivity,
   PendingApprovalItem,
+  PendingQuestionItem,
   StreamingDraft,
   ToolApprovalDecision,
   ToolCallContentBlock,
   ToolResultContentBlock,
+  UserQuestionResponse,
 } from "../types";
 import { computeSessionCacheStats } from "../utils/usage";
 import {
@@ -29,6 +31,7 @@ import {
   WrenchIcon,
 } from "./Icons";
 import { Markdown } from "./Markdown";
+import { QuestionCard } from "./QuestionCard";
 
 interface MessageListProps {
   uiMessages: GuiMessages;
@@ -38,6 +41,7 @@ interface MessageListProps {
   liveTools: LiveToolActivity[];
   liveSubAgents: LiveSubAgentActivity[];
   pendingApprovals: PendingApprovalItem[];
+  pendingQuestions: PendingQuestionItem[];
   notices: CommandNotice[];
   isRunning: boolean;
   hasMoreHistory?: boolean;
@@ -45,6 +49,7 @@ interface MessageListProps {
   onLoadMoreHistory?: () => void;
   onStarterPrompt: (prompt: string) => void;
   onResolveApproval: (id: string, decision: ToolApprovalDecision, whitelistPath?: string) => void;
+  onAnswerQuestion: (id: string, response: UserQuestionResponse) => void;
   onInspectSubAgent: (sessionId: string) => void;
 }
 
@@ -389,6 +394,8 @@ export function MessageList({
   liveTools,
   liveSubAgents,
   pendingApprovals,
+  pendingQuestions,
+  onAnswerQuestion,
   notices,
   isRunning,
   hasMoreHistory = false,
@@ -488,7 +495,8 @@ export function MessageList({
     !draft &&
     liveTools.length === 0 &&
     notices.length === 0 &&
-    pendingApprovals.length === 0;
+    pendingApprovals.length === 0 &&
+    pendingQuestions.length === 0;
 
   const firstMessageId = messages[0]?.id;
   const lastMessageId = messages[messages.length - 1]?.id;
@@ -901,6 +909,10 @@ export function MessageList({
                   <EyeIcon size={14} />
                 </button>
               </div>
+            ))}
+
+            {pendingQuestions.map((item) => (
+              <QuestionCard key={item.id} item={item} messages={t} onAnswer={onAnswerQuestion} />
             ))}
 
             {pendingApprovals.map((item) => (

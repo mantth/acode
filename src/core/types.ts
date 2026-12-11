@@ -151,6 +151,62 @@ export interface ToolApprovalRequest {
 
 export type ToolApprovalDecision = "allow" | "allow_session" | "deny";
 
+/** One recommended answer offered to the user for an interactive question. */
+export interface UserQuestionOption {
+  /** Machine-readable value reported back to the tool (defaults to the label). */
+  value: string;
+  /** Human-readable label rendered by the frontend. */
+  label: string;
+  /** Optional one-line explanation shown under the label. */
+  description?: string;
+}
+
+/**
+ * An interactive question raised from inside a running tool.
+ *
+ * Frontends (TUI/GUI/...) render the question with its recommended options plus an
+ * optional free-form input, then resolve the returned promise. When no interactive
+ * frontend is attached the tool must degrade gracefully instead of blocking a turn.
+ */
+export interface UserQuestionRequest {
+  sessionId: string;
+  workspaceId: string;
+  /** Tool call that raised the question (useful for frontend correlation). */
+  toolCallId?: string;
+  /** Short headline rendered above the question (e.g. "Deployment target"). */
+  header?: string;
+  /** The full question text. */
+  question: string;
+  /** Recommended options; may be empty when only free-form input is offered. */
+  options: UserQuestionOption[];
+  /** Whether the user may type an answer that is not one of `options`. */
+  allowFreeform: boolean;
+  /** Placeholder for the free-form input. */
+  placeholder?: string;
+  /** Aborted when the raising tool call is cancelled or times out; frontends should dismiss. */
+  signal?: AbortSignal;
+}
+
+export interface UserQuestionResponse {
+  /** Selected option values (empty when the user typed a free-form answer). */
+  selected: string[];
+  /** Raw free-form answer typed by the user, when any. */
+  text?: string;
+  /** True when the user dismissed the question without answering. */
+  cancelled?: boolean;
+}
+
+/**
+ * Frontend-provided interactive question resolver.
+ *
+ * Resolves to `null` when the frontend cannot prompt the user right now (headless run,
+ * no UI attached, question channel unavailable), so tools degrade gracefully instead of
+ * silently blocking a turn.
+ */
+export type UserQuestionHandler = (
+  req: UserQuestionRequest,
+) => Promise<UserQuestionResponse | null>;
+
 export interface ToolExecutionContext {
   sessionId: string;
   workspaceId: string;
@@ -162,6 +218,11 @@ export interface ToolExecutionContext {
   /** External directory whitelist (config allowedExternalRoots + session temporary paths) */
   allowedExternalPaths?: string[];
   emitUpdate?: (chunk: string) => void;
+  /**
+   * Interactive question channel provided by the active frontend. `undefined` when the
+   * frontend cannot prompt the user (headless/ACP/sub-agent runs), so tools must degrade.
+   */
+  requestUserQuestion?: UserQuestionHandler;
 }
 
 export interface ToolExecutionResult {

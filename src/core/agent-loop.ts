@@ -25,6 +25,7 @@ import {
   type ToolApprovalRequest,
   type ToolCallContentBlock,
   type ToolResultContentBlock,
+  type UserQuestionHandler,
 } from "./types.js";
 
 export interface AgentLoopDependencies {
@@ -80,6 +81,8 @@ export interface AgentLoopDependencies {
     result: ToolResultContentBlock,
   ) => Promise<ToolResultContentBlock>;
   requestUserApproval?: (req: ToolApprovalRequest) => Promise<ToolApprovalDecision>;
+  /** Interactive question channel exposed to tools (undefined for headless frontends) */
+  requestUserQuestion?: UserQuestionHandler;
   getAllowedExternalPaths?: () => string[];
 }
 
@@ -1151,6 +1154,17 @@ export class AgentLoop {
               chunk,
             });
           },
+          requestUserQuestion: this.deps.requestUserQuestion
+            ? async (question) => {
+                const handler = this.deps.requestUserQuestion;
+                if (!handler) return null;
+                return await handler({
+                  ...question,
+                  toolCallId: question.toolCallId ?? tc.id,
+                  signal: question.signal ?? toolSignal,
+                });
+              }
+            : undefined,
         });
       },
       {

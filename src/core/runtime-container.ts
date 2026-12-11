@@ -7,6 +7,7 @@ import { LLMProviderRegistry } from "../llm/registry.js";
 import { MCPManager } from "../mcp/manager.js";
 import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
+import { createAskQuestionPlugin } from "../plugins/ask-question/index.js";
 import { createATeamInboxPlugin } from "../plugins/ateam-inbox/index.js";
 import { PluginHost } from "../plugins/host.js";
 import {
@@ -131,6 +132,7 @@ function initCapabilitiesLayer(params: {
   pluginHost.registerOptionalPluginFactory("deepseek-search", () =>
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
+  pluginHost.registerOptionalPluginFactory("ask-question", () => createAskQuestionPlugin());
   pluginHost.registerOptionalPluginFactory("ateam-inbox", () => createATeamInboxPlugin());
   pluginHost.registerOptionalPluginFactory("opencode-provider", () =>
     createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),

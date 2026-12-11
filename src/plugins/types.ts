@@ -12,6 +12,7 @@ import type {
   ToolDefinition,
   ToolExecutionResult,
   ToolResultContentBlock,
+  UserQuestionHandler,
 } from "../core/types.js";
 import type { Locale } from "../i18n/index.js";
 import type { ListedModel, LLMProvider, LLMRequest } from "../llm/types.js";
@@ -328,6 +329,13 @@ export interface AgentController {
   setApprovalHandler(
     handler: ((req: ToolApprovalRequest) => Promise<ToolApprovalDecision>) | null,
   ): void;
+
+  /**
+   * Registers the interactive question handler used by tools such as `ask_question`.
+   * When unset (or resolving to `null`) those tools degrade to a text answer instead
+   * of blocking the turn.
+   */
+  setUserQuestionHandler?(handler: UserQuestionHandler | null): void;
 
   dispose(): Promise<void>;
 }

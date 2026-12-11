@@ -67,6 +67,7 @@ import {
   type ThinkingLevel,
   type TodoItem,
   type ToolDefinition,
+  type UserQuestionHandler,
 } from "./types.js";
 import { getSessionScratchDir, type WorkspaceContext } from "./workspace.js";
 import { createGitWorktree, removeGitWorktree } from "./worktree.js";
@@ -128,6 +129,8 @@ export class SessionRuntime implements AgentController {
   private readonly unsubscribeMcp: () => void;
   private readonly unsubscribePluginNotifications: () => void;
   private disposed = false;
+  /** Frontend-provided interactive question channel (null when no UI can prompt) */
+  private userQuestionHandler: UserQuestionHandler | null = null;
 
   private constructor(container: RuntimeContainer, session: SessionRecord, ownsContainer: boolean) {
     this.container = container;
@@ -826,6 +829,15 @@ export class SessionRuntime implements AgentController {
     this.authorizer.setApprovalHandler(handler);
   }
 
+  /**
+   * Registers the frontend handler used by tools that need an interactive answer
+   * (e.g. the bundled `ask_question` tool). Passing `null` disables the channel so
+   * such tools fall back to asking in plain text instead of blocking.
+   */
+  setUserQuestionHandler(handler: UserQuestionHandler | null): void {
+    this.userQuestionHandler = handler;
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
@@ -945,6 +957,17 @@ export class SessionRuntime implements AgentController {
         return auth;
       },
       onAfterToolCall: (req, result) => this.pluginHost.runAfterToolCall(req, result),
+      // Resolved lazily so a frontend that attaches after runtime creation still
+      // receives questions; `null` tells the tool no interactive UI is available.
+      requestUserQuestion: (question) => {
+        const handler = this.userQuestionHandler;
+        if (!handler) return Promise.resolve(null);
+        return handler({
+          ...question,
+          sessionId,
+          workspaceId,
+        });
+      },
     });
   }
 }

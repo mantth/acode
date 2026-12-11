@@ -172,6 +172,12 @@ export interface GuiMessages {
     allowSession: string;
     allowAndWhitelistDir: string;
     deny: string;
+    questionTitle: string;
+    questionFreeformPlaceholder: string;
+    questionSubmit: string;
+    questionSkip: string;
+    questionHintFreeform: string;
+    questionHintOptions: string;
     commandOutput: string;
     commandRunning: string;
     commandRunningHint: string;
@@ -485,6 +491,12 @@ const EN_MESSAGES: GuiMessages = {
     allowSession: "Allow for Session",
     allowAndWhitelistDir: "Allow & add external path to temporary whitelist",
     deny: "Deny",
+    questionTitle: "Question from the agent",
+    questionFreeformPlaceholder: "Type a custom answer...",
+    questionSubmit: "Send answer",
+    questionSkip: "Skip",
+    questionHintFreeform: "Pick an option or type your own answer",
+    questionHintOptions: "Pick one of the options to continue",
     commandOutput: "command output",
     commandRunning: "running",
     commandRunningHint: "Running command...",
@@ -809,6 +821,12 @@ const ZH_MESSAGES: GuiMessages = {
     allowSession: "本会话允许",
     allowAndWhitelistDir: "允许并将该外部路径加入临时白名单",
     deny: "拒绝",
+    questionTitle: "智能体提问",
+    questionFreeformPlaceholder: "输入自定义回答...",
+    questionSubmit: "发送回答",
+    questionSkip: "跳过",
+    questionHintFreeform: "选择推荐选项，或直接输入回答",
+    questionHintOptions: "选择一个选项以继续",
     commandOutput: "命令输出",
     commandRunning: "运行中",
     commandRunningHint: "正在执行命令，请稍候...",

@@ -175,6 +175,36 @@ export interface PendingApprovalItem {
   createdAt: string;
 }
 
+export interface UserQuestionOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+/** `ask_question` prompt raised by a running tool. */
+export interface UserQuestionRequest {
+  sessionId: string;
+  workspaceId: string;
+  toolCallId?: string;
+  header?: string;
+  question: string;
+  options: UserQuestionOption[];
+  allowFreeform: boolean;
+  placeholder?: string;
+}
+
+export interface UserQuestionResponse {
+  selected: string[];
+  text?: string;
+  cancelled?: boolean;
+}
+
+export interface PendingQuestionItem {
+  id: string;
+  request: UserQuestionRequest;
+  createdAt: string;
+}
+
 export interface SlashSuggestion {
   label: string;
   usage?: string;
@@ -323,6 +353,7 @@ export interface GuiStateSnapshot {
   todos: TodoItem[];
   checkpoints?: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
+  pendingQuestions?: PendingQuestionItem[];
   isRunning: boolean;
   runningSessionIds: string[];
   activeWorktree: WorktreeStatusSummary | null;

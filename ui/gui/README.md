@@ -250,12 +250,14 @@ For a full production reference built purely on `PluginAPI`, see [`src/plugins/a
 
 Custom frontends can consume the same endpoints served by `src/ui/gui/server.ts`:
 
-- `GET /api/state` — includes `pluginNotifications`, `pluginStatusItems`, and `pluginPanels`.
+- `GET /api/state` — includes `pluginNotifications`, `pluginStatusItems`, `pluginPanels`, and `pendingQuestions`.
 - `GET /api/events` (SSE) — emits:
   - `plugin_notification`: `{ type: "upsert", notification }` or `{ type: "dismiss", id }`
   - `state_changed`: triggered when status items, panels, or panel actions update state
+  - `question_required` / `question_resolved`: an `ask_question` tool call is waiting for (or has received) a user answer
 - `DELETE /api/plugin-notifications/:id` — dismisses an active notification.
 - `POST /api/plugin-panels/:id/action` — invokes a panel's `onAction({ action, payload })` handler with JSON body `{ "action": "...", "payload": { ... } }`.
+- `POST /api/questions/:id` — answers a pending `ask_question` prompt with `{ "selected": ["<option value>"], "text": "<free-form answer>" }` or `{ "cancelled": true }`.
 
 ---
 

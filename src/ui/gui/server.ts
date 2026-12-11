@@ -49,6 +49,8 @@ import {
   type TodoItem,
   type ToolApprovalDecision,
   type ToolApprovalRequest,
+  type UserQuestionRequest,
+  type UserQuestionResponse,
 } from "../../core/types.js";
 import {
   computeWorkspaceId,
@@ -119,6 +121,13 @@ export interface PendingApprovalItem {
   createdAt: string;
 }
 
+/** An `ask_question` prompt waiting for the user's answer in the GUI. */
+export interface PendingQuestionItem {
+  id: string;
+  request: UserQuestionRequest;
+  createdAt: string;
+}
+
 export interface GuiSkillItem {
   name: string;
   description: string;
@@ -178,6 +187,7 @@ export interface GuiStateSnapshot {
   todos: TodoItem[];
   checkpoints: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
+  pendingQuestions: PendingQuestionItem[];
   isRunning: boolean;
   runningSessionIds: string[];
   activeWorktree: WorktreeStatusSummary | null;
@@ -191,6 +201,11 @@ export interface GuiStateSnapshot {
 interface PendingApprovalEntry {
   item: PendingApprovalItem;
   resolve: (decision: ToolApprovalDecision) => void;
+}
+
+interface PendingQuestionEntry {
+  item: PendingQuestionItem;
+  resolve: (response: UserQuestionResponse) => void;
 }
 
 interface WorkspaceHostEntry {
@@ -306,6 +321,41 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     if (err instanceof HttpError) throw err;
     throw new HttpError(400, "Invalid JSON request body");
   }
+}
+
+/**
+ * Validates a `POST /api/questions/:id` body against the pending question.
+ *
+ * Kept pure and exported so the answer contract (known option values, free-form text,
+ * explicit cancellation) is testable without a live HTTP listener.
+ */
+export type UserQuestionAnswerParse =
+  | { ok: true; response: UserQuestionResponse }
+  | { ok: false; error: string };
+
+export function parseUserQuestionAnswer(
+  request: UserQuestionRequest,
+  body: Record<string, unknown>,
+): UserQuestionAnswerParse {
+  if (body.cancelled === true) {
+    return { ok: true, response: { selected: [], cancelled: true } };
+  }
+  const selected = Array.isArray(body.selected)
+    ? body.selected.filter((value): value is string => typeof value === "string")
+    : [];
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  const allowed = new Set(request.options.map((option) => option.value));
+  const knownSelected = selected.filter((value) => allowed.has(value));
+  if (knownSelected.length === 0 && !text) {
+    return { ok: false, error: "Answer must include a known option or non-empty text" };
+  }
+  if (!request.allowFreeform && knownSelected.length === 0) {
+    return { ok: false, error: "This question only accepts one of the offered options" };
+  }
+  return {
+    ok: true,
+    response: { selected: knownSelected, ...(text ? { text } : {}) },
+  };
 }
 
 class HttpError extends Error {
@@ -425,6 +475,7 @@ export class GuiServer {
 
   private readonly sseClients = new Set<ServerResponse>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
+  private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
   private readonly guiModelCache = new Map<string, ListedModel[]>();
   private readonly initialRemoteAttempted = new Set<string>();
   private readonly sharedTemporaryExternalPaths = new Set<string>();
@@ -519,6 +570,7 @@ export class GuiServer {
     }
 
     controller.setApprovalHandler((req) => this.handleApprovalRequest(req));
+    controller.setUserQuestionHandler?.((req) => this.handleUserQuestionRequest(req));
     for (const extPath of this.sharedTemporaryExternalPaths) {
       controller.addTemporaryExternalPath?.(extPath);
     }
@@ -686,8 +738,10 @@ export class GuiServer {
     slot.pendingAutoPromptRefs.clear();
     slot.unsubscribeEventBus();
     slot.controller.setApprovalHandler(null);
+    slot.controller.setUserQuestionHandler?.(null);
 
     this.denyPendingApprovals(sessionId);
+    this.cancelPendingQuestions(sessionId);
 
     if (slot.owned) {
       await slot.controller.dispose();
@@ -906,6 +960,11 @@ export class GuiServer {
       this.resolvePendingApproval(id, "deny");
     }
 
+    // Fail-safe dismiss any unanswered interactive questions
+    for (const id of [...this.pendingQuestions.keys()]) {
+      this.resolvePendingQuestion(id, { selected: [], cancelled: true });
+    }
+
     for (const [runId, run] of this.activeTerminalRuns) {
       try {
         run.kill();
@@ -988,6 +1047,54 @@ export class GuiServer {
       });
       this.broadcastSse("approval_required", item);
     });
+  }
+
+  /**
+   * Surfaces an `ask_question` prompt over SSE and resolves it once the user answers
+   * (or the raising tool call is aborted). The stored item drops the abort signal so it
+   * can be serialized into the GUI snapshot.
+   */
+  private handleUserQuestionRequest(
+    req: UserQuestionRequest,
+  ): Promise<UserQuestionResponse | null> {
+    const id = randomUUID();
+    const { signal, ...serializable } = req;
+    const item: PendingQuestionItem = {
+      id,
+      request: serializable,
+      createdAt: new Date().toISOString(),
+    };
+
+    return new Promise<UserQuestionResponse | null>((resolveQuestion) => {
+      const onAbort = () => {
+        this.resolvePendingQuestion(id, { selected: [], cancelled: true });
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pendingQuestions.set(id, {
+        item,
+        resolve: (response) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolveQuestion(response);
+        },
+      });
+      this.broadcastSse("question_required", item);
+    });
+  }
+
+  private resolvePendingQuestion(id: string, response: UserQuestionResponse): boolean {
+    const entry = this.pendingQuestions.get(id);
+    if (!entry) return false;
+    this.pendingQuestions.delete(id);
+    entry.resolve(response);
+    this.broadcastSse("question_resolved", { id, response });
+    return true;
+  }
+
+  private cancelPendingQuestions(sessionId?: string): void {
+    for (const [id, entry] of this.pendingQuestions) {
+      if (sessionId !== undefined && entry.item.request.sessionId !== sessionId) continue;
+      this.resolvePendingQuestion(id, { selected: [], cancelled: true });
+    }
   }
 
   private resolvePendingApproval(id: string, decision: ToolApprovalDecision): boolean {
@@ -1413,6 +1520,7 @@ export class GuiServer {
         todos: [],
         checkpoints: [],
         pendingApprovals: [],
+        pendingQuestions: [],
         isRunning: false,
         runningSessionIds: [],
         activeWorktree: null,
@@ -1502,6 +1610,7 @@ export class GuiServer {
       todos: controller.getTodos(),
       checkpoints: controller.listCheckpoints(),
       pendingApprovals: [...this.pendingApprovals.values()].map((e) => e.item),
+      pendingQuestions: [...this.pendingQuestions.values()].map((e) => e.item),
       isRunning: this.isSlotRunning(slot),
       runningSessionIds,
       activeWorktree,
@@ -2696,6 +2805,7 @@ export class GuiServer {
       const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       const slot = await this.resolveTargetSlot(sessionId);
       this.denyPendingApprovals(slot.sessionId);
+      this.cancelPendingQuestions(slot.sessionId);
       slot.controller.abort();
       sendJson(res, 200, { ok: true, sessionId: slot.sessionId });
       return;
@@ -3574,6 +3684,23 @@ export class GuiServer {
       const paths = this.listTemporaryExternalPaths();
       this.broadcastSse("state_changed", { reason: "external_path_removed", path: targetPath });
       sendJson(res, 200, { removed, paths });
+      return;
+    }
+
+    if (pathname.startsWith("/api/questions/") && method === "POST") {
+      const id = decodeURIComponent(pathname.slice("/api/questions/".length));
+      const entry = this.pendingQuestions.get(id);
+      if (!entry) {
+        throw new HttpError(404, `Pending question "${id}" not found`);
+      }
+      const body = await readJsonBody(req);
+      const parsedAnswer = parseUserQuestionAnswer(entry.item.request, body);
+      if (!parsedAnswer.ok) {
+        throw new HttpError(400, parsedAnswer.error);
+      }
+      const response: UserQuestionResponse = parsedAnswer.response;
+      this.resolvePendingQuestion(id, response);
+      sendJson(res, 200, { ok: true, id, response });
       return;
     }
 

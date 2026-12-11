@@ -10,6 +10,8 @@ import {
   type PermissionMode,
   type ToolApprovalDecision,
   type ToolApprovalRequest,
+  type UserQuestionRequest,
+  type UserQuestionResponse,
 } from "../../core/types.js";
 import { type Locale, pickText } from "../../i18n/index.js";
 import type { AgentController, AgentPlugin, FrontendAdapter } from "../../plugins/types.js";
@@ -41,6 +43,8 @@ export interface TuiFrontendOptions {
 }
 
 const PROMPT_PLAIN = "acode> ";
+/** Sentinel line resolving an `ask_question` prompt as dismissed (Ctrl+C / abort). */
+const QUESTION_CANCEL_INPUT = "\u0003";
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
 interface PromptGeometry {
@@ -99,6 +103,8 @@ export class TuiFrontendAdapter implements FrontendAdapter {
   private resizeListener: (() => void) | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingApprovalResolver: ((answer: string) => void) | null = null;
+  /** Line resolver while an `ask_question` prompt awaits the user's answer */
+  private pendingQuestionResolver: ((answer: string) => void) | null = null;
 
   private inThinking = false;
   private thinkingBuffer = "";
@@ -335,6 +341,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
     });
 
     controller.setApprovalHandler((req) => this.askApproval(req));
+    controller.setUserQuestionHandler?.((req) => this.askQuestion(req));
 
     const isTTY = Boolean((this.input as NodeJS.ReadStream).isTTY);
     this.isTTY = isTTY;
@@ -388,7 +395,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
           if (
             !this.suppressTtyIntercept &&
-            !this.pendingApprovalResolver &&
+            !this.hasPendingPrompt &&
             !controller.isRunning() &&
             key?.shift &&
             key.name === "tab"
@@ -399,7 +406,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           }
           if (
             !this.suppressTtyIntercept &&
-            !this.pendingApprovalResolver &&
+            !this.hasPendingPrompt &&
             !controller.isRunning() &&
             this.renderedHintLines > 0 &&
             this.activeSuggestions.length > 0
@@ -476,7 +483,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         if (
           this.inBracketedPaste ||
           this.suppressTtyIntercept ||
-          this.pendingApprovalResolver ||
+          this.hasPendingPrompt ||
           controller.isRunning()
         ) {
           return;
@@ -497,7 +504,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           return;
         }
         queueMicrotask(() => {
-          if (this.rl && !this.pendingApprovalResolver && !controller.isRunning()) {
+          if (this.rl && !this.hasPendingPrompt && !controller.isRunning()) {
             this.renderSlashHints(controller, this.rl);
           }
         });
@@ -521,7 +528,7 @@ export class TuiFrontendAdapter implements FrontendAdapter {
             this.renderThinkingLive(true);
             return;
           }
-          if (!this.rl || this.pendingApprovalResolver || controller.isRunning()) return;
+          if (!this.rl || this.hasPendingPrompt || controller.isRunning()) return;
           this.renderSlashHints(controller, this.rl);
         }, 40);
       };
@@ -537,6 +544,12 @@ export class TuiFrontendAdapter implements FrontendAdapter {
           const r = this.pendingApprovalResolver;
           this.pendingApprovalResolver = null;
           r("n");
+          return;
+        }
+        if (this.pendingQuestionResolver) {
+          const r = this.pendingQuestionResolver;
+          this.pendingQuestionResolver = null;
+          r(QUESTION_CANCEL_INPUT);
           return;
         }
         if (controller.isRunning()) {
@@ -573,9 +586,17 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
         if (this.bannerRowCount > 0 && !this.bannerScrollInvalidated) {
           const cols = this.getColumns();
-          const promptWidth = this.pendingApprovalResolver ? 0 : displayWidth(PROMPT_PLAIN);
+          const promptWidth = this.hasPendingPrompt ? 0 : displayWidth(PROMPT_PLAIN);
           const totalWidth = promptWidth + displayWidth(rawLine);
           this.rowsBelowBanner += Math.max(1, Math.ceil(Math.max(1, totalWidth) / cols));
+        }
+
+        // Intercept answer while an ask_question prompt is pending
+        if (this.pendingQuestionResolver) {
+          const resolveQuestion = this.pendingQuestionResolver;
+          this.pendingQuestionResolver = null;
+          resolveQuestion(rawLine);
+          return;
         }
 
         // Intercept answer when waiting for a tool permission decision
@@ -841,6 +862,102 @@ export class TuiFrontendAdapter implements FrontendAdapter {
 
     const maxWidth = Math.max(20, this.getColumns() - 1);
     this.writeLine(this.buildBannerStatusLine(controller, maxWidth));
+  }
+
+  /** True while any interactive prompt (approval or question) owns the input line. */
+  private get hasPendingPrompt(): boolean {
+    return Boolean(this.pendingApprovalResolver || this.pendingQuestionResolver);
+  }
+
+  private readQuestionLine(): Promise<string> {
+    return new Promise<string>((resolve) => {
+      this.pendingQuestionResolver = resolve;
+    });
+  }
+
+  /**
+   * Interactive `ask_question` prompt: numbered recommended options plus a free-form
+   * answer. Returns null when the TUI has no terminal to prompt on (piped/headless),
+   * so the tool degrades instead of hanging a turn.
+   */
+  private async askQuestion(req: UserQuestionRequest): Promise<UserQuestionResponse | null> {
+    if (!this.isTTY || !this.rl) return null;
+    const locale = this.getLocale();
+    this.flushTextState();
+    this.writeLine("");
+    if (req.header) {
+      this.writeLine(ansi.cyan(`? ${req.header}`));
+    }
+    this.writeLine(`${ansi.bold("?")} ${req.question}`);
+    req.options.forEach((option, index) => {
+      const desc = option.description ? ansi.dim(` — ${option.description}`) : "";
+      this.writeLine(`  ${ansi.cyan(`${index + 1})`)} ${option.label}${desc}`);
+    });
+
+    const cancelFromAbort = () => {
+      const resolver = this.pendingQuestionResolver;
+      if (!resolver) return;
+      this.pendingQuestionResolver = null;
+      resolver(QUESTION_CANCEL_INPUT);
+    };
+    req.signal?.addEventListener("abort", cancelFromAbort, { once: true });
+
+    try {
+      while (!req.signal?.aborted) {
+        const count = req.options.length;
+        const freeformHint = req.allowFreeform
+          ? pickText(locale, " or type your own answer", " 或直接输入自定义答案")
+          : "";
+        const hint =
+          count > 0
+            ? pickText(
+                locale,
+                `  Answer [1-${count}]${freeformHint} (Ctrl+C to skip): `,
+                `  请回答 [1-${count}]${freeformHint}（Ctrl+C 跳过）：`,
+              )
+            : pickText(
+                locale,
+                `  ${req.placeholder ?? "Type your answer"} (Ctrl+C to skip): `,
+                `  ${req.placeholder ?? "请输入回答"}（Ctrl+C 跳过）：`,
+              );
+        this.write(ansi.dim(hint));
+        const line = await this.readQuestionLine();
+        const trimmed = line.trim();
+        if (trimmed === QUESTION_CANCEL_INPUT) {
+          this.writeLine("");
+          return { selected: [], cancelled: true };
+        }
+        if (!trimmed) {
+          // Bare Enter: re-render the hint instead of treating it as an empty answer.
+          continue;
+        }
+        if (count > 0 && /^\d+$/.test(trimmed)) {
+          const index = Number.parseInt(trimmed, 10) - 1;
+          const option = req.options[index];
+          if (option) {
+            return { selected: [option.value] };
+          }
+        }
+        if (req.allowFreeform) {
+          return { selected: [], text: trimmed };
+        }
+        this.writeLine(
+          ansi.yellow(
+            pickText(
+              locale,
+              `  Please pick a number between 1 and ${count}.`,
+              `  请输入 1-${count} 之间的编号。`,
+            ),
+          ),
+        );
+      }
+    } finally {
+      req.signal?.removeEventListener("abort", cancelFromAbort);
+      if (this.pendingQuestionResolver) {
+        this.pendingQuestionResolver = null;
+      }
+    }
+    return { selected: [], cancelled: true };
   }
 
   private async askApproval(req: ToolApprovalRequest): Promise<ToolApprovalDecision> {

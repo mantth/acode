@@ -250,12 +250,14 @@ export default {
 
 如需对接自定义前端，可直接消费 `src/ui/gui/server.ts` 暴露的接口：
 
-- `GET /api/state`：快照中包含 `pluginNotifications`、`pluginStatusItems`、`pluginPanels`。
+- `GET /api/state`：快照中包含 `pluginNotifications`、`pluginStatusItems`、`pluginPanels`、`pendingQuestions`。
 - `GET /api/events`（SSE）：
   - `plugin_notification`：`{ type: "upsert", notification }` 或 `{ type: "dismiss", id }`
   - `state_changed`：当状态胶囊、面板内容或面板动作更新状态时推送
+  - `question_required` / `question_resolved`：`ask_question` 工具调用正在等待（或已收到）用户回答
 - `DELETE /api/plugin-notifications/:id`：关闭指定通知。
 - `POST /api/plugin-panels/:id/action`：触发指定面板的 `onAction({ action, payload })`，请求体为 `{ "action": "...", "payload": { ... } }`。
+- `POST /api/questions/:id`：回答待处理的 `ask_question` 提问，请求体为 `{ "selected": ["<选项值>"], "text": "<自定义回答>" }` 或 `{ "cancelled": true }`。
 
 ---
 

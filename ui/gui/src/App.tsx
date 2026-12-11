@@ -30,6 +30,7 @@ import type {
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PendingQuestionItem,
   PermissionMode,
   PluginAction,
   PluginNotification,
@@ -37,6 +38,7 @@ import type {
   ThemePreference,
   ThinkingLevel,
   ToolApprovalDecision,
+  UserQuestionResponse,
 } from "./types";
 import { computeCacheHitStats } from "./utils/usage";
 
@@ -105,6 +107,7 @@ export function App() {
   >({});
   const [runningSessionIds, setRunningSessionIds] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestionItem[]>([]);
   const [notices, setNotices] = useState<CommandNotice[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [pluginNotifications, setPluginNotifications] = useState<PluginNotification[]>([]);
@@ -180,6 +183,7 @@ export function App() {
       });
       setMemories(next.memories);
       setPendingApprovals(next.pendingApprovals);
+      setPendingQuestions(next.pendingQuestions ?? []);
       setPluginNotifications(next.pluginNotifications ?? []);
       setRunningSessionIds(next.runningSessionIds ?? (next.isRunning && nextSid ? [nextSid] : []));
 
@@ -624,6 +628,12 @@ export function App() {
       onApprovalResolved: ({ id }) => {
         setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
       },
+      onQuestionRequired: (item) => {
+        setPendingQuestions((prev) => [...prev.filter((q) => q.id !== item.id), item]);
+      },
+      onQuestionResolved: ({ id }) => {
+        setPendingQuestions((prev) => prev.filter((q) => q.id !== id));
+      },
       onStateChanged: () => {
         void refreshState();
       },
@@ -671,6 +681,9 @@ export function App() {
     snapshot?.isRunning || (activeSessionId && runningSessionIds.includes(activeSessionId)),
   );
   const activePendingApprovals = pendingApprovals.filter(
+    (item) => !activeSessionId || item.request.sessionId === activeSessionId,
+  );
+  const activePendingQuestions = pendingQuestions.filter(
     (item) => !activeSessionId || item.request.sessionId === activeSessionId,
   );
 
@@ -1048,6 +1061,18 @@ export function App() {
     }
   };
 
+  const handleAnswerQuestion = async (id: string, response: UserQuestionResponse) => {
+    // Drop the card optimistically so a double click cannot answer twice; the server is
+    // authoritative and a failed POST re-syncs the pending list from the snapshot.
+    setPendingQuestions((prev) => prev.filter((item) => item.id !== id));
+    try {
+      await guiApi.answerQuestion(id, response);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+      void refreshState();
+    }
+  };
+
   const handleAddExternalPath = async (targetPath: string) => {
     setErrorBanner(null);
     try {
@@ -1381,6 +1406,8 @@ export function App() {
               liveTools={activeLiveTools}
               liveSubAgents={activeLiveSubAgents}
               pendingApprovals={activePendingApprovals}
+              pendingQuestions={activePendingQuestions}
+              onAnswerQuestion={(id, response) => void handleAnswerQuestion(id, response)}
               notices={notices}
               isRunning={activeIsRunning}
               hasMoreHistory={Boolean(snapshot?.hasMoreHistory)}

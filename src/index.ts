@@ -296,6 +296,14 @@ export {
   loadWorkspaceInstructions,
 } from "./memory/workspace-loader.js";
 export {
+  ASK_QUESTION_UNAVAILABLE_MESSAGE,
+  type AskQuestionArgs,
+  type AskQuestionPluginOptions,
+  askQuestionPlugin,
+  createAskQuestionPlugin,
+  createAskQuestionTool,
+} from "./plugins/ask-question/index.js";
+export {
   type ATeamInboxItem,
   type ATeamInboxPluginOptions,
   type ATeamPendingApproval,
