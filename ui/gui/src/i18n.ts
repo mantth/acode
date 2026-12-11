@@ -1,4 +1,4 @@
-import type { Locale, MemoryScope, PermissionMode, ThinkingLevel } from "./types";
+import type { Locale, MemoryScope, PermissionMode, ThinkingLevel, ToolCallTally } from "./types";
 
 export interface StarterPromptItem {
   id: string;
@@ -154,6 +154,7 @@ export interface GuiMessages {
     thoughtProcess: string;
     msgTimestamp: (time: string) => string;
     agentWorking: string;
+    agentThinking: string;
     toolTruncated: string;
     toolRunning: string;
     toolError: string;
@@ -161,8 +162,12 @@ export interface GuiMessages {
     toolOutput: string;
     toolFullArtifact: (path: string) => string;
     toolEmptyOutput: string;
-    toolProcessSummary: (count: number, toolNames: string[], errorCount: number) => string;
+    toolProcessSummary: (calls: ToolCallTally[], errorCount: number) => string;
+    stepSummary: string;
+    toolCallCountOne: (count: number) => string;
+    toolCallCountMany: (count: number) => string;
     earlierStepsHidden: (n: number) => string;
+    transcriptAria: string;
     subAgentPrefix: string;
     subAgentRunning: string;
     subAgentDone: string;
@@ -468,6 +473,7 @@ const EN_MESSAGES: GuiMessages = {
     thoughtProcess: "Thought process",
     msgTimestamp: (time) => time,
     agentWorking: "Working",
+    agentThinking: "Thinking",
     toolTruncated: "truncated",
     toolRunning: "running",
     toolError: "error",
@@ -475,13 +481,16 @@ const EN_MESSAGES: GuiMessages = {
     toolOutput: "Output",
     toolFullArtifact: (path) => ` (full artifact: ${path})`,
     toolEmptyOutput: "(empty output)",
-    toolProcessSummary: (count, toolNames, errorCount) => {
-      const base = `${count} tool ${count === 1 ? "call" : "calls"}`;
-      const names = toolNames.length > 0 ? ` · ${toolNames.join(", ")}` : "";
-      const errs = errorCount > 0 ? ` · ${errorCount} failed` : "";
-      return `${base}${names}${errs}`;
+    toolProcessSummary: (calls, errorCount) => {
+      const parts = calls.map((c) => `${c.name} ×${c.count}`);
+      const errs = errorCount > 0 ? `${errorCount} failed` : "";
+      return [...parts, errs].filter(Boolean).join("  ");
     },
+    stepSummary: "Process step",
+    toolCallCountOne: (count) => `${count} tool call`,
+    toolCallCountMany: (count) => `${count} tool calls`,
     earlierStepsHidden: (n) => `${n} earlier items hidden (click to show all)`,
+    transcriptAria: "Conversation transcript",
     subAgentPrefix: "Sub-Agent:",
     subAgentRunning: "running",
     subAgentDone: "done",
@@ -799,6 +808,7 @@ const ZH_MESSAGES: GuiMessages = {
     thoughtProcess: "思考过程",
     msgTimestamp: (time) => time,
     agentWorking: "正在工作",
+    agentThinking: "正在思考",
     toolTruncated: "已截断",
     toolRunning: "运行中",
     toolError: "失败",
@@ -806,12 +816,16 @@ const ZH_MESSAGES: GuiMessages = {
     toolOutput: "输出",
     toolFullArtifact: (path) => `（完整输出文件：${path}）`,
     toolEmptyOutput: "（无输出）",
-    toolProcessSummary: (count, toolNames, errorCount) => {
-      const names = toolNames.length > 0 ? ` · ${toolNames.join("、")}` : "";
-      const errs = errorCount > 0 ? ` · ${errorCount} 项失败` : "";
-      return `工具调用过程（${count} 次${names}${errs}）`;
+    toolProcessSummary: (calls, errorCount) => {
+      const parts = calls.map((c) => `${c.name} ×${c.count}`);
+      const errs = errorCount > 0 ? `${errorCount} 项失败` : "";
+      return [...parts, errs].filter(Boolean).join("  ");
     },
+    stepSummary: "过程步骤",
+    toolCallCountOne: (count) => `${count} 个工具调用`,
+    toolCallCountMany: (count) => `${count} 个工具调用`,
     earlierStepsHidden: (n) => `已隐藏更早的 ${n} 条思考/工具过程（点击展开全部）`,
+    transcriptAria: "对话消息列表",
     subAgentPrefix: "子智能体：",
     subAgentRunning: "运行中",
     subAgentDone: "已完成",

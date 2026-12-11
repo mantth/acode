@@ -54,6 +54,12 @@ export interface ToolResultContentBlock {
   artifactPath?: string;
 }
 
+/** Per-tool-name call tally used by the tool group summary line. */
+export interface ToolCallTally {
+  name: string;
+  count: number;
+}
+
 export type ContentBlock =
   | TextContentBlock
   | ImageContentBlock

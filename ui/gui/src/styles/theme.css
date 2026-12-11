@@ -1027,34 +1027,63 @@ pre,
   flex-wrap: wrap;
 }
 
-/* Agent working activity indicator under the latest agent output */
-.agent-working {
+/* Agent activity indicator under the latest agent output.
+   Reads "Working" (spinner) normally, and "Thinking" (sparkle) while the model
+   is streaming reasoning deltas. When there is a live reasoning trace the row is
+   a button that expands the trace in place. */
+.agent-status {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
   padding: 10px 2px 2px;
   color: var(--text-muted);
 }
 
-.agent-working-dots {
+.agent-status-row,
+.agent-status-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.agent-status-trigger {
+  cursor: pointer;
+  border-radius: 6px;
+  align-self: flex-start;
+}
+
+.agent-status-trigger:hover {
+  color: var(--text-secondary);
+}
+
+.agent-status-chevron {
+  opacity: 0.65;
+}
+
+.agent-status-thinking {
+  margin-left: 22px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  padding: 8px 11px;
+}
+
+.agent-working-icon {
   display: inline-flex;
-  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
 }
 
-.agent-working-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: agent-dot-bounce 1.2s ease-in-out infinite;
-}
-
-.agent-working-dot:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.agent-working-dot:nth-child(3) {
-  animation-delay: 0.3s;
+/* Gentle breathing of the sparkle while reasoning is streaming. */
+.agent-thinking-spark {
+  animation: agent-thinking-pulse 1.6s ease-in-out infinite;
 }
 
 .agent-working-label {
@@ -1062,20 +1091,25 @@ pre,
   font-weight: 500;
 }
 
-@keyframes agent-dot-bounce {
+.agent-status-trigger:hover .agent-working-label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@keyframes agent-thinking-pulse {
   0%,
   100% {
-    opacity: 0.35;
-    transform: translateY(0);
+    opacity: 0.45;
+    transform: scale(0.92);
   }
   50% {
     opacity: 1;
-    transform: translateY(-3px);
+    transform: scale(1.08);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-working-dot,
+  .agent-thinking-spark,
   .thinking-stream-spin {
     animation: none;
   }
@@ -1121,11 +1155,15 @@ pre,
   border-top: 1px solid var(--border-hairline);
   max-height: 320px;
   overflow-y: auto;
+  /* Reaching the end of a reasoning trace must not chain into the transcript
+     viewport and yank the reader away from where they scrolled to. */
+  overscroll-behavior: contain;
 }
 
 /* Tool Execution Cards */
-/* Wrapper: narration text extracted from tool steps renders above the group,
-   both stack vertically with the message rhythm. */
+/* Wrapper for one collapsible tool group. Only reasoning and tool calls live
+   inside; assistant prose always renders in the outer layer, so a finished turn
+   reads as conversation paragraphs with the process folded between them. */
 .tool-group-wrap {
   display: flex;
   flex-direction: column;
@@ -1159,9 +1197,17 @@ pre,
 }
 
 .tool-group-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tool-group-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .tool-group-body {
