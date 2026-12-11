@@ -294,17 +294,69 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
         let outputTruncated = false;
         let streamedChars = 0;
         let timedOut = false;
+        let settled = false;
+        let killing = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let killTimer: ReturnType<typeof setTimeout> | undefined;
+        let hardStopTimer: ReturnType<typeof setTimeout> | undefined;
 
-        const timer = setTimeout(() => {
-          timedOut = true;
-          child.kill("SIGTERM");
-        }, timeoutMs);
-
-        const onAbort = () => {
-          child.kill("SIGTERM");
+        const cleanup = () => {
+          if (timer) clearTimeout(timer);
+          if (killTimer) clearTimeout(killTimer);
+          if (hardStopTimer) clearTimeout(hardStopTimer);
+          ctx.signal.removeEventListener("abort", onAbort);
         };
+
+        const killChild = () => {
+          if (settled || killing) return;
+          killing = true;
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Already exited.
+          }
+          killTimer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }, 2_000);
+          killTimer.unref?.();
+          // A surviving grandchild may retain the pipes indefinitely. The generic
+          // AgentLoop watchdog also returns after its grace period in that case.
+          hardStopTimer = setTimeout(() => finish(null, "SIGKILL"), 2_250);
+          hardStopTimer.unref?.();
+        };
+
+        function finish(code: number | null, signal?: NodeJS.Signals | null): void {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const truncNote = outputTruncated
+            ? "\n[Output truncated after exceeding 2MB capture limit]"
+            : "";
+          const suffix = timedOut
+            ? `\n[Timed out after ${timeoutMs}ms]`
+            : signal
+              ? `\n[Terminated by signal ${signal}]`
+              : "";
+          const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
+          const cleanedOutput = cleanPowerShellClixml(output).trimEnd();
+          resolvePromise({
+            content: `${cleanedOutput}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
+            isError: timedOut || (code !== null && code !== 0) || Boolean(signal),
+          });
+        }
+
+        const onAbort = () => killChild();
+        timer = setTimeout(() => {
+          timedOut = true;
+          killChild();
+        }, timeoutMs);
+        timer.unref?.();
         if (ctx.signal.aborted) {
-          child.kill("SIGTERM");
+          killChild();
         } else {
           ctx.signal.addEventListener("abort", onAbort, { once: true });
         }
@@ -334,32 +386,11 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
         child.stdout?.on("data", handleData);
         child.stderr?.on("data", handleData);
 
-        child.on("close", (code, signal) => {
-          clearTimeout(timer);
-          ctx.signal.removeEventListener("abort", onAbort);
-          const truncNote = outputTruncated
-            ? "\n[Output truncated after exceeding 2MB capture limit]"
-            : "";
-          const suffix = timedOut
-            ? `\n[Timed out after ${timeoutMs}ms]`
-            : signal
-              ? `\n[Terminated by signal ${signal}]`
-              : "";
-          const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
-          const cleanedOutput = cleanPowerShellClixml(output).trimEnd();
-          resolvePromise({
-            content: `${cleanedOutput}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
-            isError: timedOut || (code !== null && code !== 0),
-          });
-        });
+        child.on("close", (code, signal) => finish(code, signal));
 
         child.on("error", (err) => {
-          clearTimeout(timer);
-          ctx.signal.removeEventListener("abort", onAbort);
-          resolvePromise({
-            content: `Failed to start shell command: ${err.message}`,
-            isError: true,
-          });
+          output += `\nFailed to start shell command: ${err.message}`;
+          finish(null);
         });
       });
     },

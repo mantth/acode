@@ -191,6 +191,7 @@ describe("Progress checkpoint (resumable limit interruptions)", () => {
       maxInnerSteps?: number;
       provider: LLMProvider;
       progressCheckpoint?: boolean;
+      maxRepeatedToolResults?: number;
     }): Promise<SessionRuntime> {
       const workspaceRoot = makeTempDir("acode-progress-ws-");
       const homeDir = makeTempDir("acode-progress-home-");
@@ -203,6 +204,7 @@ describe("Progress checkpoint (resumable limit interruptions)", () => {
           providers: { "mock-greedy": { protocol: "openai-compat", models: ["mock-m1"] } },
           maxToolCallsPerTurn: options.maxToolCallsPerTurn ?? 0,
           maxInnerSteps: options.maxInnerSteps ?? 0,
+          maxRepeatedToolResults: options.maxRepeatedToolResults ?? 0,
           context: {
             contextWindow: 128_000,
             maxOutputTokens: 8_192,

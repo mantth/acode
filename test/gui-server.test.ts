@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { loadConfig } from "../src/config/loader.js";
 import { SessionRuntime } from "../src/core/session-runtime.js";
+import type { ToolApprovalDecision } from "../src/core/types.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../src/llm/types.js";
 import { builtinCommandsPlugin } from "../src/plugins/builtin-commands.js";
 import type { AgentPlugin } from "../src/plugins/types.js";
@@ -24,6 +25,53 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     tempDirs.push(dir);
     return dir;
+  }
+
+  function collectSse(
+    response: Response,
+    onEvent?: (event: string, data: Record<string, unknown>) => void,
+  ): { events: Array<{ event: string; data: Record<string, unknown> }>; closed: Promise<void> } {
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const closed = (async () => {
+      const reader = response.body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          const lines = frame.split("\n");
+          const event =
+            lines
+              .find((line) => line.startsWith("event:"))
+              ?.slice(6)
+              .trim() ?? "message";
+          const dataRaw = lines
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim())
+            .join("");
+          if (!dataRaw) continue;
+          const data = JSON.parse(dataRaw) as Record<string, unknown>;
+          events.push({ event, data });
+          onEvent?.(event, data);
+        }
+      }
+    })();
+    return { events, closed };
+  }
+
+  async function waitForCondition<T>(read: () => T | undefined): Promise<T> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const result = read();
+      if (result !== undefined) return result;
+      if (Date.now() >= deadline) throw new Error("Timed out waiting for GUI event");
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   it("enforces bearer auth, injects token into index.html, serves state/hints/mutations, and streams SSE with interactive approval", async () => {
@@ -361,6 +409,272 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       ]);
     } finally {
       await server.stop();
+      await runtime.dispose();
+    }
+  });
+
+  it("denies every pending approval for an aborted session, emits updates, and preserves other sessions", async () => {
+    const homeDir = makeTempDir("acode-gui-abort-home-");
+    const wsRoot = makeTempDir("acode-gui-abort-ws-");
+    const provider: LLMProvider = {
+      name: "mock-gui-abort",
+      protocol: "openai-compat",
+      async *stream(_req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+        yield {
+          type: "tool_call_complete",
+          id: "call_abort_approval",
+          name: "gui_abort_guarded_tool",
+          arguments: {},
+        };
+        yield { type: "done", stopReason: "tool_use" };
+      },
+    };
+    const plugin: AgentPlugin = {
+      name: "mock-gui-abort-plugin",
+      setup(api) {
+        api.registerProvider("mock-gui-abort", provider);
+        api.registerTool({
+          name: "gui_abort_guarded_tool",
+          description: "Guarded tool used to test aborting approvals",
+          category: "write",
+          parameters: z.object({}),
+          async execute() {
+            return { content: "SHOULD_NOT_EXECUTE" };
+          },
+        });
+      },
+    };
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      overrides: {
+        homeDir,
+        defaultProvider: "mock-gui-abort",
+        defaultModel: "mock-model",
+        providers: {
+          "mock-gui-abort": { protocol: "openai-compat", models: ["mock-model"] },
+        },
+        permissions: {
+          read: "allow",
+          memory: "allow",
+          write: "ask",
+          execute: "ask",
+          network: "ask",
+          mcp: "ask",
+          custom: "ask",
+        },
+      },
+    });
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      plugins: [plugin],
+    });
+    const sessionId = runtime.getSessionInfo().sessionId;
+    const workspaceId = runtime.getSessionInfo().workspaceId;
+    const server = createGuiServer(runtime, { host: "127.0.0.1", port: 0 });
+    const { url } = await server.start();
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    };
+    const sseAbort = new AbortController();
+    let otherApproval: Promise<ToolApprovalDecision> | undefined;
+
+    try {
+      const sseRes = await fetch(`${url}/api/events?token=${encodeURIComponent(server.token)}`, {
+        signal: sseAbort.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      const { events, closed } = collectSse(sseRes);
+      const approvalRequest = (toolCallId: string) => ({
+        sessionId,
+        workspaceId,
+        toolCallId,
+        toolName: "gui_abort_guarded_tool",
+        category: "write" as const,
+        args: {},
+      });
+      const authorizeDecision = async (
+        request: ReturnType<typeof approvalRequest>,
+      ): Promise<ToolApprovalDecision> => {
+        const result = await runtime.authorizer.authorize(request);
+        return result.allowed ? "allow" : "deny";
+      };
+      const firstDirectApproval = authorizeDecision(approvalRequest("direct_abort_1"));
+      const secondDirectApproval = authorizeDecision(approvalRequest("direct_abort_2"));
+      otherApproval = authorizeDecision({
+        ...approvalRequest("direct_other"),
+        sessionId: `other-${sessionId}`,
+      });
+      const directIds = await Promise.all(
+        ["direct_abort_1", "direct_abort_2", "direct_other"].map((toolCallId) =>
+          waitForCondition(() => {
+            const item = events.find(
+              (event) =>
+                event.event === "approval_required" &&
+                event.data.request &&
+                (event.data.request as Record<string, unknown>).toolCallId === toolCallId,
+            );
+            return typeof item?.data.id === "string" ? item.data.id : undefined;
+          }),
+        ),
+      );
+      const directApprovalSettled = await Promise.race([
+        Promise.all([firstDirectApproval, secondDirectApproval, otherApproval]).then(() => true),
+        new Promise<false>((resolve) => queueMicrotask(() => resolve(false))),
+      ]);
+      expect(directApprovalSettled).toBe(false);
+
+      const promptRes = await fetch(`${url}/api/prompt`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "Request a guarded tool" }),
+      });
+      expect(promptRes.status).toBe(202);
+      const toolApprovalId = await waitForCondition(() => {
+        const item = events.find(
+          (event) =>
+            event.event === "approval_required" &&
+            (event.data.request as Record<string, unknown> | undefined)?.toolCallId ===
+              "call_abort_approval",
+        );
+        return typeof item?.data.id === "string" ? item.data.id : undefined;
+      });
+
+      const abortRes = await fetch(`${url}/api/abort`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ sessionId }),
+      });
+      expect(abortRes.status).toBe(200);
+      await expect(firstDirectApproval).resolves.toBe("deny");
+      await expect(secondDirectApproval).resolves.toBe("deny");
+      await waitForCondition(() =>
+        events.find(
+          (event) =>
+            event.event === "agent_event" &&
+            event.data.type === "agent_end" &&
+            event.data.sessionId === sessionId,
+        ),
+      );
+
+      const abortedIds = new Set([...directIds.slice(0, 2), toolApprovalId]);
+      expect(
+        events.filter(
+          (event) =>
+            event.event === "approval_resolved" &&
+            event.data.decision === "deny" &&
+            typeof event.data.id === "string" &&
+            abortedIds.has(event.data.id),
+        ),
+      ).toHaveLength(3);
+      expect(
+        events.some(
+          (event) => event.event === "approval_resolved" && event.data.id === directIds[2],
+        ),
+      ).toBe(false);
+
+      const pendingOther = await Promise.race([
+        otherApproval.then(() => "settled"),
+        new Promise<"pending">((resolve) => queueMicrotask(() => resolve("pending"))),
+      ]);
+      expect(pendingOther).toBe("pending");
+      const otherRes = await fetch(
+        `${url}/api/approvals/${encodeURIComponent(directIds[2] ?? "")}`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ decision: "allow" }),
+        },
+      );
+      expect(otherRes.status).toBe(200);
+      await expect(otherApproval).resolves.toBe("allow");
+      await waitForCondition(
+        () =>
+          events.find(
+            (event) => event.event === "state_changed" && event.data.reason === "prompt_finished",
+          ) ?? undefined,
+      );
+      const stateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
+      const state = (await stateRes.json()) as GuiStateSnapshot;
+      expect(state.pendingApprovals).toEqual([]);
+      expect(state.isRunning).toBe(false);
+      expect(
+        state.messages.some((message) => JSON.stringify(message).includes("SHOULD_NOT_EXECUTE")),
+      ).toBe(false);
+
+      sseAbort.abort();
+      await closed;
+    } finally {
+      runtime.setApprovalHandler(null);
+      sseAbort.abort();
+      // stop() denies unresolved approvals, so it must run before awaiting them.
+      await server.stop();
+      await otherApproval;
+      await runtime.dispose();
+    }
+  });
+
+  it("denies a pending approval when disposing its initial session slot", async () => {
+    const homeDir = makeTempDir("acode-gui-dispose-home-");
+    const wsRoot = makeTempDir("acode-gui-dispose-ws-");
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      overrides: { homeDir, defaultModel: "test-model" },
+    });
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    const session = runtime.getSessionInfo();
+    const server = createGuiServer(runtime, { host: "127.0.0.1", port: 0 });
+    const { url } = await server.start();
+    const sseAbort = new AbortController();
+    let pendingApproval: Promise<ToolApprovalDecision> | undefined;
+
+    try {
+      const sseRes = await fetch(`${url}/api/events?token=${encodeURIComponent(server.token)}`, {
+        signal: sseAbort.signal,
+      });
+      const { events, closed } = collectSse(sseRes);
+      pendingApproval = runtime.authorizer
+        .authorize({
+          sessionId: session.sessionId,
+          workspaceId: session.workspaceId,
+          toolCallId: "dispose_approval",
+          toolName: "write",
+          category: "write",
+          args: {},
+        })
+        .then((result) => (result.allowed ? "allow" : "deny"));
+      const approvalId = await waitForCondition(() => {
+        const event = events.find((item) => item.event === "approval_required");
+        return typeof event?.data.id === "string" ? event.data.id : undefined;
+      });
+
+      runtime.setApprovalHandler(null);
+      await server.stop();
+      await expect(pendingApproval).resolves.toBe("deny");
+      expect(
+        events.some(
+          (event) =>
+            event.event === "approval_resolved" &&
+            event.data.id === approvalId &&
+            event.data.decision === "deny",
+        ),
+      ).toBe(true);
+      sseAbort.abort();
+      await closed;
+    } finally {
+      runtime.setApprovalHandler(null);
+      sseAbort.abort();
+      // stop() denies unresolved approvals, so it must run before awaiting them.
+      await server.stop();
+      await pendingApproval;
       await runtime.dispose();
     }
   });

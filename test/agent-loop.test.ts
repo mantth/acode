@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AgentLoop } from "../src/core/agent-loop.js";
+import { AgentLoop, HARD_MAX_INNER_STEPS } from "../src/core/agent-loop.js";
 import { AgentEventBus } from "../src/core/event-bus.js";
 import type { AgentEvent, AgentMessage } from "../src/core/types.js";
 import { computeRetryDelayMs, LLMHttpError, parseRetryAfterMs } from "../src/llm/retry.js";
@@ -400,6 +400,7 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
       scratchDir: join(dir, "scratch"),
       maxInnerSteps: 0,
       maxConsecutiveToolErrors: 2,
+      maxRepeatedToolResults: 0,
       toolOutputMaxBytes: 4096,
       toolOutputMaxLines: 100,
       eventBus,
@@ -696,5 +697,293 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
       "c5:read:4",
       "c6:read:5",
     ]);
+  });
+
+  it("stops repeating an unchanged successful read-only call, even with unlimited steps", async () => {
+    const dir = makeTempDir();
+    const events: AgentEvent[] = [];
+    const eventBus = new AgentEventBus();
+    eventBus.subscribe((event) => {
+      events.push(event);
+    });
+    const history: AgentMessage[] = [];
+    const toolRegistry = new ToolRegistry();
+    let executions = 0;
+    toolRegistry.register({
+      name: "inspect",
+      description: "Read without changing anything",
+      category: "read",
+      async execute() {
+        executions++;
+        return { content: "unchanged result" };
+      },
+    });
+    const repeatedCall = () => [
+      {
+        type: "tool_call_complete" as const,
+        id: "repeat",
+        name: "inspect",
+        arguments: { path: "same.txt" },
+      },
+      { type: "done" as const, stopReason: "tool_use" as const },
+    ];
+    const provider = createScriptedProvider([repeatedCall, repeatedCall]);
+    const loop = new AgentLoop({
+      sessionId: "sess_repeat",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 0,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Inspect");
+    expect(executions).toBe(2);
+    expect(provider.calls).toHaveLength(2);
+    expect(
+      events.some(
+        (event) => event.type === "progress_checkpoint" && event.reason === "repeated-tool-results",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not deduplicate mutating calls with identical arguments", async () => {
+    const dir = makeTempDir();
+    const history: AgentMessage[] = [];
+    const toolRegistry = new ToolRegistry();
+    let executions = 0;
+    toolRegistry.register({
+      name: "mutate",
+      description: "Write state",
+      category: "write",
+      async execute() {
+        executions++;
+        return { content: "unchanged result" };
+      },
+    });
+    const mutate = () => [
+      { type: "tool_call_complete" as const, id: "write", name: "mutate", arguments: { value: 1 } },
+      { type: "done" as const, stopReason: "tool_use" as const },
+    ];
+    const provider = createScriptedProvider([
+      mutate,
+      mutate,
+      () => [
+        { type: "text_delta", delta: "Both calls executed" },
+        { type: "done", stopReason: "stop" },
+      ],
+    ]);
+    const loop = new AgentLoop({
+      sessionId: "sess_mutate",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus: new AgentEventBus(),
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Run the mutation twice");
+    expect(executions).toBe(2);
+    expect(history.some((message) => message.metadata?.kind === "progress_checkpoint")).toBe(false);
+  });
+
+  it("terminates a silent LLM stream with an idle-timeout checkpoint", async () => {
+    const dir = makeTempDir();
+    const history: AgentMessage[] = [];
+    const events: AgentEvent[] = [];
+    const eventBus = new AgentEventBus();
+    eventBus.subscribe((event) => {
+      events.push(event);
+    });
+    const silentProvider: LLMProvider = {
+      name: "silent",
+      protocol: "mock",
+      // Never yields; exercises cancellation of a non-cooperative provider iterator.
+      async *stream() {
+        await new Promise<void>(() => {});
+      },
+    };
+    const loop = new AgentLoop({
+      sessionId: "sess_silent",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      llmIdleTimeoutMs: 15,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry: new ToolRegistry(),
+      getProvider: () => ({ provider: silentProvider, providerName: "silent", model: "m1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Wait for a silent provider");
+    expect(
+      events.some(
+        (event) => event.type === "progress_checkpoint" && event.reason === "llm-idle-timeout",
+      ),
+    ).toBe(true);
+  });
+
+  it("applies a non-disableable step ceiling when maxInnerSteps is configured as 0", async () => {
+    const dir = makeTempDir();
+    const history: AgentMessage[] = [];
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register({
+      name: "next",
+      description: "Deterministic uninteresting work",
+      category: "write",
+      async execute(args) {
+        return { content: `step-${String(args.n)}` };
+      },
+    });
+    let step = 0;
+    let calls = 0;
+    const provider: LLMProvider = {
+      name: "endless",
+      protocol: "mock",
+      async *stream() {
+        calls++;
+        const current = step++;
+        yield {
+          type: "tool_call_complete",
+          id: `call-${current}`,
+          name: "next",
+          arguments: { n: current },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+      },
+    };
+    const loop = new AgentLoop({
+      sessionId: "sess_endless",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 0,
+      maxToolCallsPerTurn: 0,
+      maxRepeatedToolResults: 0,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus: new AgentEventBus(),
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "endless", model: "m1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Do not run forever");
+    expect(calls).toBe(HARD_MAX_INNER_STEPS);
+    const checkpoint = history.find((message) => message.metadata?.kind === "progress_checkpoint");
+    expect(checkpoint?.metadata?.reason).toBe("max-inner-steps");
+    expect(checkpoint?.metadata?.limit).toBe(HARD_MAX_INNER_STEPS);
+  });
+
+  it("retries one empty response, then stops with an explicit checkpoint", async () => {
+    const dir = makeTempDir();
+    const history: AgentMessage[] = [];
+    const events: AgentEvent[] = [];
+    const eventBus = new AgentEventBus();
+    eventBus.subscribe((event) => {
+      events.push(event);
+    });
+    const provider = createScriptedProvider([
+      () => [{ type: "done", stopReason: "stop" }],
+      () => [{ type: "done", stopReason: "stop" }],
+    ]);
+    const loop = new AgentLoop({
+      sessionId: "sess_empty",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry: new ToolRegistry(),
+      getProvider: () => ({ provider, providerName: "scripted", model: "m1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Answer something");
+    expect(provider.calls).toHaveLength(2);
+    expect(
+      events.some(
+        (event) => event.type === "progress_checkpoint" && event.reason === "empty-model-response",
+      ),
+    ).toBe(true);
+  });
+
+  it("returns a tool error when a plugin ignores cancellation past its timeout grace", async () => {
+    const dir = makeTempDir();
+    const history: AgentMessage[] = [];
+    const events: AgentEvent[] = [];
+    const eventBus = new AgentEventBus();
+    eventBus.subscribe((event) => {
+      events.push(event);
+    });
+    const toolRegistry = new ToolRegistry();
+    let sawAbort = false;
+    toolRegistry.register({
+      name: "stuck",
+      description: "Never settles",
+      category: "custom",
+      async execute(_args, context) {
+        context.signal.addEventListener("abort", () => {
+          sawAbort = true;
+        });
+        return new Promise(() => {});
+      },
+    });
+    const provider = createScriptedProvider([
+      () => [
+        { type: "tool_call_complete", id: "stuck-call", name: "stuck", arguments: {} },
+        { type: "done", stopReason: "tool_use" },
+      ],
+    ]);
+    const loop = new AgentLoop({
+      sessionId: "sess_stuck",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      toolExecutionTimeoutMs: 10,
+      toolTimeoutGraceMs: 5,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Run a stuck tool");
+    expect(sawAbort).toBe(true);
+    expect(events.filter((event) => event.type === "tool_end")).toHaveLength(1);
+    const toolMessage = history.find((message) => message.role === "tool");
+    expect(toolMessage?.content[0]).toMatchObject({ type: "tool_result", isError: true });
   });
 });

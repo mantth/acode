@@ -17,7 +17,12 @@ import type { ToolCallContentBlock, ToolResultContentBlock } from "./types.js";
 export type ProgressCheckpointReason =
   | "max-inner-steps"
   | "max-tool-calls"
-  | "tool-error-circuit-breaker";
+  | "tool-error-circuit-breaker"
+  | "turn-timeout"
+  | "llm-idle-timeout"
+  | "repeated-tool-results"
+  | "empty-model-response"
+  | "output-truncated";
 
 /** Value stored in `AgentMessage.metadata.kind` so checkpoints are greppable. */
 export const PROGRESS_CHECKPOINT_KIND = "progress_checkpoint";
@@ -171,6 +176,16 @@ function describeReason(checkpoint: ProgressCheckpoint): string {
       return `reached the maximum tool calls per turn (${checkpoint.limit})`;
     case "tool-error-circuit-breaker":
       return `the circuit breaker tripped after ${checkpoint.limit} consecutive tool errors`;
+    case "turn-timeout":
+      return "the turn wall-clock deadline was exceeded";
+    case "llm-idle-timeout":
+      return "the LLM stream stopped producing events before completing";
+    case "repeated-tool-results":
+      return "an identical read-only call repeatedly returned the same result";
+    case "empty-model-response":
+      return "the model repeatedly returned no usable response";
+    case "output-truncated":
+      return "successive model responses exceeded the output token limit";
   }
 }
 

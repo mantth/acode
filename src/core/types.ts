@@ -341,7 +341,15 @@ export type AgentEvent =
        */
       type: "progress_checkpoint";
       sessionId: string;
-      reason: "max-inner-steps" | "max-tool-calls" | "tool-error-circuit-breaker";
+      reason:
+        | "max-inner-steps"
+        | "max-tool-calls"
+        | "tool-error-circuit-breaker"
+        | "turn-timeout"
+        | "llm-idle-timeout"
+        | "repeated-tool-results"
+        | "empty-model-response"
+        | "output-truncated";
       limit: number;
       steps: number;
       toolCalls: number;

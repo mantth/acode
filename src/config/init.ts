@@ -79,6 +79,14 @@ export function buildDefaultConfigTemplate(
     locale: options.locale ?? "en",
     permissionMode: options.permissionMode ?? "default",
     thinkingLevel: options.thinkingLevel ?? "off",
+    // Finite budgets plus request/tool watchdogs prevent runaway turns. A stored 0
+    // disables the user limit, but the hard safety ceilings in AgentLoop still apply.
+    maxInnerSteps: 40,
+    maxToolCallsPerTurn: 100,
+    maxRepeatedToolResults: 2,
+    turnTimeoutMs: 1_200_000,
+    llmIdleTimeoutMs: 60_000,
+    toolExecutionTimeoutMs: 300_000,
     providers: {
       [providerName]: providerBlock,
     },

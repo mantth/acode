@@ -673,14 +673,7 @@ export class GuiServer {
     slot.unsubscribeEventBus();
     slot.controller.setApprovalHandler(null);
 
-    // Deny any pending approvals belonging to this disposed session
-    for (const [id, entry] of this.pendingApprovals) {
-      if (entry.item.request.sessionId === sessionId) {
-        entry.resolve("deny");
-        this.pendingApprovals.delete(id);
-        this.broadcastSse("approval_resolved", { id, decision: "deny" });
-      }
-    }
+    this.denyPendingApprovals(sessionId);
 
     if (slot.owned) {
       await slot.controller.dispose();
@@ -895,9 +888,8 @@ export class GuiServer {
     }
 
     // Fail-safe deny any unresolved interactive approvals
-    for (const [id, entry] of this.pendingApprovals) {
-      entry.resolve("deny");
-      this.pendingApprovals.delete(id);
+    for (const id of [...this.pendingApprovals.keys()]) {
+      this.resolvePendingApproval(id, "deny");
     }
 
     for (const [runId, run] of this.activeTerminalRuns) {
@@ -982,6 +974,22 @@ export class GuiServer {
       });
       this.broadcastSse("approval_required", item);
     });
+  }
+
+  private resolvePendingApproval(id: string, decision: ToolApprovalDecision): boolean {
+    const entry = this.pendingApprovals.get(id);
+    if (!entry) return false;
+    this.pendingApprovals.delete(id);
+    entry.resolve(decision);
+    this.broadcastSse("approval_resolved", { id, decision });
+    return true;
+  }
+
+  private denyPendingApprovals(sessionId?: string): void {
+    for (const [id, entry] of this.pendingApprovals) {
+      if (sessionId !== undefined && entry.item.request.sessionId !== sessionId) continue;
+      this.resolvePendingApproval(id, "deny");
+    }
   }
 
   private broadcastSse(eventName: string, payload: unknown): void {
@@ -2647,6 +2655,7 @@ export class GuiServer {
       const body = await readJsonBody(req);
       const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
       const slot = await this.resolveTargetSlot(sessionId);
+      this.denyPendingApprovals(slot.sessionId);
       slot.controller.abort();
       sendJson(res, 200, { ok: true, sessionId: slot.sessionId });
       return;
@@ -3550,9 +3559,7 @@ export class GuiServer {
           path: whitelistPath,
         });
       }
-      this.pendingApprovals.delete(id);
-      entry.resolve(decision as ToolApprovalDecision);
-      this.broadcastSse("approval_resolved", { id, decision });
+      this.resolvePendingApproval(id, decision as ToolApprovalDecision);
       sendJson(res, 200, { ok: true, id, decision });
       return;
     }

@@ -830,6 +830,7 @@ describe("Progress checkpoint tracing", () => {
         defaultProvider: "mock-prog",
         defaultModel: "mock-m1",
         maxToolCallsPerTurn: 2,
+        maxRepeatedToolResults: 0,
         providers: { "mock-prog": { protocol: "openai-compat", models: ["mock-m1"] } },
       },
     });

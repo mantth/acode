@@ -4,14 +4,16 @@ import type { LLMProvider, LLMRequest } from "../llm/types.js";
 import { guardToolOutput } from "../tools/output-guard.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { AgentEventBus } from "./event-bus.js";
+import type { ProgressCheckpointReason } from "./progress.js";
 import {
   formatProgressCheckpoint,
   PROGRESS_CHECKPOINT_KIND,
   type ProgressCheckpoint,
-  type ProgressCheckpointReason,
   type ProgressToolCall,
   toProgressToolCall,
 } from "./progress.js";
+import { withStreamCancellation } from "./stream-utils.js";
+import { runToolWithTimeout, StreamTimeoutController } from "./timeouts.js";
 import {
   type AgentMessage,
   type ContentBlock,
@@ -25,17 +27,31 @@ import {
   type ToolResultContentBlock,
 } from "./types.js";
 
+/** Absolute ceilings apply even when a stored config says 0 (unlimited). */
+export const HARD_MAX_INNER_STEPS = 200;
+export const HARD_MAX_TOOL_CALLS_PER_TURN = 500;
+
 export interface AgentLoopDependencies {
   sessionId: string;
   workspaceId: string;
   workspaceRoot: string;
   scratchDir: string;
-  /** Maximum LLM steps per inner loop turn (0 or undefined = unlimited) */
+  /** Maximum LLM steps per inner loop turn (0 or undefined = no user limit; hard ceiling applies) */
   maxInnerSteps?: number;
-  /** Maximum individual tool executions per turn (0 or undefined = unlimited) */
+  /** Maximum individual tool executions per turn (0 or undefined = no user limit; hard ceiling applies) */
   maxToolCallsPerTurn?: number;
   /** Stop turn after N consecutive failed tool executions (0 or undefined = disabled) */
   maxConsecutiveToolErrors?: number;
+  /** Stop an unchanged successful read-only call + result after N executions (default: 2) */
+  maxRepeatedToolResults?: number;
+  /** Wall-clock deadline for one inner turn (0 = disabled) */
+  turnTimeoutMs?: number;
+  /** Maximum interval without a provider event (default: 60000; 0 = disabled) */
+  llmIdleTimeoutMs?: number;
+  /** Maximum approval + tool execution wait (default: 300000; 0 = disabled) */
+  toolExecutionTimeoutMs?: number;
+  /** Cooperative cancellation grace period for tools */
+  toolTimeoutGraceMs?: number;
   /** Maximum concurrent read-only tool calls within one step (default: 6; 1 = sequential) */
   maxParallelTools?: number;
   /** Maximum automatic retry attempts for transient LLM errors (default: 3; 0 = disabled) */
@@ -206,12 +222,20 @@ export class AgentLoop {
     turn: { task?: string; turnIndex?: number } = {},
   ): Promise<{ stopReason: StopReason; usage?: TokenUsage }> {
     const { eventBus, sessionId } = this.deps;
-    const maxSteps =
+    // 0 means "no user-configured limit", not "run forever": a non-disableable ceiling
+    // still bounds a misbehaving model or a stale config that predates these guards.
+    const configuredSteps =
       this.deps.maxInnerSteps && this.deps.maxInnerSteps > 0 ? this.deps.maxInnerSteps : 0;
-    const maxToolCalls =
+    const maxSteps =
+      configuredSteps > 0 ? Math.min(configuredSteps, HARD_MAX_INNER_STEPS) : HARD_MAX_INNER_STEPS;
+    const configuredToolCalls =
       this.deps.maxToolCallsPerTurn && this.deps.maxToolCallsPerTurn > 0
         ? this.deps.maxToolCallsPerTurn
         : 0;
+    const maxToolCalls =
+      configuredToolCalls > 0
+        ? Math.min(configuredToolCalls, HARD_MAX_TOOL_CALLS_PER_TURN)
+        : HARD_MAX_TOOL_CALLS_PER_TURN;
     const maxConsecutiveErrors =
       this.deps.maxConsecutiveToolErrors && this.deps.maxConsecutiveToolErrors > 0
         ? this.deps.maxConsecutiveToolErrors
@@ -230,6 +254,14 @@ export class AgentLoop {
     let totalToolCalls = 0;
     let consecutiveToolErrors = 0;
     let stepsCompleted = 0;
+    let consecutiveLengthResponses = 0;
+    let emptyResponseRecoveryUsed = false;
+    const repeatedResults = new Map<string, { count: number; resultHash: string }>();
+    const turnTimeouts = new StreamTimeoutController({
+      parent: signal,
+      turnTimeoutMs: this.deps.turnTimeoutMs,
+      idleTimeoutMs: this.deps.llmIdleTimeoutMs ?? 60_000,
+    });
 
     // Cumulative work log for the resume checkpoint (reset each turn).
     const completedToolCalls: ProgressToolCall[] = [];
@@ -237,435 +269,698 @@ export class AgentLoop {
     let failedToolCalls = 0;
     let pendingToolCalls: ProgressToolCall[] = [];
 
-    for (let step = 0; maxSteps === 0 || step < maxSteps; step++) {
-      stepsCompleted = step + 1;
-      // Pending calls only describe the step that was cut short.
-      pendingToolCalls = [];
-      if (signal.aborted) {
-        return { stopReason: "aborted", usage: aggregateUsage };
-      }
+    try {
+      for (let step = 0; maxSteps === 0 || step < maxSteps; step++) {
+        stepsCompleted = step + 1;
+        // Pending calls only describe the step that was cut short.
+        pendingToolCalls = [];
+        if (signal.aborted) return { stopReason: "aborted", usage: aggregateUsage };
+        if (turnTimeouts.signal.aborted) {
+          return await this.finishInterruptedTurn("turn-timeout", signal, turn, {
+            usage: aggregateUsage,
+            steps: stepsCompleted,
+            executedToolCalls,
+            failedToolCalls,
+            completedToolCalls,
+            pendingToolCalls,
+          });
+        }
 
-      const { provider, providerName, model } = this.deps.getProvider();
-      const request = await this.deps.buildLLMRequest(signal);
-      const messageId = randomUUID();
-
-      eventBus.emit({
-        type: "message_start",
-        sessionId,
-        messageId,
-        role: "assistant",
-        model,
-        provider: providerName,
-        timestamp: new Date().toISOString(),
-      });
-
-      let textAcc = "";
-      let thinkingAcc = "";
-      let thinkingSignature: string | undefined;
-      const toolCalls: ToolCallContentBlock[] = [];
-      let stepUsage: TokenUsage | undefined;
-      let stepStopReason: StopReason = "stop";
-
-      for (let attempt = 0; ; attempt++) {
-        let hasEmittedOutput = false;
+        const { provider, providerName, model } = this.deps.getProvider();
+        let request: LLMRequest;
         try {
-          for await (const ev of provider.stream(request)) {
-            if (signal.aborted) {
-              stepStopReason = "aborted";
-              break;
-            }
+          request = await this.deps.buildLLMRequest(turnTimeouts.signal);
+        } catch (error) {
+          if (!turnTimeouts.signal.aborted) throw error;
+          return await this.finishInterruptedTurn(
+            turnTimeouts.idleTimedOut ? "llm-idle-timeout" : "turn-timeout",
+            signal,
+            turn,
+            {
+              usage: aggregateUsage,
+              steps: stepsCompleted,
+              executedToolCalls,
+              failedToolCalls,
+              completedToolCalls,
+              pendingToolCalls,
+            },
+          );
+        }
+        const messageId = randomUUID();
 
-            switch (ev.type) {
-              case "thinking_delta":
-                hasEmittedOutput = true;
-                thinkingAcc += ev.delta;
-                eventBus.emit({
-                  type: "thinking_delta",
-                  sessionId,
-                  messageId,
-                  delta: ev.delta,
+        eventBus.emit({
+          type: "message_start",
+          sessionId,
+          messageId,
+          role: "assistant",
+          model,
+          provider: providerName,
+          timestamp: new Date().toISOString(),
+        });
+
+        let textAcc = "";
+        let thinkingAcc = "";
+        let thinkingSignature: string | undefined;
+        const toolCalls: ToolCallContentBlock[] = [];
+        let stepUsage: TokenUsage | undefined;
+        let stepStopReason: StopReason = "stop";
+
+        for (let attempt = 0; ; attempt++) {
+          let hasEmittedOutput = false;
+          try {
+            turnTimeouts.startIdle();
+            for await (const ev of withStreamCancellation(
+              provider.stream(request),
+              turnTimeouts.signal,
+            )) {
+              turnTimeouts.resetIdle();
+              if (turnTimeouts.signal.aborted) {
+                if (signal.aborted) {
+                  stepStopReason = "aborted";
+                  break;
+                }
+                const reason = turnTimeouts.idleTimedOut ? "llm-idle-timeout" : "turn-timeout";
+                return await this.finishInterruptedTurn(reason, signal, turn, {
+                  usage: aggregateUsage,
+                  steps: stepsCompleted,
+                  executedToolCalls,
+                  failedToolCalls,
+                  completedToolCalls,
+                  pendingToolCalls,
                 });
-                break;
-              case "thinking_signature":
-                thinkingSignature = ev.signature;
-                break;
-              case "text_delta":
-                hasEmittedOutput = true;
-                textAcc += ev.delta;
-                eventBus.emit({
-                  type: "message_delta",
-                  sessionId,
-                  messageId,
-                  delta: ev.delta,
-                });
-                break;
-              case "tool_call_delta":
-                hasEmittedOutput = true;
-                eventBus.emit({
-                  type: "tool_call_delta",
-                  sessionId,
-                  messageId,
-                  toolCallId: ev.id ?? `call_${ev.index}`,
-                  toolName: ev.name ?? "",
-                  argumentsDelta: ev.argumentsDelta,
-                });
-                break;
-              case "tool_call_complete":
-                hasEmittedOutput = true;
-                toolCalls.push({
-                  type: "tool_call",
-                  id: ev.id,
-                  name: ev.name,
-                  arguments: ev.arguments,
-                });
-                break;
-              case "usage":
-                stepUsage = {
-                  inputTokens: ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0,
-                  outputTokens: ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0,
-                  cacheReadTokens: ev.usage.cacheReadTokens ?? stepUsage?.cacheReadTokens,
-                  cacheWriteTokens: ev.usage.cacheWriteTokens ?? stepUsage?.cacheWriteTokens,
-                  totalTokens:
-                    ev.usage.totalTokens ??
-                    (ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0) +
-                      (ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0),
-                };
-                break;
-              case "done":
-                stepStopReason = ev.stopReason;
-                if (ev.usage) stepUsage = ev.usage;
-                break;
+              }
+
+              switch (ev.type) {
+                case "thinking_delta":
+                  hasEmittedOutput = true;
+                  thinkingAcc += ev.delta;
+                  eventBus.emit({
+                    type: "thinking_delta",
+                    sessionId,
+                    messageId,
+                    delta: ev.delta,
+                  });
+                  break;
+                case "thinking_signature":
+                  thinkingSignature = ev.signature;
+                  break;
+                case "text_delta":
+                  hasEmittedOutput = true;
+                  textAcc += ev.delta;
+                  eventBus.emit({
+                    type: "message_delta",
+                    sessionId,
+                    messageId,
+                    delta: ev.delta,
+                  });
+                  break;
+                case "tool_call_delta":
+                  hasEmittedOutput = true;
+                  eventBus.emit({
+                    type: "tool_call_delta",
+                    sessionId,
+                    messageId,
+                    toolCallId: ev.id ?? `call_${ev.index}`,
+                    toolName: ev.name ?? "",
+                    argumentsDelta: ev.argumentsDelta,
+                  });
+                  break;
+                case "tool_call_complete":
+                  hasEmittedOutput = true;
+                  toolCalls.push({
+                    type: "tool_call",
+                    id: ev.id,
+                    name: ev.name,
+                    arguments: ev.arguments,
+                  });
+                  break;
+                case "usage":
+                  stepUsage = {
+                    inputTokens: ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0,
+                    outputTokens: ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0,
+                    cacheReadTokens: ev.usage.cacheReadTokens ?? stepUsage?.cacheReadTokens,
+                    cacheWriteTokens: ev.usage.cacheWriteTokens ?? stepUsage?.cacheWriteTokens,
+                    totalTokens:
+                      ev.usage.totalTokens ??
+                      (ev.usage.inputTokens ?? stepUsage?.inputTokens ?? 0) +
+                        (ev.usage.outputTokens ?? stepUsage?.outputTokens ?? 0),
+                  };
+                  break;
+                case "done":
+                  stepStopReason = ev.stopReason;
+                  if (ev.usage) stepUsage = ev.usage;
+                  break;
+              }
             }
-          }
-          break;
-        } catch (err) {
-          if (signal.aborted) {
-            stepStopReason = "aborted";
+            turnTimeouts.stopIdle();
             break;
+          } catch (err) {
+            turnTimeouts.stopIdle();
+            if (turnTimeouts.signal.aborted) {
+              if (signal.aborted) {
+                stepStopReason = "aborted";
+                break;
+              }
+              const reason = turnTimeouts.idleTimedOut ? "llm-idle-timeout" : "turn-timeout";
+              return await this.finishInterruptedTurn(reason, signal, turn, {
+                usage: aggregateUsage,
+                steps: stepsCompleted,
+                executedToolCalls,
+                failedToolCalls,
+                completedToolCalls,
+                pendingToolCalls,
+              });
+            }
+
+            const decision = isRetryableLLMError(err);
+            if (!hasEmittedOutput && decision.retryable && attempt < llmMaxRetries) {
+              const nextAttempt = attempt + 1;
+              const delayMs = computeRetryDelayMs(nextAttempt, {
+                baseDelayMs: llmRetryBaseDelayMs,
+                maxDelayMs: llmRetryMaxDelayMs,
+                retryAfterMs: decision.retryAfterMs,
+              });
+              const statusTag = decision.statusCode
+                ? `HTTP ${decision.statusCode}`
+                : "network error";
+              const delayLabel = `${(delayMs / 1000).toFixed(1)}s`;
+              eventBus.emit({
+                type: "info",
+                sessionId,
+                message: `LLM request failed (${statusTag}), retrying in ${delayLabel} (attempt ${nextAttempt}/${llmMaxRetries})...`,
+                timestamp: new Date().toISOString(),
+              });
+              await sleepWithAbort(delayMs, turnTimeouts.signal);
+              if (signal.aborted) {
+                stepStopReason = "aborted";
+                break;
+              }
+              if (turnTimeouts.signal.aborted) {
+                return await this.finishInterruptedTurn(
+                  turnTimeouts.idleTimedOut ? "llm-idle-timeout" : "turn-timeout",
+                  signal,
+                  turn,
+                  {
+                    usage: aggregateUsage,
+                    steps: stepsCompleted,
+                    executedToolCalls,
+                    failedToolCalls,
+                    completedToolCalls,
+                    pendingToolCalls,
+                  },
+                );
+              }
+              continue;
+            }
+
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            eventBus.emit({
+              type: "error",
+              sessionId,
+              error: errorMsg,
+              recoverable: false,
+              timestamp: new Date().toISOString(),
+            });
+            return { stopReason: "error", usage: aggregateUsage };
+          }
+        }
+
+        if (stepUsage) {
+          aggregateUsage = mergeUsage(aggregateUsage, stepUsage);
+        }
+
+        const contentBlocks: ContentBlock[] = [];
+        if (thinkingAcc) {
+          contentBlocks.push({
+            type: "thinking",
+            thinking: thinkingAcc,
+            ...(thinkingSignature ? { signature: thinkingSignature } : {}),
+          });
+        }
+        if (textAcc) {
+          contentBlocks.push({ type: "text", text: textAcc });
+        }
+        for (const tc of toolCalls) {
+          contentBlocks.push(tc);
+        }
+
+        const assistantMessage: AgentMessage = {
+          id: messageId,
+          role: "assistant",
+          content: contentBlocks.length > 0 ? contentBlocks : [{ type: "text", text: "" }],
+          createdAt: new Date().toISOString(),
+          model,
+          provider: providerName,
+          usage: stepUsage,
+          stopReason: stepStopReason,
+        };
+
+        await this.deps.onPersistMessage(assistantMessage);
+        await this.deps.onAfterModelCall?.(assistantMessage);
+
+        eventBus.emit({
+          type: "message_end",
+          sessionId,
+          message: assistantMessage,
+          timestamp: new Date().toISOString(),
+        });
+
+        lastStopReason = stepStopReason;
+
+        if (signal.aborted || stepStopReason === "aborted") {
+          return { stopReason: "aborted", usage: aggregateUsage };
+        }
+        if (stepStopReason === "length") {
+          consecutiveLengthResponses++;
+          if (consecutiveLengthResponses >= 2) {
+            return await this.finishInterruptedTurn("output-truncated", signal, turn, {
+              usage: aggregateUsage,
+              steps: stepsCompleted,
+              executedToolCalls,
+              failedToolCalls,
+              completedToolCalls,
+              pendingToolCalls,
+            });
+          }
+        } else {
+          consecutiveLengthResponses = 0;
+        }
+
+        if (toolCalls.length === 0 && !textAcc.trim()) {
+          if (!emptyResponseRecoveryUsed) {
+            emptyResponseRecoveryUsed = true;
+            await this.deps.onPersistMessage(
+              createUserMessage(
+                randomUUID(),
+                "The previous model response contained no usable answer or tool call. Provide a concise factual answer now; do not start over or invent tool results.",
+                { kind: "empty_response_recovery" },
+              ),
+            );
+            continue;
+          }
+          return await this.finishInterruptedTurn("empty-model-response", signal, turn, {
+            usage: aggregateUsage,
+            steps: stepsCompleted,
+            executedToolCalls,
+            failedToolCalls,
+            completedToolCalls,
+            pendingToolCalls,
+          });
+        }
+
+        // Execute tool calls if the model requested any
+        if (toolCalls.length > 0) {
+          const toolResults: ToolResultContentBlock[] = [];
+          let steeredMidBatch = false;
+          let hitToolCallLimit = false;
+          let hitConsecutiveErrorLimit = false;
+          let repeatedToolResultLimit = false;
+          let skippedCount = 0;
+
+          for (let i = 0; i < toolCalls.length; ) {
+            const tc = toolCalls[i];
+            if (!tc) {
+              i++;
+              continue;
+            }
+
+            if (signal.aborted) {
+              const skippedResult: ToolResultContentBlock = {
+                type: "tool_result",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: "Skipped: execution aborted by user.",
+                isError: true,
+              };
+              toolResults.push(skippedResult);
+              pendingToolCalls.push(toProgressToolCall(tc, undefined, { skipReason: "aborted" }));
+              i++;
+              continue;
+            }
+
+            if (hitToolCallLimit || (maxToolCalls > 0 && totalToolCalls >= maxToolCalls)) {
+              hitToolCallLimit = true;
+              toolResults.push({
+                type: "tool_result",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: `Skipped: reached maximum tool calls per turn (${maxToolCalls}).`,
+                isError: true,
+              });
+              pendingToolCalls.push(
+                toProgressToolCall(tc, undefined, { skipReason: "tool call limit reached" }),
+              );
+              i++;
+              continue;
+            }
+
+            if (repeatedToolResultLimit) {
+              toolResults.push({
+                type: "tool_result",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: `Skipped: this identical read-only call already returned the same result ${this.deps.maxRepeatedToolResults ?? 2} time(s). Use the previous result, change strategy, or report the blocker; do not poll without new information.`,
+                isError: true,
+              });
+              pendingToolCalls.push(
+                toProgressToolCall(tc, undefined, { skipReason: "repeated identical result" }),
+              );
+              i++;
+              continue;
+            }
+
+            if (hitConsecutiveErrorLimit) {
+              toolResults.push({
+                type: "tool_result",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: `Skipped: circuit breaker triggered after ${consecutiveToolErrors} consecutive tool errors.`,
+                isError: true,
+              });
+              pendingToolCalls.push(
+                toProgressToolCall(tc, undefined, { skipReason: "circuit breaker" }),
+              );
+              i++;
+              continue;
+            }
+
+            if (steeredMidBatch) {
+              skippedCount++;
+              toolResults.push({
+                type: "tool_result",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: "Skipped because user sent a mid-turn steering message.",
+                isError: true,
+              });
+              pendingToolCalls.push(
+                toProgressToolCall(tc, undefined, { skipReason: "superseded by steering" }),
+              );
+              i++;
+              continue;
+            }
+
+            // Batch consecutive read-only tool calls for bounded parallel execution
+            if (maxParallelTools > 1 && this.isParallelSafeToolCall(tc)) {
+              let end = i + 1;
+              const remainingBudget =
+                maxToolCalls > 0
+                  ? Math.max(1, maxToolCalls - totalToolCalls)
+                  : toolCalls.length - i;
+              while (end < toolCalls.length && end - i < remainingBudget) {
+                const candidate = toolCalls[end];
+                if (!candidate || !this.isParallelSafeToolCall(candidate)) break;
+                end++;
+              }
+
+              if (end - i > 1) {
+                const batch = toolCalls.slice(i, end);
+                totalToolCalls += batch.length;
+                const batchResults = await this.executeToolsConcurrently(
+                  batch,
+                  turnTimeouts.signal,
+                  maxParallelTools,
+                );
+                for (let b = 0; b < batchResults.length; b++) {
+                  const resultBlock = batchResults[b];
+                  if (!resultBlock) continue;
+                  const batchCall = batch[b];
+                  toolResults.push(resultBlock);
+                  executedToolCalls++;
+                  if (resultBlock.isError) failedToolCalls++;
+                  if (batchCall) {
+                    completedToolCalls.push(toProgressToolCall(batchCall, resultBlock));
+                    if (
+                      !repeatedToolResultLimit &&
+                      !resultBlock.isError &&
+                      this.hasRepeatedReadOnlyResult(batchCall, resultBlock, repeatedResults)
+                    ) {
+                      repeatedToolResultLimit = true;
+                    }
+                  }
+                  if (resultBlock.isError) {
+                    consecutiveToolErrors++;
+                    if (maxConsecutiveErrors > 0 && consecutiveToolErrors >= maxConsecutiveErrors) {
+                      hitConsecutiveErrorLimit = true;
+                    }
+                  } else {
+                    consecutiveToolErrors = 0;
+                  }
+                }
+
+                if (
+                  !hitConsecutiveErrorLimit &&
+                  !repeatedToolResultLimit &&
+                  this.steeringQueue.length > 0 &&
+                  end < toolCalls.length
+                ) {
+                  steeredMidBatch = true;
+                }
+                i = end;
+                continue;
+              }
+            }
+
+            totalToolCalls++;
+            const resultBlock = await this.executeSingleTool(tc, turnTimeouts.signal);
+            toolResults.push(resultBlock);
+            executedToolCalls++;
+            if (resultBlock.isError) failedToolCalls++;
+            completedToolCalls.push(toProgressToolCall(tc, resultBlock));
+            if (
+              !repeatedToolResultLimit &&
+              !resultBlock.isError &&
+              this.hasRepeatedReadOnlyResult(tc, resultBlock, repeatedResults)
+            ) {
+              repeatedToolResultLimit = true;
+            }
+
+            if (resultBlock.isError) {
+              consecutiveToolErrors++;
+              if (maxConsecutiveErrors > 0 && consecutiveToolErrors >= maxConsecutiveErrors) {
+                hitConsecutiveErrorLimit = true;
+              }
+            } else {
+              consecutiveToolErrors = 0;
+              // A successful mutation means earlier read results may legitimately be stale.
+              if (!this.isParallelSafeToolCall(tc)) repeatedResults.clear();
+            }
+
+            // Pi-style mid-turn steering check after each tool execution
+            if (
+              !hitConsecutiveErrorLimit &&
+              !repeatedToolResultLimit &&
+              this.steeringQueue.length > 0 &&
+              i < toolCalls.length - 1
+            ) {
+              steeredMidBatch = true;
+            }
+            i++;
           }
 
-          const decision = isRetryableLLMError(err);
-          if (!hasEmittedOutput && decision.retryable && attempt < llmMaxRetries) {
-            const nextAttempt = attempt + 1;
-            const delayMs = computeRetryDelayMs(nextAttempt, {
-              baseDelayMs: llmRetryBaseDelayMs,
-              maxDelayMs: llmRetryMaxDelayMs,
-              retryAfterMs: decision.retryAfterMs,
+          const toolMessage: AgentMessage = {
+            id: randomUUID(),
+            role: "tool",
+            content: toolResults,
+            createdAt: new Date().toISOString(),
+          };
+          await this.deps.onPersistMessage(toolMessage);
+
+          if (turnTimeouts.signal.aborted && !signal.aborted) {
+            return await this.finishInterruptedTurn("turn-timeout", signal, turn, {
+              usage: aggregateUsage,
+              steps: stepsCompleted,
+              executedToolCalls,
+              failedToolCalls,
+              completedToolCalls,
+              pendingToolCalls,
             });
-            const statusTag = decision.statusCode ? `HTTP ${decision.statusCode}` : "network error";
-            const delayLabel = `${(delayMs / 1000).toFixed(1)}s`;
+          }
+
+          if (repeatedToolResultLimit) {
+            return await this.finishInterruptedTurn("repeated-tool-results", signal, turn, {
+              usage: aggregateUsage,
+              steps: stepsCompleted,
+              executedToolCalls,
+              failedToolCalls,
+              completedToolCalls,
+              pendingToolCalls,
+            });
+          }
+
+          if (hitToolCallLimit) {
             eventBus.emit({
               type: "info",
               sessionId,
-              message: `LLM request failed (${statusTag}), retrying in ${delayLabel} (attempt ${nextAttempt}/${llmMaxRetries})...`,
+              message: `Reached maximum tool calls per turn (${maxToolCalls}). Stopping turn.`,
               timestamp: new Date().toISOString(),
             });
-            await sleepWithAbort(delayMs, signal);
-            if (signal.aborted) {
-              stepStopReason = "aborted";
-              break;
-            }
-            continue;
-          }
-
-          const errorMsg = err instanceof Error ? err.message : String(err);
-          eventBus.emit({
-            type: "error",
-            sessionId,
-            error: errorMsg,
-            recoverable: false,
-            timestamp: new Date().toISOString(),
-          });
-          return { stopReason: "error", usage: aggregateUsage };
-        }
-      }
-
-      if (stepUsage) {
-        aggregateUsage = mergeUsage(aggregateUsage, stepUsage);
-      }
-
-      const contentBlocks: ContentBlock[] = [];
-      if (thinkingAcc) {
-        contentBlocks.push({
-          type: "thinking",
-          thinking: thinkingAcc,
-          ...(thinkingSignature ? { signature: thinkingSignature } : {}),
-        });
-      }
-      if (textAcc) {
-        contentBlocks.push({ type: "text", text: textAcc });
-      }
-      for (const tc of toolCalls) {
-        contentBlocks.push(tc);
-      }
-
-      const assistantMessage: AgentMessage = {
-        id: messageId,
-        role: "assistant",
-        content: contentBlocks.length > 0 ? contentBlocks : [{ type: "text", text: "" }],
-        createdAt: new Date().toISOString(),
-        model,
-        provider: providerName,
-        usage: stepUsage,
-        stopReason: stepStopReason,
-      };
-
-      await this.deps.onPersistMessage(assistantMessage);
-      await this.deps.onAfterModelCall?.(assistantMessage);
-
-      eventBus.emit({
-        type: "message_end",
-        sessionId,
-        message: assistantMessage,
-        timestamp: new Date().toISOString(),
-      });
-
-      lastStopReason = stepStopReason;
-
-      if (signal.aborted || stepStopReason === "aborted") {
-        return { stopReason: "aborted", usage: aggregateUsage };
-      }
-
-      // Execute tool calls if the model requested any
-      if (toolCalls.length > 0) {
-        const toolResults: ToolResultContentBlock[] = [];
-        let steeredMidBatch = false;
-        let hitToolCallLimit = false;
-        let hitConsecutiveErrorLimit = false;
-        let skippedCount = 0;
-
-        for (let i = 0; i < toolCalls.length; ) {
-          const tc = toolCalls[i];
-          if (!tc) {
-            i++;
-            continue;
-          }
-
-          if (signal.aborted) {
-            const skippedResult: ToolResultContentBlock = {
-              type: "tool_result",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: "Skipped: execution aborted by user.",
-              isError: true,
-            };
-            toolResults.push(skippedResult);
-            pendingToolCalls.push(toProgressToolCall(tc, undefined, { skipReason: "aborted" }));
-            i++;
-            continue;
-          }
-
-          if (hitToolCallLimit || (maxToolCalls > 0 && totalToolCalls >= maxToolCalls)) {
-            hitToolCallLimit = true;
-            toolResults.push({
-              type: "tool_result",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: `Skipped: reached maximum tool calls per turn (${maxToolCalls}).`,
-              isError: true,
+            await this.persistProgressCheckpoint({
+              reason: "max-tool-calls",
+              limit: maxToolCalls,
+              task: turn.task ?? "",
+              turnIndex: turn.turnIndex,
+              steps: stepsCompleted,
+              toolCalls: executedToolCalls,
+              toolErrors: failedToolCalls,
+              completed: completedToolCalls,
+              pending: pendingToolCalls,
             });
-            pendingToolCalls.push(
-              toProgressToolCall(tc, undefined, { skipReason: "tool call limit reached" }),
-            );
-            i++;
-            continue;
+            return { stopReason: "length", usage: aggregateUsage };
           }
 
           if (hitConsecutiveErrorLimit) {
-            toolResults.push({
-              type: "tool_result",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: `Skipped: circuit breaker triggered after ${consecutiveToolErrors} consecutive tool errors.`,
-              isError: true,
+            eventBus.emit({
+              type: "info",
+              sessionId,
+              message: `Circuit breaker triggered: ${consecutiveToolErrors} consecutive tool errors. Stopping turn.`,
+              timestamp: new Date().toISOString(),
             });
-            pendingToolCalls.push(
-              toProgressToolCall(tc, undefined, { skipReason: "circuit breaker" }),
-            );
-            i++;
-            continue;
-          }
-
-          if (steeredMidBatch) {
-            skippedCount++;
-            toolResults.push({
-              type: "tool_result",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: "Skipped because user sent a mid-turn steering message.",
-              isError: true,
+            await this.persistProgressCheckpoint({
+              reason: "tool-error-circuit-breaker",
+              limit: maxConsecutiveErrors,
+              task: turn.task ?? "",
+              turnIndex: turn.turnIndex,
+              steps: stepsCompleted,
+              toolCalls: executedToolCalls,
+              toolErrors: failedToolCalls,
+              completed: completedToolCalls,
+              pending: pendingToolCalls,
             });
-            pendingToolCalls.push(
-              toProgressToolCall(tc, undefined, { skipReason: "superseded by steering" }),
-            );
-            i++;
-            continue;
+            return { stopReason: "error", usage: aggregateUsage };
           }
 
-          // Batch consecutive read-only tool calls for bounded parallel execution
-          if (maxParallelTools > 1 && this.isParallelSafeToolCall(tc)) {
-            let end = i + 1;
-            const remainingBudget =
-              maxToolCalls > 0 ? Math.max(1, maxToolCalls - totalToolCalls) : toolCalls.length - i;
-            while (end < toolCalls.length && end - i < remainingBudget) {
-              const candidate = toolCalls[end];
-              if (!candidate || !this.isParallelSafeToolCall(candidate)) break;
-              end++;
-            }
-
-            if (end - i > 1) {
-              const batch = toolCalls.slice(i, end);
-              totalToolCalls += batch.length;
-              const batchResults = await this.executeToolsConcurrently(
-                batch,
-                signal,
-                maxParallelTools,
-              );
-              for (let b = 0; b < batchResults.length; b++) {
-                const resultBlock = batchResults[b];
-                if (!resultBlock) continue;
-                const batchCall = batch[b];
-                toolResults.push(resultBlock);
-                executedToolCalls++;
-                if (resultBlock.isError) failedToolCalls++;
-                if (batchCall) completedToolCalls.push(toProgressToolCall(batchCall, resultBlock));
-                if (resultBlock.isError) {
-                  consecutiveToolErrors++;
-                  if (maxConsecutiveErrors > 0 && consecutiveToolErrors >= maxConsecutiveErrors) {
-                    hitConsecutiveErrorLimit = true;
-                  }
-                } else {
-                  consecutiveToolErrors = 0;
-                }
-              }
-
-              if (
-                !hitConsecutiveErrorLimit &&
-                this.steeringQueue.length > 0 &&
-                end < toolCalls.length
-              ) {
-                steeredMidBatch = true;
-              }
-              i = end;
-              continue;
-            }
+          // Drain any steering messages that arrived during tool execution
+          if (this.steeringQueue.length > 0) {
+            repeatedResults.clear();
+            await this.injectSteeringMessages(skippedCount);
           }
 
-          totalToolCalls++;
-          const resultBlock = await this.executeSingleTool(tc, signal);
-          toolResults.push(resultBlock);
-          executedToolCalls++;
-          if (resultBlock.isError) failedToolCalls++;
-          completedToolCalls.push(toProgressToolCall(tc, resultBlock));
-
-          if (resultBlock.isError) {
-            consecutiveToolErrors++;
-            if (maxConsecutiveErrors > 0 && consecutiveToolErrors >= maxConsecutiveErrors) {
-              hitConsecutiveErrorLimit = true;
-            }
-          } else {
-            consecutiveToolErrors = 0;
-          }
-
-          // Pi-style mid-turn steering check after each tool execution
-          if (
-            !hitConsecutiveErrorLimit &&
-            this.steeringQueue.length > 0 &&
-            i < toolCalls.length - 1
-          ) {
-            steeredMidBatch = true;
-          }
-          i++;
+          // Loop back to LLM with tool results (and optional steering message)
+          continue;
         }
 
-        const toolMessage: AgentMessage = {
-          id: randomUUID(),
-          role: "tool",
-          content: toolResults,
-          createdAt: new Date().toISOString(),
-        };
-        await this.deps.onPersistMessage(toolMessage);
-
-        if (hitToolCallLimit) {
-          eventBus.emit({
-            type: "info",
-            sessionId,
-            message: `Reached maximum tool calls per turn (${maxToolCalls}). Stopping turn.`,
-            timestamp: new Date().toISOString(),
-          });
-          await this.persistProgressCheckpoint({
-            reason: "max-tool-calls",
-            limit: maxToolCalls,
-            task: turn.task ?? "",
-            turnIndex: turn.turnIndex,
-            steps: stepsCompleted,
-            toolCalls: executedToolCalls,
-            toolErrors: failedToolCalls,
-            completed: completedToolCalls,
-            pending: pendingToolCalls,
-          });
-          return { stopReason: "length", usage: aggregateUsage };
-        }
-
-        if (hitConsecutiveErrorLimit) {
-          eventBus.emit({
-            type: "info",
-            sessionId,
-            message: `Circuit breaker triggered: ${consecutiveToolErrors} consecutive tool errors. Stopping turn.`,
-            timestamp: new Date().toISOString(),
-          });
-          await this.persistProgressCheckpoint({
-            reason: "tool-error-circuit-breaker",
-            limit: maxConsecutiveErrors,
-            task: turn.task ?? "",
-            turnIndex: turn.turnIndex,
-            steps: stepsCompleted,
-            toolCalls: executedToolCalls,
-            toolErrors: failedToolCalls,
-            completed: completedToolCalls,
-            pending: pendingToolCalls,
-          });
-          return { stopReason: "error", usage: aggregateUsage };
-        }
-
-        // Drain any steering messages that arrived during tool execution
+        // No tool calls: check if steering arrived during final assistant response
         if (this.steeringQueue.length > 0) {
-          await this.injectSteeringMessages(skippedCount);
+          repeatedResults.clear();
+          await this.injectSteeringMessages(0);
+          continue;
         }
 
-        // Loop back to LLM with tool results (and optional steering message)
-        continue;
+        // Normal completion of inner loop
+        return { stopReason: lastStopReason, usage: aggregateUsage };
       }
 
-      // No tool calls: check if steering arrived during final assistant response
-      if (this.steeringQueue.length > 0) {
-        await this.injectSteeringMessages(0);
-        continue;
+      // Safety cap reached
+      eventBus.emit({
+        type: "info",
+        sessionId,
+        message: `Reached maximum inner loop steps (${maxSteps}). Stopping turn.`,
+        timestamp: new Date().toISOString(),
+      });
+      await this.persistProgressCheckpoint({
+        reason: "max-inner-steps",
+        limit: maxSteps,
+        task: turn.task ?? "",
+        turnIndex: turn.turnIndex,
+        steps: stepsCompleted,
+        toolCalls: executedToolCalls,
+        toolErrors: failedToolCalls,
+        completed: completedToolCalls,
+        pending: pendingToolCalls,
+      });
+      return { stopReason: "length", usage: aggregateUsage };
+    } catch (error) {
+      if (signal.aborted) return { stopReason: "aborted", usage: aggregateUsage };
+      if (turnTimeouts.signal.aborted) {
+        return await this.finishInterruptedTurn(
+          turnTimeouts.idleTimedOut ? "llm-idle-timeout" : "turn-timeout",
+          signal,
+          turn,
+          {
+            usage: aggregateUsage,
+            steps: stepsCompleted,
+            executedToolCalls,
+            failedToolCalls,
+            completedToolCalls,
+            pendingToolCalls,
+          },
+        );
       }
-
-      // Normal completion of inner loop
-      return { stopReason: lastStopReason, usage: aggregateUsage };
+      throw error;
+    } finally {
+      turnTimeouts.dispose();
     }
+  }
 
-    // Safety cap reached
-    eventBus.emit({
+  private async finishInterruptedTurn(
+    reason: ProgressCheckpointReason,
+    signal: AbortSignal,
+    turn: { task?: string; turnIndex?: number },
+    progress: {
+      usage?: TokenUsage;
+      steps: number;
+      executedToolCalls: number;
+      failedToolCalls: number;
+      completedToolCalls: ProgressToolCall[];
+      pendingToolCalls: ProgressToolCall[];
+    },
+  ): Promise<{ stopReason: StopReason; usage?: TokenUsage }> {
+    if (progress.steps === 0 && progress.pendingToolCalls.length === 0) progress.steps = 1;
+    this.deps.eventBus.emit({
       type: "info",
-      sessionId,
-      message: `Reached maximum inner loop steps (${maxSteps}). Stopping turn.`,
+      sessionId: this.deps.sessionId,
+      message: `Stopping turn: ${reason}. Returning the best available partial result.`,
       timestamp: new Date().toISOString(),
     });
+    const limit =
+      reason === "turn-timeout"
+        ? (this.deps.turnTimeoutMs ?? 0)
+        : reason === "llm-idle-timeout"
+          ? (this.deps.llmIdleTimeoutMs ?? 60_000)
+          : reason === "repeated-tool-results"
+            ? (this.deps.maxRepeatedToolResults ?? 2)
+            : reason === "output-truncated"
+              ? 2
+              : 0;
     await this.persistProgressCheckpoint({
-      reason: "max-inner-steps",
-      limit: maxSteps,
+      reason,
+      limit,
       task: turn.task ?? "",
       turnIndex: turn.turnIndex,
-      steps: stepsCompleted,
-      toolCalls: executedToolCalls,
-      toolErrors: failedToolCalls,
-      completed: completedToolCalls,
-      pending: pendingToolCalls,
+      steps: progress.steps,
+      toolCalls: progress.executedToolCalls,
+      toolErrors: progress.failedToolCalls,
+      completed: progress.completedToolCalls,
+      pending: progress.pendingToolCalls,
     });
-    return { stopReason: "length", usage: aggregateUsage };
+    return {
+      stopReason: signal.aborted
+        ? "aborted"
+        : reason === "empty-model-response"
+          ? "error"
+          : "length",
+      usage: progress.usage,
+    };
+  }
+
+  private hasRepeatedReadOnlyResult(
+    call: ToolCallContentBlock,
+    result: ToolResultContentBlock,
+    history: Map<string, { count: number; resultHash: string }>,
+  ): boolean {
+    if (!this.isParallelSafeToolCall(call)) return false;
+    const max = this.deps.maxRepeatedToolResults ?? 2;
+    if (max <= 0) return false;
+    const key = stableCallFingerprint(call.name, call.arguments);
+    const resultHash = stableSerialize(result.content);
+    const previous = history.get(key);
+    if (previous?.resultHash === resultHash) {
+      previous.count++;
+      return previous.count >= max;
+    }
+    history.set(key, { count: 1, resultHash });
+    return false;
   }
 
   /**
@@ -763,6 +1058,35 @@ export class AgentLoop {
     tc: ToolCallContentBlock,
     signal: AbortSignal,
   ): Promise<ToolResultContentBlock> {
+    const startedAt = Date.now();
+    try {
+      return await this.executeSingleToolBounded(tc, signal);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const failed: ToolResultContentBlock = {
+        type: "tool_result",
+        toolCallId: tc.id,
+        toolName: tc.name,
+        content: message,
+        isError: true,
+      };
+      this.deps.eventBus.emit({
+        type: "tool_end",
+        sessionId: this.deps.sessionId,
+        toolCallId: tc.id,
+        toolName: tc.name,
+        result: failed,
+        durationMs: Date.now() - startedAt,
+        timestamp: new Date().toISOString(),
+      });
+      return failed;
+    }
+  }
+
+  private async executeSingleToolBounded(
+    tc: ToolCallContentBlock,
+    signal: AbortSignal,
+  ): Promise<ToolResultContentBlock> {
     const { eventBus, sessionId, workspaceId, toolRegistry } = this.deps;
     const toolDef = toolRegistry.get(tc.name);
     const category = toolDef?.category ?? "custom";
@@ -786,55 +1110,65 @@ export class AgentLoop {
       timestamp: new Date().toISOString(),
     });
 
-    let effectiveArgs = tc.arguments;
-    let allowOutsideWorkspace = false;
-    if (this.deps.onBeforeToolCall) {
-      const check = await this.deps.onBeforeToolCall(approvalReq);
-      if (check.modifiedArgs) {
-        effectiveArgs = check.modifiedArgs;
-      }
-      if (check.allowOutsideWorkspace) {
-        allowOutsideWorkspace = true;
-      }
-      if (!check.allowed) {
-        const denied: ToolResultContentBlock = {
-          type: "tool_result",
-          toolCallId: tc.id,
-          toolName: tc.name,
-          content: `Tool execution denied: ${check.reason ?? "permission policy"}`,
-          isError: true,
-        };
-        eventBus.emit({
-          type: "tool_end",
-          sessionId,
-          toolCallId: tc.id,
-          toolName: tc.name,
-          result: denied,
-          durationMs: Date.now() - startedAt,
-          timestamp: new Date().toISOString(),
-        });
-        return denied;
-      }
-    }
+    let effectiveArgs: Record<string, unknown> = tc.arguments;
+    const rawResult = await runToolWithTimeout(
+      async (toolSignal) => {
+        let allowOutsideWorkspace = false;
+        if (this.deps.onBeforeToolCall) {
+          const check = await this.deps.onBeforeToolCall(approvalReq);
+          if (check.modifiedArgs) {
+            effectiveArgs = check.modifiedArgs;
+          }
+          if (check.allowOutsideWorkspace) {
+            allowOutsideWorkspace = true;
+          }
+          if (!check.allowed) {
+            const denied: ToolResultContentBlock = {
+              type: "tool_result",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: `Tool execution denied: ${check.reason ?? "permission policy"}`,
+              isError: true,
+            };
+            eventBus.emit({
+              type: "tool_end",
+              sessionId,
+              toolCallId: tc.id,
+              toolName: tc.name,
+              result: denied,
+              durationMs: Date.now() - startedAt,
+              timestamp: new Date().toISOString(),
+            });
+            return denied;
+          }
+        }
 
-    const rawResult = await toolRegistry.execute(tc.name, effectiveArgs, {
-      sessionId,
-      workspaceId,
-      workspaceRoot: this.deps.workspaceRoot,
-      scratchDir: this.deps.scratchDir,
-      signal,
-      allowOutsideWorkspace,
-      allowedExternalPaths: this.deps.getAllowedExternalPaths?.(),
-      emitUpdate: (chunk) => {
-        eventBus.emit({
-          type: "tool_update",
+        return await toolRegistry.execute(tc.name, effectiveArgs, {
           sessionId,
-          toolCallId: tc.id,
-          toolName: tc.name,
-          chunk,
+          workspaceId,
+          workspaceRoot: this.deps.workspaceRoot,
+          scratchDir: this.deps.scratchDir,
+          signal: toolSignal,
+          allowOutsideWorkspace,
+          allowedExternalPaths: this.deps.getAllowedExternalPaths?.(),
+          emitUpdate: (chunk) => {
+            eventBus.emit({
+              type: "tool_update",
+              sessionId,
+              toolCallId: tc.id,
+              toolName: tc.name,
+              chunk,
+            });
+          },
         });
       },
-    });
+      {
+        parent: signal,
+        timeoutMs: this.deps.toolExecutionTimeoutMs ?? 300_000,
+        graceMs: this.deps.toolTimeoutGraceMs,
+        toolName: tc.name,
+      },
+    );
 
     const guarded = guardToolOutput(rawResult.content, {
       maxBytes: this.deps.toolOutputMaxBytes,
@@ -873,6 +1207,21 @@ export class AgentLoop {
 
     return finalBlock;
   }
+}
+
+function stableCallFingerprint(name: string, args: Record<string, unknown>): string {
+  return `${name}:${stableSerialize(args)}`;
+}
+
+/** Deterministic arguments prevent property-order changes from evading repeat detection. */
+function stableSerialize(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? String(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableSerialize(item)).join(",")}]`;
+  return `{${Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, item]) => `${JSON.stringify(key)}:${stableSerialize(item)}`)
+    .join(",")}}`;
 }
 
 function mergeUsage(prev: TokenUsage | undefined, next: TokenUsage): TokenUsage {

@@ -21,6 +21,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
   - **Inner Loop**: streams LLM responses, executes tools with output guarding and permission hooks, and supports **mid-turn steering** (`!steer <msg>` or typing while running) that skips pending tools cleanly and redirects the model immediately.
   - **Procedural + declarative memory**: `skill_write` / `skill_delete` let the agent author reusable `SKILL.md` procedures (workspace or global scope) that future sessions load via `skill_load` — distinct from `memory_save`, which stores facts. `skill_write` is a `category: "write"` tool, so it goes through approval and diff preview, and a global-scope write is correctly routed through the outside-workspace policy.
   - **Resumable limit interruptions**: when `maxInnerSteps`, `maxToolCallsPerTurn`, or the tool-error circuit breaker cuts a turn short, a plain-language **progress checkpoint** is written into the session before the loop returns — what was already done, what is still pending, and why it stopped. The next turn therefore resumes instead of redoing finished work or silently dropping the rest (disable with `context.progressCheckpoint: false`).
+  - **Bounded autonomous turns**: default step/tool budgets are finite, and non-disableable safety ceilings still apply when a stored config says `0`. Each turn also has a wall-clock deadline, each model stream has an idle timeout, and each tool/approval has a watchdog. Identical successful read-only calls, repeated empty responses, and repeated output truncation stop with a checkpoint instead of looping.
 - **Multi-Provider LLM Layer** (`src/llm/`):
   - Lightweight native `fetch` + SSE streaming adapters with zero heavy SDK bloat:
     - `openai-compat`: OpenAI Chat Completions (`/v1/chat/completions`) and all compatible services (DeepSeek, OpenRouter, Ollama, vLLM, Qwen, Moonshot, etc.).
@@ -138,6 +139,12 @@ pnpm build:desktop
   "frontend": "tui",
   "locale": "en",
   "permissionMode": "default",
+  "maxInnerSteps": 40,
+  "maxToolCallsPerTurn": 100,
+  "maxRepeatedToolResults": 2,
+  "turnTimeoutMs": 1200000,
+  "llmIdleTimeoutMs": 60000,
+  "toolExecutionTimeoutMs": 300000,
   "subAgents": {
     "defaultModel": "gpt-4o-mini",
     "defaultThinkingLevel": "low",
@@ -200,6 +207,8 @@ pnpm build:desktop
 ```
 
 `sandbox.mode: "auto"` picks the cheapest enforced boundary available: `mxc` on Windows (when `@microsoft/mxc-sdk` is installed), `bwrap` on Linux, seatbelt on macOS, and `docker` as a last resort.
+
+`maxInnerSteps` / `maxToolCallsPerTurn` accept `0` to disable the *user-configured* limit, but the agent loop still enforces absolute ceilings (200 LLM steps and 500 tool calls per turn) plus the configured wall-clock and request/tool timeouts.
 
 `trace.includeText` defaults to `false`: traces keep chunk/char counts and a SHA-256 prefix instead of the streamed text, so they stay small and safe to keep around. Set it to `true` (with `trace.redact` still on) when you need the actual model output for replay debugging.
 

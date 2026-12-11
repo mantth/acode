@@ -168,7 +168,7 @@ export const SubAgentsConfigSchema = z.object({
   /** Default inner loop step limit for spawned sub-agents (0 = unlimited) */
   defaultMaxInnerSteps: z.number().int().min(0).max(200).default(15),
   /** Default total tool call limit per sub-agent turn (0 = unlimited) */
-  defaultMaxToolCallsPerTurn: z.number().int().min(0).max(500).default(0),
+  defaultMaxToolCallsPerTurn: z.number().int().min(0).max(500).default(50),
 });
 export type SubAgentsConfig = z.infer<typeof SubAgentsConfigSchema>;
 
@@ -341,12 +341,22 @@ export const AgentConfigSchema = z.object({
   frontend: z.string().default("tui"),
   locale: LocaleSchema.default("en"),
   permissionMode: PermissionModeSchema.default("default"),
-  /** Maximum LLM steps per inner loop turn (0 or omitted = unlimited) */
-  maxInnerSteps: z.number().int().min(0).default(0),
-  /** Maximum individual tool executions per turn (0 or omitted = unlimited) */
-  maxToolCallsPerTurn: z.number().int().min(0).default(0),
+  /** Maximum LLM steps per inner loop turn (0 = no user limit; absolute safety ceiling still applies) */
+  maxInnerSteps: z.number().int().min(0).default(40),
+  /** Maximum individual tool executions per turn (0 = no user limit; absolute safety ceiling still applies) */
+  maxToolCallsPerTurn: z.number().int().min(0).default(100),
   /** Circuit breaker: stop turn after N consecutive failed tool executions (0 = disabled) */
   maxConsecutiveToolErrors: z.number().int().min(0).default(5),
+  /** Stop an unchanged read-only call + result after this many executions (0 = disabled) */
+  maxRepeatedToolResults: z.number().int().min(0).default(2),
+  /** Maximum wall-clock time for one inner turn (0 = disabled) */
+  turnTimeoutMs: z.number().int().min(0).default(1_200_000),
+  /** Abort an LLM stream after this long without a provider event (0 = disabled) */
+  llmIdleTimeoutMs: z.number().int().min(0).default(60_000),
+  /** Maximum wait for a tool/approval before aborting it (0 = disabled) */
+  toolExecutionTimeoutMs: z.number().int().min(0).default(300_000),
+  /** Grace period for an aborted tool to finish before returning a timeout result */
+  toolTimeoutGraceMs: z.number().int().min(0).default(2_000),
   /** Maximum concurrent read-only tool calls within a single assistant turn (1 = sequential) */
   maxParallelTools: z.number().int().min(1).max(32).default(6),
   /** Automatic retry & exponential backoff policy for transient LLM errors */
@@ -422,7 +432,7 @@ export const AgentConfigSchema = z.object({
     maxConcurrent: 4,
     roles: {},
     defaultMaxInnerSteps: 15,
-    defaultMaxToolCallsPerTurn: 0,
+    defaultMaxToolCallsPerTurn: 50,
   }),
   skills: SkillsConfigSchema.default({
     enabled: true,

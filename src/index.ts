@@ -69,7 +69,12 @@ export {
   evaluateTokenBudget,
   type TokenBudgetSummary,
 } from "./context/token-budget.js";
-export { AgentLoop, type AgentLoopDependencies } from "./core/agent-loop.js";
+export {
+  AgentLoop,
+  type AgentLoopDependencies,
+  HARD_MAX_INNER_STEPS,
+  HARD_MAX_TOOL_CALLS_PER_TURN,
+} from "./core/agent-loop.js";
 export {
   analyzeBashCommand,
   type BashCommandAnalysis,
@@ -177,6 +182,14 @@ export {
   type SubAgentRunOptions,
   type SubAgentRunResult,
 } from "./core/subagent.js";
+export {
+  isTimeoutError,
+  type RunToolOptions,
+  runToolWithTimeout,
+  StreamTimeoutController,
+  type StreamTimeoutOptions,
+  TimeoutError,
+} from "./core/timeouts.js";
 export {
   type ToolApprovalHandler,
   type ToolAuthorizationResult,
