@@ -152,6 +152,8 @@ export interface GuiMessages {
     streaming: string;
     thinkingStreaming: string;
     thoughtProcess: string;
+    msgTimestamp: (time: string) => string;
+    agentWorking: string;
     toolTruncated: string;
     toolRunning: string;
     toolError: string;
@@ -458,6 +460,8 @@ const EN_MESSAGES: GuiMessages = {
     streaming: "streaming",
     thinkingStreaming: "Thinking...",
     thoughtProcess: "Thought process",
+    msgTimestamp: (time) => time,
+    agentWorking: "Working",
     toolTruncated: "truncated",
     toolRunning: "running",
     toolError: "error",
@@ -781,6 +785,8 @@ const ZH_MESSAGES: GuiMessages = {
     streaming: "输出中",
     thinkingStreaming: "思考中...",
     thoughtProcess: "思考过程",
+    msgTimestamp: (time) => time,
+    agentWorking: "正在工作",
     toolTruncated: "已截断",
     toolRunning: "运行中",
     toolError: "失败",

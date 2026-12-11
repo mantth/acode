@@ -241,6 +241,20 @@ const MAX_FILE_PREVIEW_BYTES = 512 * 1024;
 const MAX_TERMINAL_OUTPUT_CHARS = 256 * 1024;
 const IGNORED_TREE_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
 
+/**
+ * A message counts toward GUI history paging only when it renders something
+ * visible in the transcript: user turns, or assistant turns with real text
+ * (thinking blocks are collapsed by default and tool_call-only steps are
+ * folded into the collapsed tool group, so they must not consume page budget).
+ * Tool-role result messages are attached to their calls and never rendered
+ * directly, so they are skipped entirely.
+ */
+function hasVisibleConversationContent(msg: AgentMessage): boolean {
+  if (msg.role === "user") return true;
+  if (msg.role !== "assistant") return false;
+  return msg.content.some((b) => b.type === "text" && b.text.trim().length > 0);
+}
+
 function resolveDefaultStaticDir(): string {
   const here = fileURLToPath(new URL(".", import.meta.url));
   const candidates = [
@@ -1449,8 +1463,19 @@ export class GuiServer {
     }
 
     const allMessages = controller.getBranchMessages?.() ?? controller.getActiveMessages();
-    const initialStart = Math.max(0, allMessages.length - INITIAL_HISTORY_LIMIT);
-    const messages = allMessages.slice(initialStart);
+    // Initial window pages by visible conversation turns (see
+    // hasVisibleConversationContent) so collapsed tool/thinking traffic does
+    // not crowd out readable history.
+    let initialEnd = allMessages.length;
+    let visibleSeen = 0;
+    while (initialEnd > 0 && visibleSeen < INITIAL_HISTORY_LIMIT) {
+      initialEnd--;
+      const candidate = allMessages[initialEnd];
+      if (candidate && hasVisibleConversationContent(candidate)) {
+        visibleSeen++;
+      }
+    }
+    const messages = allMessages.slice(initialEnd);
 
     return {
       workspaceReady: true,
@@ -1462,7 +1487,7 @@ export class GuiServer {
       locale: controller.getLocale(),
       messages,
       totalMessages: allMessages.length,
-      hasMoreHistory: initialStart > 0,
+      hasMoreHistory: initialEnd > 0,
       sessions: controller.listSessions(50),
       subagents: controller.listSubAgents(30),
       thinkingLevel: controller.getThinkingLevel(),
@@ -1824,14 +1849,29 @@ export class GuiServer {
       const slot = await this.resolveTargetSlot(sessionId);
       const allMessages =
         slot.controller.getBranchMessages?.() ?? slot.controller.getActiveMessages();
-      let endIndex = allMessages.length;
+      // Page by visible conversation turns only (see hasVisibleConversationContent):
+      // tool/thinking-only messages render collapsed and must not consume the
+      // page budget, otherwise the user has to click "load older" repeatedly
+      // while seeing almost no new content.
+      const visibleIds = new Set(
+        allMessages.filter(hasVisibleConversationContent).map((m) => m.id),
+      );
+      // `beforeId` is the oldest message currently in the UI (any role).
+      // The next page contains `limit` visible turns older than that point,
+      // plus every tool/thinking-only message interleaved between them so the
+      // collapsed tool groups stay attached to their surrounding turns.
+      let boundaryIdx = 0;
       if (beforeId) {
         const found = allMessages.findIndex((m) => m.id === beforeId);
-        if (found >= 0) {
-          endIndex = found;
-        }
+        if (found >= 0) boundaryIdx = found;
       }
-      const startIndex = Math.max(0, endIndex - limit);
+      let visibleBudget = limit;
+      let startIndex = boundaryIdx;
+      while (startIndex > 0 && visibleBudget > 0) {
+        startIndex--;
+        if (visibleIds.has(allMessages[startIndex]?.id ?? "")) visibleBudget--;
+      }
+      const endIndex = boundaryIdx;
       const messages = allMessages.slice(startIndex, endIndex);
       sendJson(res, 200, {
         messages,

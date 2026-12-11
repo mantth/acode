@@ -71,7 +71,11 @@ function ThinkingBlock({
   streamingLabel: string;
   doneLabel: string;
 }) {
-  const [open, setOpen] = useState(Boolean(streaming));
+  // Thinking is always collapsed by default — including while it is actively
+  // streaming. The user opts in per block by clicking the trigger. Keep this
+  // as pure local state (no effects), so there is no post-render open/close
+  // churn and the first painted frame is always the correct collapsed layout.
+  const [open, setOpen] = useState(false);
 
   return (
     <div className="thinking-box">
@@ -79,6 +83,7 @@ function ThinkingBlock({
         {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         <SparkleIcon size={13} />
         <span>{streaming ? streamingLabel : doneLabel}</span>
+        {streaming && <RefreshIcon size={12} className="spin-icon thinking-stream-spin" />}
       </button>
       {open && <div className="thinking-content">{text}</div>}
     </div>
@@ -143,6 +148,12 @@ function ToolExecutionCard({
   );
 }
 
+function formatMsgTime(createdAt: string, format: (time: string) => string): string {
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return format(date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+}
+
 function hasToolCalls(msg: AgentMessage): boolean {
   return msg.role === "assistant" && msg.content.some((b) => b.type === "tool_call");
 }
@@ -152,7 +163,6 @@ const LIVE_TOOL_COLLAPSE_THRESHOLD = 3;
 
 type ProcessTimelineItem =
   | { kind: "thinking"; key: string; text: string }
-  | { kind: "text"; key: string; text: string }
   | { kind: "tool_call"; key: string; call: ToolCallContentBlock };
 
 function ToolProcessGroup({
@@ -175,6 +185,19 @@ function ToolProcessGroup({
   const prevCollapsedRef = useRef(collapsedByDefault);
   const t = uiMessages.messageList;
 
+  // Narration text the model emits between tool calls (e.g. "Let me look at
+  // the config first...") is real conversation content, not process noise:
+  // render it outside the collapsible group so it stays visible even when
+  // the tool steps are folded away.
+  const narrationItems: Array<{ key: string; text: string }> = [];
+  for (const step of steps) {
+    const textBlocks = step.content.filter((b) => b.type === "text");
+    const fullText = textBlocks.map((b) => b.text).join("");
+    if (fullText.trim().length > 0) {
+      narrationItems.push({ key: `${step.id}:text`, text: fullText });
+    }
+  }
+
   useEffect(() => {
     if (!prevCollapsedRef.current && collapsedByDefault) {
       setOpen(false);
@@ -190,7 +213,6 @@ function ToolProcessGroup({
 
   for (const step of steps) {
     const thinkingBlocks = step.content.filter((b) => b.type === "thinking");
-    const textBlocks = step.content.filter((b) => b.type === "text");
     const toolCalls = step.content.filter((b): b is ToolCallContentBlock => b.type === "tool_call");
 
     const fullThinking = thinkingBlocks
@@ -199,11 +221,6 @@ function ToolProcessGroup({
       .join("\n\n");
     if (fullThinking.length > 0) {
       timelineItems.push({ kind: "thinking", key: `${step.id}:thinking`, text: fullThinking });
-    }
-
-    const fullText = textBlocks.map((b) => b.text).join("");
-    if (fullText.trim().length > 0) {
-      timelineItems.push({ kind: "text", key: `${step.id}:text`, text: fullText });
     }
 
     for (const call of toolCalls) {
@@ -240,75 +257,75 @@ function ToolProcessGroup({
   const displayedItems = hiddenCount > 0 ? timelineItems.slice(hiddenCount) : timelineItems;
 
   return (
-    <div className="tool-group">
-      <button type="button" className="tool-group-trigger" onClick={() => setOpen((v) => !v)}>
-        {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
-        <WrenchIcon size={13} />
-        <span className="tool-group-label">
-          {t.toolProcessSummary(totalCalls, uniqueNames, errorCount)}
-        </span>
-      </button>
+    <div className="tool-group-wrap">
+      {narrationItems.map((item) => (
+        <Markdown
+          key={item.key}
+          content={item.text}
+          copyLabel={uiMessages.common.copy}
+          copiedLabel={uiMessages.common.copied}
+        />
+      ))}
+      <div className="tool-group">
+        <button type="button" className="tool-group-trigger" onClick={() => setOpen((v) => !v)}>
+          {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+          <WrenchIcon size={13} />
+          <span className="tool-group-label">
+            {t.toolProcessSummary(totalCalls, uniqueNames, errorCount)}
+          </span>
+        </button>
 
-      {open && (
-        <div className="tool-group-body">
-          {hiddenCount > 0 && (
-            <button
-              type="button"
-              className="tool-group-hidden-hint"
-              onClick={() => setShowAllWhileLive(true)}
-            >
-              {t.earlierStepsHidden(hiddenCount)}
-            </button>
-          )}
-          {displayedItems.map((item) => {
-            if (item.kind === "thinking") {
+        {open && (
+          <div className="tool-group-body">
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                className="tool-group-hidden-hint"
+                onClick={() => setShowAllWhileLive(true)}
+              >
+                {t.earlierStepsHidden(hiddenCount)}
+              </button>
+            )}
+            {displayedItems.map((item) => {
+              if (item.kind === "thinking") {
+                return (
+                  <ThinkingBlock
+                    key={item.key}
+                    text={item.text}
+                    streamingLabel={t.thinkingStreaming}
+                    doneLabel={t.thoughtProcess}
+                  />
+                );
+              }
+              const call = item.call;
+              const res = toolResultById.get(call.id);
+              const live = liveToolById.get(call.id);
+              const status: "running" | "done" | "error" = res
+                ? res.isError
+                  ? "error"
+                  : "done"
+                : live
+                  ? live.status
+                  : isRunning
+                    ? "running"
+                    : "done";
               return (
-                <ThinkingBlock
+                <ToolExecutionCard
                   key={item.key}
-                  text={item.text}
-                  streamingLabel={t.thinkingStreaming}
-                  doneLabel={t.thoughtProcess}
+                  uiMessages={uiMessages}
+                  toolName={call.name}
+                  args={call.arguments}
+                  output={res?.content ?? live?.output}
+                  status={status}
+                  durationMs={live?.durationMs}
+                  truncated={res?.truncated ?? live?.truncated}
+                  artifactPath={res?.artifactPath ?? live?.artifactPath}
                 />
               );
-            }
-            if (item.kind === "text") {
-              return (
-                <Markdown
-                  key={item.key}
-                  content={item.text}
-                  copyLabel={uiMessages.common.copy}
-                  copiedLabel={uiMessages.common.copied}
-                />
-              );
-            }
-            const call = item.call;
-            const res = toolResultById.get(call.id);
-            const live = liveToolById.get(call.id);
-            const status: "running" | "done" | "error" = res
-              ? res.isError
-                ? "error"
-                : "done"
-              : live
-                ? live.status
-                : isRunning
-                  ? "running"
-                  : "done";
-            return (
-              <ToolExecutionCard
-                key={item.key}
-                uiMessages={uiMessages}
-                toolName={call.name}
-                args={call.arguments}
-                output={res?.content ?? live?.output}
-                status={status}
-                durationMs={live?.durationMs}
-                truncated={res?.truncated ?? live?.truncated}
-                artifactPath={res?.artifactPath ?? live?.artifactPath}
-              />
-            );
-          })}
-        </div>
-      )}
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -340,7 +357,13 @@ function buildRenderSegments(
         steps.push(cur);
         i++;
       }
-      const hasFollowingOutput = i < visibleMessages.length || hasDraftText;
+      // While the turn is still running, keep the live group expanded
+      // regardless of hasDraftText: a new step's first delta flips
+      // hasDraftText and would re-collapse the group via a post-render
+      // effect, making the transcript jump while the agent works. The
+      // group collapses once when the turn finishes (or a following
+      // message is fully in place).
+      const hasFollowingOutput = i < visibleMessages.length || (hasDraftText && !isRunning);
       const collapsedByDefault = hasFollowingOutput || !isRunning;
       segments.push({
         kind: "tool_group",
@@ -382,6 +405,8 @@ export function MessageList({
   const prevLastMsgIdRef = useRef<string | undefined>(undefined);
   const prevSessionIdRef = useRef<string>(sessionId);
   const skipNextAutoScrollRef = useRef(false);
+  const lastVisibleCountRef = useRef(0);
+  const nearBottomRef = useRef(true);
   const scrollSpyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressScrollSpyUntilRef = useRef(0);
   const t = uiMessages.messageList;
@@ -486,6 +511,8 @@ export function MessageList({
     } else if (!sameSession) {
       prependAnchorRef.current = null;
       skipNextAutoScrollRef.current = false;
+      lastVisibleCountRef.current = 0;
+      nearBottomRef.current = true;
     }
 
     prevSessionIdRef.current = sessionId;
@@ -534,6 +561,21 @@ export function MessageList({
       skipNextAutoScrollRef.current = false;
       return;
     }
+    // A new user message means the user just sent something: always follow it
+    // down, even if they had scrolled up before.
+    const lastMsg = visibleMessages[visibleMessages.length - 1];
+    if (lastMsg?.role === "user" && visibleMessages.length > lastVisibleCountRef.current) {
+      nearBottomRef.current = true;
+    }
+    lastVisibleCountRef.current = visibleMessages.length;
+
+    // Follow the stream only when the user is near the bottom. nearBottomRef
+    // is maintained by the scroll handler (user-driven scrolling), NOT by
+    // measuring the distance after render — a single large streamed chunk can
+    // momentarily push content beyond the threshold before the viewport
+    // catches up, which made the follow toggle on/off between updates and
+    // caused visible jank ("flicker") while the agent was working.
+    if (!nearBottomRef.current) return;
     const frameId = requestAnimationFrame(() => {
       suppressScrollSpyUntilRef.current = performance.now() + 250;
       bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
@@ -570,6 +612,13 @@ export function MessageList({
     if (!el) return;
     if (el.scrollTop < 100 && hasMoreHistory && !loadingHistory) {
       triggerLoadMore();
+    }
+    // Track whether the viewport is near the bottom. Programmatic follow-scrolls
+    // (from the auto-scroll effect) are excluded via the suppression timestamp
+    // so they are never mistaken for the user scrolling up.
+    if (performance.now() >= suppressScrollSpyUntilRef.current) {
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      nearBottomRef.current = distFromBottom <= 96;
     }
     if (performance.now() < suppressScrollSpyUntilRef.current) return;
     if (scrollSpyTimerRef.current !== null) {
@@ -665,21 +714,25 @@ export function MessageList({
                   .map((b) => b.text)
                   .join("");
                 const images = msg.content.filter((b) => b.type === "image");
+                const timeLabel = formatMsgTime(msg.createdAt, t.msgTimestamp);
                 return (
-                  <div key={msg.id} data-turn-id={msg.id} className="msg-user">
-                    {images.length > 0 && (
-                      <div className="msg-images">
-                        {images.map((img) => (
-                          <img
-                            key={`${img.mediaType}-${img.data.slice(0, 24)}`}
-                            className="msg-image-thumb"
-                            src={`data:${img.mediaType};base64,${img.data}`}
-                            alt={img.filename ?? uiMessages.composer.imageAttachmentAlt}
-                          />
-                        ))}
-                      </div>
-                    )}
-                    {text && <div>{text}</div>}
+                  <div key={msg.id} data-turn-id={msg.id} className="msg-user-row">
+                    <div className="msg-user">
+                      {images.length > 0 && (
+                        <div className="msg-images">
+                          {images.map((img) => (
+                            <img
+                              key={`${img.mediaType}-${img.data.slice(0, 24)}`}
+                              className="msg-image-thumb"
+                              src={`data:${img.mediaType};base64,${img.data}`}
+                              alt={img.filename ?? uiMessages.composer.imageAttachmentAlt}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {text && <div>{text}</div>}
+                    </div>
+                    <div className="msg-time">{timeLabel}</div>
                   </div>
                 );
               }
@@ -707,6 +760,7 @@ export function MessageList({
                 <div key={msg.id} className="msg-assistant">
                   <div className="msg-meta">
                     <span className="msg-meta-model">{msg.model || t.assistantFallback}</span>
+                    <span className="msg-time">{formatMsgTime(msg.createdAt, t.msgTimestamp)}</span>
                   </div>
 
                   {fullThinking.length > 0 && (
@@ -773,7 +827,13 @@ export function MessageList({
               );
             })}
 
-            {draft && (
+            {/* Skip the empty draft block between model steps: each step ends with
+                message_end (draft removed) and the next step starts a fresh empty
+                draft. Rendering that empty shell for one or two frames before the
+                first thinking/text delta arrives made the transcript visibly
+                flicker while the agent was working. Only mount the block once
+                there is actual content to show. */}
+            {draft && (draft.thinking.length > 0 || draft.text.length > 0) && (
               <div className="msg-assistant">
                 <div className="msg-meta">
                   <span className="msg-meta-model">{draft.model}</span>
@@ -963,6 +1023,17 @@ export function MessageList({
                 </div>
               );
             })}
+
+            {isRunning && (
+              <div className="agent-working" aria-live="polite">
+                <span className="agent-working-dots" aria-hidden="true">
+                  <span className="agent-working-dot" />
+                  <span className="agent-working-dot" />
+                  <span className="agent-working-dot" />
+                </span>
+                <span className="agent-working-label">{t.agentWorking}</span>
+              </div>
+            )}
 
             <div ref={bottomRef} />
           </div>

@@ -979,6 +979,13 @@ pre,
 }
 
 /* Message Blocks */
+.msg-user-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
 .msg-user {
   align-self: flex-end;
   max-width: 85%;
@@ -989,6 +996,16 @@ pre,
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.msg-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.msg-user-row .msg-time {
+  padding-right: 4px;
 }
 
 .msg-assistant {
@@ -1008,6 +1025,60 @@ pre,
 .msg-footer-meta {
   margin-top: 2px;
   flex-wrap: wrap;
+}
+
+/* Agent working activity indicator under the latest agent output */
+.agent-working {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px 2px;
+  color: var(--text-muted);
+}
+
+.agent-working-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.agent-working-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: agent-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.agent-working-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.agent-working-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.agent-working-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@keyframes agent-dot-bounce {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-working-dot,
+  .thinking-stream-spin {
+    animation: none;
+  }
 }
 
 .msg-meta-model {
@@ -1053,6 +1124,14 @@ pre,
 }
 
 /* Tool Execution Cards */
+/* Wrapper: narration text extracted from tool steps renders above the group,
+   both stack vertically with the message rhythm. */
+.tool-group-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .tool-group {
   border-radius: 9px;
   border: 1px solid var(--border-hairline);
@@ -1279,7 +1358,7 @@ pre,
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .diff-preview {
