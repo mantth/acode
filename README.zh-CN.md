@@ -49,6 +49,7 @@
 - **插件体系与解耦的前端适配器**（`src/plugins/`、`src/ui/tui/`、`src/ui/gui/`）：
   - 插件可注册自定义工具、斜杠命令、生命周期钩子（`onContextBuild`、`beforeModelCall`、`afterModelCall`、`beforeToolCall`、`afterToolCall`）、LLM 提供商以及前端适配器。
   - 默认内置零 React 依赖的原生终端 **TUI 插件**（`default-tui`）与跨平台 **Web GUI 工作台**（支持浅色 / 深色 / 跟随系统主题），共用同一套 `AgentController` + `AgentEventBus` 契约。
+  - **程序化工具调用（PTC）插件**（`plugins: ["ptc"]`）：模型编写一段沙箱化 JavaScript 程序，通过 `await tools.<name>(args)` 在 `node:vm` 解释器内编排白名单工具调用——循环、批量、重试、分支一次完成；中间结果不进入模型上下文，只返回程序最终值（EMNLP 2026 工业界论文实测多步工作流可减少约 77% 输入 token）。默认仅桥接 `read`/`network` 类工具，写文件/执行命令等工具不进沙箱，逐次调用的权限审批路径不会被绕过；每次执行的调用次数与运行时长均有上限。
 - **中英文双语界面**（`src/i18n/`）：
   - TUI 与 GUI 完整支持英文 / 简体中文实时切换（斜杠命令名本体保持英文不变，仅翻译说明与界面文案）。
   - 可通过 `--lang zh`、`ACODE_LANG=zh`、配置文件 `"locale": "zh"`、`/lang zh` 或 GUI 顶栏 `EN | 中文` 按钮切换。

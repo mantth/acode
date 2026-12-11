@@ -13,6 +13,7 @@ import {
   createOpencodeProviderPlugin,
   isOpencodeProviderConfig,
 } from "../plugins/opencode/index.js";
+import { createPtcPlugin } from "../plugins/ptc/index.js";
 import { createTraceInspectorPlugin } from "../plugins/trace-inspector/index.js";
 import type { AgentPlugin } from "../plugins/types.js";
 import {
@@ -134,6 +135,7 @@ function initCapabilitiesLayer(params: {
   pluginHost.registerOptionalPluginFactory("opencode-provider", () =>
     createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
+  pluginHost.registerOptionalPluginFactory("ptc", () => createPtcPlugin());
   pluginHost.registerOptionalPluginFactory("trace-inspector", () =>
     createTraceInspectorPlugin({
       tracesDir: join(params.workspace.workspaceDataDir, "traces"),

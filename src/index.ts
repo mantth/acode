@@ -320,6 +320,12 @@ export {
   opencodeProviderPlugin,
 } from "./plugins/opencode/index.js";
 export {
+  createPtcExecuteTool,
+  createPtcPlugin,
+  type PtcPluginOptions,
+  ptcPlugin,
+} from "./plugins/ptc/index.js";
+export {
   createTraceInspectorPlugin,
   listTraceSessions,
   loadTraceSnapshot,

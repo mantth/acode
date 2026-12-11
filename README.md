@@ -45,6 +45,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
 - **Plugin Architecture & Decoupled Frontend Adapters** (`src/plugins/`, `src/ui/tui/`, `src/ui/gui/`):
   - Plugins can register custom tools, slash commands, lifecycle hooks (`onContextBuild`, `beforeModelCall`, `afterModelCall`, `beforeToolCall`, `afterToolCall`), LLM providers, and **Frontend Adapters**.
   - Ships with a lightweight zero-React native terminal **TUI plugin** (`default-tui`) and a cross-platform **Web GUI workbench** sharing the exact same `AgentController` + `AgentEventBus` contract.
+  - **Programmatic Tool Calling (PTC)** plugin (`plugins: ["ptc"]`): the model writes one sandboxed JavaScript program that composes allowlisted tool calls — loops, batching, retries, branching — via `await tools.<name>(args)` inside a `node:vm` interpreter with no I/O globals. Intermediate results never enter the model context; only the program's return value is reported (EMNLP 2026 industry-track deployments measured ~77% fewer input tokens on multi-step workflows). Only `read`/`network` tools are bridged by default so the per-call permission approval path can never be bypassed; per-program tool-call budget and wall-clock timeout are enforced.
 - **Bilingual UI (English / 简体中文)** (`src/i18n/`):
   - Full runtime EN/ZH switching across TUI and GUI via `--lang`, `ACODE_LANG`, `"locale"` config, `/lang`, or the GUI topbar toggle (slash command names remain English).
 - **Built-in MCP Support** (`src/mcp/`):
