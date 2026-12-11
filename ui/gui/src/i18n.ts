@@ -90,6 +90,7 @@ export interface GuiMessages {
     confirmDeleteProjectBody: (name: string, sessionCount: number) => string;
     confirmDeleteProjectNote: string;
     confirmDeleteBtn: string;
+    confirmDeleteSessionBtn: string;
     cancelBtn: string;
     deleting: string;
     skillsDiscovered: (n: number) => string;
@@ -235,6 +236,8 @@ export interface GuiMessages {
     worktreeMergeBtn: string;
     worktreeMergeAndCleanBtn: string;
     worktreeRemoveBtn: string;
+    worktreeRemoveConfirmTitle: string;
+    worktreeRemoveConfirmBtn: string;
     worktreeConfirmRemove: (branch: string) => string;
     worktreeMergedNotice: (branch: string, target: string) => string;
     externalWhitelistHeading: (n: number) => string;
@@ -365,6 +368,7 @@ const EN_MESSAGES: GuiMessages = {
     confirmDeleteProjectNote:
       "This removes acode's project record, session logs, and project memories. Your source code files on disk will NOT be deleted.",
     confirmDeleteBtn: "Delete Project & Sessions",
+    confirmDeleteSessionBtn: "Delete Session",
     cancelBtn: "Cancel",
     deleting: "Deleting...",
     skillsDiscovered: (n) => `${n} discovered`,
@@ -555,6 +559,8 @@ const EN_MESSAGES: GuiMessages = {
     worktreeMergeBtn: "Merge",
     worktreeMergeAndCleanBtn: "Merge & Remove",
     worktreeRemoveBtn: "Remove",
+    worktreeRemoveConfirmTitle: "Remove Worktree",
+    worktreeRemoveConfirmBtn: "Remove Worktree",
     worktreeConfirmRemove: (branch) =>
       `Remove git worktree for branch "${branch}"? Uncommitted changes in the worktree directory will be discarded.`,
     worktreeMergedNotice: (branch, target) => `Merged "${branch}" into "${target}".`,
@@ -686,6 +692,7 @@ const ZH_MESSAGES: GuiMessages = {
     confirmDeleteProjectNote:
       "仅清除 acode 中的项目记录、会话日志与项目记忆，不会删除你本地磁盘上的源代码文件。",
     confirmDeleteBtn: "确认删除项目与会话",
+    confirmDeleteSessionBtn: "删除会话",
     cancelBtn: "取消",
     deleting: "删除中...",
     skillsDiscovered: (n) => `已发现 ${n} 个`,
@@ -885,6 +892,8 @@ const ZH_MESSAGES: GuiMessages = {
     worktreeMergeBtn: "合并到主分支",
     worktreeMergeAndCleanBtn: "合并并清理",
     worktreeRemoveBtn: "移除 Worktree",
+    worktreeRemoveConfirmTitle: "移除 Worktree",
+    worktreeRemoveConfirmBtn: "确认移除",
     worktreeConfirmRemove: (branch) =>
       `确定移除分支「${branch}」对应的 git worktree 吗？该 worktree 中未提交的修改将被丢弃。`,
     worktreeMergedNotice: (branch, target) => `已将「${branch}」合并到「${target}」。`,

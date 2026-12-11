@@ -25,6 +25,7 @@ import type {
 import { highlightLines, highlightToNodes } from "../utils/highlight";
 import { parseSplitDiff } from "../utils/split-diff";
 import { computeSessionCacheStats } from "../utils/usage";
+import { ConfirmDialog } from "./ConfirmDialog";
 import {
   ArrowLeftIcon,
   ArrowUpIcon,
@@ -160,6 +161,7 @@ export function Inspector({
   const [resizing, setResizing] = useState(false);
   const [diffModeOverride, setDiffModeOverride] = useState<"auto" | "split" | "unified">("auto");
   const [worktreeBusy, setWorktreeBusy] = useState(false);
+  const [pendingRemoveBranch, setPendingRemoveBranch] = useState<string | null>(null);
   const [extPathInput, setExtPathInput] = useState("");
   const [extPathBusy, setExtPathBusy] = useState(false);
 
@@ -754,15 +756,10 @@ export function Inspector({
                     disabled={isRunning || worktreeBusy}
                     title={t.worktreeRemoveBtn}
                     aria-label={t.worktreeRemoveBtn}
-                    onClick={async () => {
-                      const branch = activeWorktree?.branch ?? session.worktreeBranch ?? "";
-                      if (!window.confirm(t.worktreeConfirmRemove(branch))) return;
-                      setWorktreeBusy(true);
-                      try {
-                        await onRemoveWorktree(session.sessionId);
-                      } finally {
-                        setWorktreeBusy(false);
-                      }
+                    onClick={() => {
+                      setPendingRemoveBranch(
+                        activeWorktree?.branch ?? session.worktreeBranch ?? "",
+                      );
                     }}
                   >
                     <TrashIcon size={14} />
@@ -1258,6 +1255,27 @@ export function Inspector({
           title={t.tabTerminal}
           clearTitle={t.terminalClearTitle}
           restartTitle={t.terminalRestartTitle}
+        />
+      )}
+
+      {pendingRemoveBranch !== null && (
+        <ConfirmDialog
+          ariaLabel={t.worktreeRemoveConfirmTitle}
+          title={t.worktreeRemoveConfirmTitle}
+          description={t.worktreeConfirmRemove(pendingRemoveBranch)}
+          confirmLabel={t.worktreeRemoveConfirmBtn}
+          cancelLabel={messages.sidebar.cancelBtn}
+          busy={worktreeBusy}
+          onConfirm={() => {
+            setWorktreeBusy(true);
+            void onRemoveWorktree(session.sessionId)
+              .catch(() => {})
+              .finally(() => {
+                setWorktreeBusy(false);
+                setPendingRemoveBranch(null);
+              });
+          }}
+          onCancel={() => setPendingRemoveBranch(null)}
         />
       )}
     </aside>

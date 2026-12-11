@@ -13,6 +13,7 @@ import type {
   SessionRecord,
 } from "../types";
 import { MEMORY_CATEGORIES, memoryCategoryLabel } from "../utils/memory";
+import { ConfirmDialog } from "./ConfirmDialog";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
@@ -208,6 +209,7 @@ export function Sidebar({
   const [showTrash, setShowTrash] = useState(false);
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>(readCollapsedProjects);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  const [pendingDeleteSession, setPendingDeleteSession] = useState<SessionRecord | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<GuiProjectSummary | null>(null);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState("");
@@ -326,11 +328,10 @@ export function Sidebar({
 
   const handlePermanentDelete = async (session: SessionRecord) => {
     if (deletingSessionId) return;
-    const title = session.title || t.untitledSession;
-    if (!window.confirm(t.confirmDeleteSession(title))) return;
     setDeletingSessionId(session.sessionId);
     try {
       await onDeleteSession(session.sessionId);
+      setPendingDeleteSession(null);
     } finally {
       setDeletingSessionId(null);
     }
@@ -581,7 +582,7 @@ export function Sidebar({
                           title={t.deleteSessionTitle}
                           aria-label={t.deleteSessionTitle}
                           disabled={deletingSessionId === s.sessionId}
-                          onClick={() => void handlePermanentDelete(s)}
+                          onClick={() => setPendingDeleteSession(s)}
                         >
                           <TrashIcon size={13} />
                         </button>
@@ -1195,65 +1196,36 @@ export function Sidebar({
       )}
 
       {pendingDeleteProject && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.confirmDeleteProjectTitle}
-        >
-          <button
-            type="button"
-            className="modal-backdrop-dismiss"
-            aria-label={t.cancelBtn}
-            disabled={Boolean(deletingProjectId)}
-            onClick={() => setPendingDeleteProject(null)}
-          />
-          <div className="modal-card confirm-modal-card">
-            <div className="modal-header">
-              <h3 className="modal-title">{t.confirmDeleteProjectTitle}</h3>
-              <button
-                type="button"
-                className="icon-btn compact-icon-btn"
-                title={t.cancelBtn}
-                aria-label={t.cancelBtn}
-                disabled={Boolean(deletingProjectId)}
-                onClick={() => setPendingDeleteProject(null)}
-              >
-                <CloseIcon size={14} />
-              </button>
-            </div>
-            <div className="modal-body confirm-modal-body">
-              <p className="confirm-modal-desc">
-                {t.confirmDeleteProjectBody(
-                  pendingDeleteProject.name,
-                  pendingDeleteProject.sessions.length,
-                )}
-              </p>
-              {pendingDeleteProject.workspaceRoot && (
-                <div className="confirm-modal-path mono">{pendingDeleteProject.workspaceRoot}</div>
-              )}
-              <p className="confirm-modal-note">{t.confirmDeleteProjectNote}</p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={Boolean(deletingProjectId)}
-                onClick={() => setPendingDeleteProject(null)}
-              >
-                {t.cancelBtn}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={Boolean(deletingProjectId)}
-                onClick={() => void handleConfirmDeleteProject()}
-              >
-                {deletingProjectId ? t.deleting : t.confirmDeleteBtn}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          ariaLabel={t.confirmDeleteProjectTitle}
+          title={t.confirmDeleteProjectTitle}
+          description={t.confirmDeleteProjectBody(
+            pendingDeleteProject.name,
+            pendingDeleteProject.sessions.length,
+          )}
+          path={pendingDeleteProject.workspaceRoot || undefined}
+          note={t.confirmDeleteProjectNote}
+          confirmLabel={t.confirmDeleteBtn}
+          cancelLabel={t.cancelBtn}
+          busy={Boolean(deletingProjectId)}
+          busyLabel={t.deleting}
+          onConfirm={() => void handleConfirmDeleteProject()}
+          onCancel={() => setPendingDeleteProject(null)}
+        />
+      )}
+
+      {pendingDeleteSession && (
+        <ConfirmDialog
+          ariaLabel={t.deleteSessionTitle}
+          title={t.deleteSessionTitle}
+          description={t.confirmDeleteSession(pendingDeleteSession.title || t.untitledSession)}
+          confirmLabel={t.confirmDeleteSessionBtn}
+          cancelLabel={t.cancelBtn}
+          busy={deletingSessionId === pendingDeleteSession.sessionId}
+          busyLabel={t.deleting}
+          onConfirm={() => void handlePermanentDelete(pendingDeleteSession)}
+          onCancel={() => setPendingDeleteSession(null)}
+        />
       )}
     </aside>
   );
