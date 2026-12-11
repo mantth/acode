@@ -636,6 +636,7 @@ export class SessionRuntime implements AgentController {
   async listModels(options?: {
     provider?: string;
     fetchRemote?: boolean;
+    allowImplicitRemote?: boolean;
     signal?: AbortSignal;
   }): Promise<ListedModel[]> {
     return await this.providerRegistry.listModels(options);

@@ -296,6 +296,7 @@ export interface AgentController {
   listModels(options?: {
     provider?: string;
     fetchRemote?: boolean;
+    allowImplicitRemote?: boolean;
     signal?: AbortSignal;
   }): Promise<ListedModel[]>;
 

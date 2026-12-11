@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
+import { AgentConfigSchema } from "../src/config/types.js";
 import { type AgentMessage, createUserMessage } from "../src/core/types.js";
 import {
   detectProviderFromBaseUrl,
@@ -416,6 +417,70 @@ describe("LLM Providers (native fetch + SSE)", () => {
     expect(configuredFallback.map((m) => m.id)).toEqual(["my-fallback"]);
   });
 
+  it("dedupes concurrent remote /models fetches and reuses the cached list", async () => {
+    let fetchCalls = 0;
+    const provider = new OpenAICompatProvider({
+      name: "acme",
+      baseUrl: "https://api.example.com/v1",
+      fetchImpl: async () => {
+        fetchCalls++;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return new Response(JSON.stringify({ data: [{ id: "model-a" }, { id: "model-b" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    const config = AgentConfigSchema.parse({
+      providers: {
+        acme: {
+          protocol: "openai-compat",
+          baseUrl: "https://api.example.com/v1",
+          preferRemoteModels: true,
+        },
+      },
+    });
+    const registry = new LLMProviderRegistry(config);
+    registry.registerProvider("acme", provider);
+
+    const [first, second] = await Promise.all([
+      registry.listModels({ provider: "acme" }),
+      registry.listModels({ provider: "acme" }),
+    ]);
+    expect(first.map((m) => m.id)).toEqual(["model-a", "model-b"]);
+    expect(second.map((m) => m.id)).toEqual(["model-a", "model-b"]);
+    expect(fetchCalls).toBe(1);
+
+    // Later implicit reads reuse the cached override instead of hitting /models again.
+    const cached = await registry.listModels({ provider: "acme" });
+    expect(cached.map((m) => m.id)).toEqual(["model-a", "model-b"]);
+    expect(fetchCalls).toBe(1);
+
+    // allowImplicitRemote: false never hits the network, even on a cold registry.
+    const coldConfig = AgentConfigSchema.parse({
+      providers: {
+        acme: {
+          protocol: "openai-compat",
+          baseUrl: "https://api.example.com/v1",
+          preferRemoteModels: true,
+        },
+      },
+    });
+    const offlineRegistry = new LLMProviderRegistry(coldConfig);
+    offlineRegistry.registerProvider("acme", provider);
+    expect(
+      (await offlineRegistry.listModels({ provider: "acme", allowImplicitRemote: false })).map(
+        (m) => m.id,
+      ),
+    ).toEqual([]);
+    expect(fetchCalls).toBe(1);
+
+    // Explicit refresh bypasses the cache.
+    await registry.listModels({ provider: "acme", fetchRemote: true });
+    expect(fetchCalls).toBe(2);
+  });
+
   it("maps thinkingLevel across OpenAI-compat, OpenAI-responses, Anthropic, and Gemini providers", async () => {
     const capturedBodies: Record<string, Record<string, unknown>> = {};
 
@@ -516,6 +581,9 @@ describe("LLM Providers (native fetch + SSE)", () => {
     );
     expect(detectProviderFromBaseUrl("https://api.siliconflow.cn/v1")?.label).toBe("SiliconFlow");
     expect(detectProviderFromBaseUrl("https://openrouter.ai/api/v1")?.label).toBe("OpenRouter");
+    expect(detectProviderFromBaseUrl("https://opencode.ai/inference/go/v1")?.label).toBe(
+      "OpenCode Go",
+    );
     expect(detectProviderFromBaseUrl("https://api.anthropic.com")?.label).toBe("Anthropic");
     expect(
       detectProviderFromBaseUrl("https://generativelanguage.googleapis.com/v1beta")?.label,

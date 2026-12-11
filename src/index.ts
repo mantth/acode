@@ -296,6 +296,17 @@ export {
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
 export {
+  createOpencodeProviderPlugin,
+  isOpencodeGoBaseUrl,
+  isOpencodeProviderConfig,
+  OPENCODE_GO_BASE_URL,
+  OPENCODE_GO_SESSION_HEADER,
+  OPENCODE_PROVIDER_NAMES,
+  OPENCODE_USER_AGENT,
+  type OpencodeProviderPluginOptions,
+  opencodeProviderPlugin,
+} from "./plugins/opencode/index.js";
+export {
   createTraceInspectorPlugin,
   listTraceSessions,
   loadTraceSnapshot,

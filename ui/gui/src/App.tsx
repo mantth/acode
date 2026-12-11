@@ -149,7 +149,7 @@ export function App() {
     document.title = getGuiMessages(locale).documentTitle;
   }, [locale]);
 
-  const refreshState = useCallback(async () => {
+  const performRefreshState = useCallback(async () => {
     try {
       const next = await guiApi.getState();
       const nextSid = next.session?.sessionId ?? "";
@@ -222,6 +222,54 @@ export function App() {
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
+  }, []);
+
+  const refreshStateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshStateWaitersRef = useRef<Array<() => void>>([]);
+  const refreshStateInFlightRef = useRef<Promise<void> | null>(null);
+
+  // Session switches broadcast state_changed while the click handler also refreshes.
+  // Coalesce those bursts into one serialized /api/state request instead of building
+  // two full snapshots (which can each hit remote /models on a cold provider).
+  const refreshState = useCallback(() => {
+    return new Promise<void>((resolve) => {
+      refreshStateWaitersRef.current.push(resolve);
+      if (refreshStateTimerRef.current !== null) {
+        clearTimeout(refreshStateTimerRef.current);
+      }
+      refreshStateTimerRef.current = setTimeout(() => {
+        refreshStateTimerRef.current = null;
+        const waiters = refreshStateWaitersRef.current.splice(0);
+        const run = async () => {
+          if (refreshStateInFlightRef.current) {
+            await refreshStateInFlightRef.current;
+          }
+          const promise = performRefreshState();
+          refreshStateInFlightRef.current = promise;
+          try {
+            await promise;
+          } finally {
+            if (refreshStateInFlightRef.current === promise) {
+              refreshStateInFlightRef.current = null;
+            }
+          }
+        };
+        void run().finally(() => {
+          for (const waiter of waiters) waiter();
+        });
+      }, 30);
+    });
+  }, [performRefreshState]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshStateTimerRef.current !== null) {
+        clearTimeout(refreshStateTimerRef.current);
+        refreshStateTimerRef.current = null;
+      }
+      for (const waiter of refreshStateWaitersRef.current) waiter();
+      refreshStateWaitersRef.current = [];
+    };
   }, []);
 
   const refreshRemoteModels = useCallback(async () => {

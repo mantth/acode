@@ -27,6 +27,7 @@
     - `openai-responses`：支持 OpenAI Responses API（`/v1/responses`），流式解析 `output_text`、`reasoning_summary_text` 与工具调用项。
     - `anthropic`：原生 Messages API，支持 `thinking` 思考块与 `cache_control` 提示词缓存。
     - `gemini`：原生 `streamGenerateContent?alt=sse`，支持思考过程与函数调用。
+    - OpenCode Go（`opencode.ai/inference/go`）由内置 `opencode-provider` 插件支持：自动注入必需的按对话 `x-opencode-session` 请求头，并发送稳定的 `acode` User-Agent。指向 Go base URL 的 provider 会被自动包装；也可通过 `"plugins": ["opencode-provider"]` 或 `--plugin opencode-provider` 显式启用。
 - **运行时权限模式与工作区安全**（`src/core/tool-authorizer.ts`）：
   - 支持四种权限模式实时切换，切换时自动清理旧的会话级临时审批缓存，并同步生效于子智能体：
     - `default`（默认）：遵循配置文件策略，读/记忆自动放行，写/执行/网络/MCP 与工作区外访问弹窗确认。

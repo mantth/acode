@@ -548,7 +548,7 @@ function printHelp(locale: Locale = "en"): void {
   -m, --model <model>          模型名称
   -t, --thinking <level>       思考/推理强度 (off, low, medium, high, xhigh)
       --base-url <url>         覆盖当前提供商的 API Base URL
-      --plugin <name|path>     启用内置可选插件 (如 web-search, web-fetch, deepseek-search, trace-inspector) 或外部模块 (可重复)
+      --plugin <name|path>     启用内置可选插件 (如 web-search, web-fetch, deepseek-search, opencode-provider, trace-inspector) 或外部模块 (可重复)
   -C, --cwd <dir>              工作区根目录 (默认: 当前目录)
   -s, --session <id>           恢复或创建指定会话 ID
   -r, --resume [id]            恢复指定会话 ID；省略 ID 时恢复最近一次会话
@@ -593,7 +593,7 @@ Options:
   -m, --model <model>          Model name
   -t, --thinking <level>       Thinking/reasoning effort (off, low, medium, high, xhigh)
       --base-url <url>         Override API base URL for active provider
-      --plugin <name|path>     Enable an optional plugin (e.g. web-search, web-fetch, deepseek-search, trace-inspector) or external module (repeatable)
+      --plugin <name|path>     Enable an optional plugin (e.g. web-search, web-fetch, deepseek-search, opencode-provider, trace-inspector) or external module (repeatable)
   -C, --cwd <dir>              Workspace root directory (default: current directory)
   -s, --session <id>           Resume or create a specific session ID
   -r, --resume [id]            Resume a session by ID, or resume the latest session when omitted

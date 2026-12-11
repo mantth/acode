@@ -242,6 +242,7 @@ export class MemoryReorganizer {
     try {
       for await (const event of options.provider.stream({
         model: options.model,
+        sessionId: options.scopeCtx.sessionId,
         systemPrompt: REORGANIZE_SYSTEM_PROMPT,
         messages: [createUserMessage(randomUUID(), userPrompt)],
         maxTokens: 2048,

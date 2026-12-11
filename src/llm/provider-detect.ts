@@ -141,6 +141,12 @@ const PROVIDER_URL_RULES: ProviderRule[] = [
     match: (host) => hostMatches(host, "openrouter.ai"),
   },
   {
+    id: "opencode",
+    label: "OpenCode Go",
+    match: (host, _port, pathname) =>
+      hostMatches(host, "opencode.ai") && pathname.includes("/inference/go"),
+  },
+  {
     id: "xai",
     label: "xAI",
     match: (host) => host === "api.x.ai" || hostMatches(host, "x.ai"),

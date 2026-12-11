@@ -8,6 +8,8 @@ export interface LLMToolSchema {
 
 export interface LLMRequest {
   model: string;
+  /** Stable conversation id for provider-side routing and prompt caching (e.g. x-opencode-session). */
+  sessionId?: string;
   systemPrompt?: string;
   /** Optional secondary system segments (e.g., workspace instructions / memories) */
   systemSegments?: Array<{ text: string; cacheable?: boolean }>;

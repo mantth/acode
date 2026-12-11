@@ -13,6 +13,12 @@ export interface ListModelsOptions {
   provider?: string;
   /** When true, also fetch live models from provider's remote /models API */
   fetchRemote?: boolean;
+  /**
+   * When false, `preferRemoteModels` providers use their last successful remote list
+   * (or configured models) instead of hitting /models again. Explicit `fetchRemote: true`
+   * still bypasses this.
+   */
+  allowImplicitRemote?: boolean;
   signal?: AbortSignal;
 }
 
@@ -23,6 +29,8 @@ export class LLMProviderRegistry {
   private readonly remoteModelCache = new Map<string, ListedModel>();
   /** Stores remote-overridden model lists for providers with preferRemoteModels */
   private readonly remoteOverrides = new Map<string, ListedModel[]>();
+  /** Shares one in-flight /models request between concurrent callers (GUI state + SSE refresh) */
+  private readonly remoteFetchesInFlight = new Map<string, Promise<ListedModel[] | null>>();
 
   constructor(
     private readonly config: AgentConfig,
@@ -143,7 +151,8 @@ export class LLMProviderRegistry {
     for (const providerName of targetProviders) {
       const cfg = this.config.providers[providerName];
       const preferRemote = Boolean(cfg?.preferRemoteModels);
-      const shouldFetch = Boolean(options.fetchRemote) || preferRemote;
+      const allowImplicitRemote = options.allowImplicitRemote !== false;
+      const shouldFetch = Boolean(options.fetchRemote) || (preferRemote && allowImplicitRemote);
 
       if (!shouldFetch) {
         results.push(...this.listConfiguredModels(providerName));
@@ -152,6 +161,14 @@ export class LLMProviderRegistry {
 
       if (preferRemote) {
         // Remote-override mode (e.g. OPENAI_BASE_URL): remote models replace configured list.
+        // Implicit refreshes reuse the last successful list; explicit fetches always refresh.
+        if (!options.fetchRemote) {
+          const cached = this.remoteOverrides.get(providerName);
+          if (cached && cached.length > 0) {
+            results.push(...cached);
+            continue;
+          }
+        }
         // Fall back gracefully to config if implicit fetch fails; rethrow if caller passed fetchRemote: true.
         try {
           const remoteModels = await this.fetchRemoteModelsForProvider(
@@ -206,6 +223,24 @@ export class LLMProviderRegistry {
   }
 
   private async fetchRemoteModelsForProvider(
+    providerName: string,
+    overrideConfig: boolean,
+    signal?: AbortSignal,
+  ): Promise<ListedModel[] | null> {
+    const key = `${providerName}::${overrideConfig ? "override" : "merge"}`;
+    const existing = this.remoteFetchesInFlight.get(key);
+    if (existing) return await existing;
+
+    const promise = this.performRemoteModelsFetch(providerName, overrideConfig, signal);
+    this.remoteFetchesInFlight.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      this.remoteFetchesInFlight.delete(key);
+    }
+  }
+
+  private async performRemoteModelsFetch(
     providerName: string,
     overrideConfig: boolean,
     signal?: AbortSignal,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { guiApi } from "../api/client";
 import type { GuiSettingsResponse, GuiSettingsScope, Locale } from "../types";
+import { resolveDefaultModelForProvider } from "../utils/provider-default-model";
 import { CloseIcon, EyeIcon, PlusIcon, SaveIcon, TrashIcon } from "./Icons";
 
 type SettingsTab = "general" | "providers" | "security" | "context" | "subagents" | "json";
@@ -207,6 +208,17 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
         delete next[key];
       } else {
         next[key] = value;
+      }
+      return next;
+    });
+  };
+
+  const handleDefaultProviderChange = (providerName: string) => {
+    updateDraft((next) => {
+      next.defaultProvider = providerName;
+      const nextDefaultModel = resolveDefaultModelForProvider(providerName, effective, next);
+      if (nextDefaultModel) {
+        next.defaultModel = nextDefaultModel;
       }
       return next;
     });
@@ -490,7 +502,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                           draft.defaultProvider ?? effective.defaultProvider,
                           "openai",
                         )}
-                        onChange={(e) => setTopField("defaultProvider", e.target.value)}
+                        onChange={(e) => handleDefaultProviderChange(e.target.value)}
                       >
                         {allProviderNames.map((name) => (
                           <option key={name} value={name}>

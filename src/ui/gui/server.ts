@@ -1025,6 +1025,7 @@ export class GuiServer {
     providerName: string,
     fetchRemote: boolean,
     isActiveProvider: boolean,
+    allowRemoteFetch = true,
   ): Promise<ListedModel[]> {
     const cacheKey = this.modelCacheKey(workspaceId, providerName);
     const providerCfg = controller.config.providers[providerName];
@@ -1048,7 +1049,7 @@ export class GuiServer {
       return cached;
     }
 
-    if (isActiveProvider && !this.initialRemoteAttempted.has(cacheKey)) {
+    if (allowRemoteFetch && isActiveProvider && !this.initialRemoteAttempted.has(cacheKey)) {
       this.initialRemoteAttempted.add(cacheKey);
       try {
         const existing = await controller.listModels({
@@ -1083,14 +1084,13 @@ export class GuiServer {
       }
     }
 
-    if (hasUserConfiguredModels) {
-      return await controller.listModels({
-        provider: providerName,
-        fetchRemote: false,
-      });
-    }
-
-    return [];
+    // State snapshots must stay off the network: reuse the last synced remote list,
+    // configured models, or an empty list. Explicit /api/models?remote=true refreshes.
+    return await controller.listModels({
+      provider: providerName,
+      fetchRemote: false,
+      allowImplicitRemote: allowRemoteFetch,
+    });
   }
 
   private async listGuiModels(
@@ -1098,10 +1098,12 @@ export class GuiServer {
     options: {
       provider?: string;
       fetchRemote?: boolean;
+      allowRemoteFetch?: boolean;
     },
   ): Promise<ListedModel[]> {
     const info = controller.getSessionInfo();
     const activeProvider = info.provider;
+    const allowRemoteFetch = options.allowRemoteFetch !== false;
 
     if (options.provider) {
       return await this.listGuiModelsForProvider(
@@ -1110,6 +1112,7 @@ export class GuiServer {
         options.provider,
         Boolean(options.fetchRemote),
         options.provider === activeProvider,
+        allowRemoteFetch,
       );
     }
 
@@ -1129,6 +1132,7 @@ export class GuiServer {
         name,
         isActive && Boolean(options.fetchRemote),
         isActive,
+        allowRemoteFetch,
       );
       results.push(...items);
     }
@@ -1412,6 +1416,7 @@ export class GuiServer {
 
     const models = await this.listGuiModels(controller, {
       fetchRemote: false,
+      allowRemoteFetch: false,
     });
 
     const memories = controller.memory.list(

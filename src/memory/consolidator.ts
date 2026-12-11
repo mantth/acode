@@ -240,6 +240,7 @@ export class MemoryConsolidator {
     try {
       for await (const event of options.provider.stream({
         model: options.model,
+        sessionId: options.scopeCtx.sessionId,
         systemPrompt: CONSOLIDATION_SYSTEM_PROMPT,
         messages: [createUserMessage(randomUUID(), userPrompt)],
         maxTokens: 1024,

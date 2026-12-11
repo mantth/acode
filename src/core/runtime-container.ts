@@ -9,6 +9,10 @@ import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
 import { createATeamInboxPlugin } from "../plugins/ateam-inbox/index.js";
 import { PluginHost } from "../plugins/host.js";
+import {
+  createOpencodeProviderPlugin,
+  isOpencodeProviderConfig,
+} from "../plugins/opencode/index.js";
 import { createTraceInspectorPlugin } from "../plugins/trace-inspector/index.js";
 import type { AgentPlugin } from "../plugins/types.js";
 import {
@@ -127,6 +131,9 @@ function initCapabilitiesLayer(params: {
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
   pluginHost.registerOptionalPluginFactory("ateam-inbox", () => createATeamInboxPlugin());
+  pluginHost.registerOptionalPluginFactory("opencode-provider", () =>
+    createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
+  );
   pluginHost.registerOptionalPluginFactory("trace-inspector", () =>
     createTraceInspectorPlugin({
       tracesDir: join(params.workspace.workspaceDataDir, "traces"),
@@ -215,6 +222,15 @@ async function initExtensionsLayer(params: {
     await params.pluginHost.loadExternalPlugin(specifier, params.workspace.workspaceRoot);
   }
 
+  // OpenCode Go rejects chat requests without x-opencode-session. Auto-wrap matching
+  // providers so an existing config works without explicitly listing the plugin.
+  if (
+    !params.config.plugins.includes("opencode-provider") &&
+    isOpencodeProviderConfig(params.config)
+  ) {
+    await params.pluginHost.loadExternalPlugin("opencode-provider", params.workspace.workspaceRoot);
+  }
+
   if (params.connectMcp !== false && Object.keys(params.config.mcpServers).length > 0) {
     await params.mcpManager.connectAll(params.config.mcpServers);
     params.mcpManager.startHealthCheck();
@@ -237,10 +253,17 @@ async function initExtensionsLayer(params: {
     params.syncRemoteModels !== false &&
     (initialProviderCfg?.preferRemoteModels || !params.config.defaultModel.trim())
   ) {
-    await params.providerRegistry.syncRemoteModels(
+    const syncPromise = params.providerRegistry.syncRemoteModels(
       params.config.defaultProvider,
       AbortSignal.timeout(5000),
     );
+    // With an explicit default model, workspace/session switches must not wait on a
+    // remote /models round-trip. Model lists can arrive after the UI is ready.
+    if (params.config.defaultModel.trim()) {
+      void syncPromise;
+    } else {
+      await syncPromise;
+    }
   }
 
   if (!params.config.defaultModel.trim()) {

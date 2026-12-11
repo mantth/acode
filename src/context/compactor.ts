@@ -138,6 +138,7 @@ export class ContextCompactor {
     try {
       for await (const event of options.provider.stream({
         model: options.model,
+        sessionId: options.sessionId,
         systemPrompt: COMPACTION_SYSTEM_PROMPT,
         messages: [createUserMessage(randomUUID(), promptParts.join("\n\n---\n\n"))],
         maxTokens: 2048,

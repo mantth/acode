@@ -157,6 +157,7 @@ export class LLMRequestPipeline {
 
     const request: LLMRequest = {
       model: params.model,
+      sessionId: params.sessionId,
       systemPrompt: built.systemPrompt,
       systemSegments: built.systemSegments,
       messages: built.messages,

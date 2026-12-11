@@ -27,6 +27,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
     - `openai-responses`: OpenAI Responses API (`/v1/responses`) with streaming `output_text`, `reasoning_summary_text`, flat function tools, and `function_call`/`function_call_output` items.
     - `anthropic`: native Messages API with `thinking` blocks and `cache_control` prompt caching.
     - `gemini`: native `streamGenerateContent?alt=sse` with thoughts & function calling.
+    - OpenCode Go (`opencode.ai/inference/go`) works through the bundled `opencode-provider` plugin: it injects the required per-conversation `x-opencode-session` header and a stable `acode` User-Agent. Providers pointing at the Go base URL are wrapped automatically; enable explicitly with `"plugins": ["opencode-provider"]` or `--plugin opencode-provider`.
 - **Runtime Permission Modes & Workspace Security** (`src/core/tool-authorizer.ts`):
   - Switch between `default`, `read-only`, `auto-edit`, and `full-auto` at launch (`--permission-mode`, `ACODE_PERMISSION_MODE`, `-y`) or at runtime (`/mode`, `Shift+Tab` in TUI, or the GUI composer selector).
   - Switching modes automatically clears stale session approval caches and applies immediately to both the root session and spawned sub-agents.
