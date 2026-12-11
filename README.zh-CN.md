@@ -21,7 +21,7 @@
   - **内层循环（Inner Loop）**：流式接收 LLM 输出，执行带输出保护与权限校验的工具调用，并支持**运行中实时纠偏**（`!steer <消息>` 或运行中直接输入），干净跳过剩余工具并立刻引导模型调整方向。
   - **程序性 + 陈述性记忆**：`skill_write` / `skill_delete` 允许智能体自行编写可复用的 `SKILL.md` 流程（工作区或全局作用域），后续会话通过 `skill_load` 加载 —— 与存储事实的 `memory_save` 区分。`skill_write` 是 `category: "write"` 工具，因此走审批与 diff 预览；全局作用域写入会正确地经过「工作区外写入」策略校验。
   - **可续做的上限打断**：当 `maxInnerSteps`、`maxToolCallsPerTurn` 或工具错误熔断导致本轮被截断时，返回前会向会话写入一份自然语言的**进度检查点** —— 已完成什么、还有哪些未执行、为什么停下。因此下一轮会接着做，而不是重做已完成的工作或悄悄丢掉剩余任务（可用 `context.progressCheckpoint: false` 关闭）。
-  - **有界的自主执行**：默认步数与工具调用预算有限；即使旧配置显式写了 `0`，仍有不可关闭的全局安全上限。每轮有墙钟截止时间，模型流有空闲超时，工具与审批有看门狗。相同只读调用反复返回同一结果、连续空响应或连续输出截断时，会带检查点停止，而不是继续空转。
+  - **可配置的自主执行预算**：默认步数与工具调用预算有限，但完全以你的配置为准 —— 把 `maxInnerSteps` 或 `maxToolCallsPerTurn` 设为 `0` 即彻底取消该限制（不再有隐藏的内置上限）。每轮仍有墙钟截止时间、模型流空闲超时、工具与审批看门狗，并且随时可以 `abort`。相同只读调用反复返回同一结果、连续空响应或连续输出截断时，会带检查点停止，而不是继续空转。
 - **多提供商 LLM 适配层**（`src/llm/`）：
   - 基于原生 `fetch` + SSE 流式解析，零重型 SDK 依赖：
     - `openai-compat`：支持 OpenAI Chat Completions（`/v1/chat/completions`）及所有兼容服务（DeepSeek、OpenRouter、Ollama、vLLM、通义千问、Moonshot 等）。
@@ -224,7 +224,7 @@ pnpm build:desktop
 
 `sandbox.mode: "auto"` picks the cheapest enforced boundary available: `mxc` on Windows (when `@microsoft/mxc-sdk` is installed), `bwrap` on Linux, seatbelt on macOS, and `docker` as a last resort`.
 
-`maxInnerSteps` / `maxToolCallsPerTurn` 设为 `0` 只表示关闭**用户配置**的上限；Agent Loop 仍会强制执行不可关闭的绝对上限（每轮 200 个 LLM 步、500 次工具调用），以及配置的墙钟超时和请求/工具看门狗。
+`maxInnerSteps` / `maxToolCallsPerTurn` 设为 `0` 表示不做任何步数 / 工具调用限制（不再有内置上限）。长时间运行仍受配置的墙钟截止时间、模型流空闲超时、单工具看门狗以及随时可用的 `abort` 约束。
 
 `trace.includeText` 默认 `false`：trace 只保留分片/字符数与 SHA-256 前缀而非流式文本，因此体积小、可长期留存。需要精确保留模型输出以便回放调试时再开启（建议同时保持 `trace.redact` 开启）。
 

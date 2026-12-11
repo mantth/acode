@@ -79,8 +79,8 @@ export function buildDefaultConfigTemplate(
     locale: options.locale ?? "en",
     permissionMode: options.permissionMode ?? "default",
     thinkingLevel: options.thinkingLevel ?? "off",
-    // Finite budgets plus request/tool watchdogs prevent runaway turns. A stored 0
-    // disables the user limit, but the hard safety ceilings in AgentLoop still apply.
+    // Finite budgets plus request/tool watchdogs prevent runaway turns. Set either value
+    // to 0 for a truly unlimited turn: AgentLoop adds no hidden ceiling of its own.
     maxInnerSteps: 40,
     maxToolCallsPerTurn: 100,
     maxRepeatedToolResults: 2,

@@ -144,10 +144,10 @@ export const SubAgentRoleConfigSchema = z.object({
   readOnly: z.boolean().optional(),
   /** Optional explicit tool allowlist for this sub-agent role */
   allowedTools: z.array(z.string()).optional(),
-  /** Optional inner loop step limit for this sub-agent role */
-  maxInnerSteps: z.number().int().min(0).max(200).optional(),
-  /** Optional tool call limit per turn for this sub-agent role */
-  maxToolCallsPerTurn: z.number().int().min(0).max(500).optional(),
+  /** Optional inner loop step limit for this sub-agent role (0 = unlimited) */
+  maxInnerSteps: z.number().int().min(0).optional(),
+  /** Optional tool call limit per turn for this sub-agent role (0 = unlimited) */
+  maxToolCallsPerTurn: z.number().int().min(0).optional(),
 });
 export type SubAgentRoleConfig = z.infer<typeof SubAgentRoleConfigSchema>;
 
@@ -341,9 +341,9 @@ export const AgentConfigSchema = z.object({
   frontend: z.string().default("tui"),
   locale: LocaleSchema.default("en"),
   permissionMode: PermissionModeSchema.default("default"),
-  /** Maximum LLM steps per inner loop turn (0 = no user limit; absolute safety ceiling still applies) */
+  /** Maximum LLM steps per inner loop turn (0 = unlimited) */
   maxInnerSteps: z.number().int().min(0).default(40),
-  /** Maximum individual tool executions per turn (0 = no user limit; absolute safety ceiling still applies) */
+  /** Maximum individual tool executions per turn (0 = unlimited) */
   maxToolCallsPerTurn: z.number().int().min(0).default(100),
   /** Circuit breaker: stop turn after N consecutive failed tool executions (0 = disabled) */
   maxConsecutiveToolErrors: z.number().int().min(0).default(5),

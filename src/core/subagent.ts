@@ -543,14 +543,12 @@ const SingleSubAgentParams = z.object({
     .number()
     .int()
     .min(0)
-    .max(200)
     .optional()
     .describe("Optional maximum inner loop steps for this sub-agent (0 = unlimited)"),
   maxToolCallsPerTurn: z
     .number()
     .int()
     .min(0)
-    .max(500)
     .optional()
     .describe("Optional maximum individual tool executions for this sub-agent (0 = unlimited)"),
 });

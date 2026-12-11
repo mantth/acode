@@ -27,18 +27,14 @@ import {
   type ToolResultContentBlock,
 } from "./types.js";
 
-/** Absolute ceilings apply even when a stored config says 0 (unlimited). */
-export const HARD_MAX_INNER_STEPS = 200;
-export const HARD_MAX_TOOL_CALLS_PER_TURN = 500;
-
 export interface AgentLoopDependencies {
   sessionId: string;
   workspaceId: string;
   workspaceRoot: string;
   scratchDir: string;
-  /** Maximum LLM steps per inner loop turn (0 or undefined = no user limit; hard ceiling applies) */
+  /** Maximum LLM steps per inner loop turn (0 or undefined = unlimited) */
   maxInnerSteps?: number;
-  /** Maximum individual tool executions per turn (0 or undefined = no user limit; hard ceiling applies) */
+  /** Maximum individual tool executions per turn (0 or undefined = unlimited) */
   maxToolCallsPerTurn?: number;
   /** Stop turn after N consecutive failed tool executions (0 or undefined = disabled) */
   maxConsecutiveToolErrors?: number;
@@ -222,20 +218,15 @@ export class AgentLoop {
     turn: { task?: string; turnIndex?: number } = {},
   ): Promise<{ stopReason: StopReason; usage?: TokenUsage }> {
     const { eventBus, sessionId } = this.deps;
-    // 0 means "no user-configured limit", not "run forever": a non-disableable ceiling
-    // still bounds a misbehaving model or a stale config that predates these guards.
-    const configuredSteps =
-      this.deps.maxInnerSteps && this.deps.maxInnerSteps > 0 ? this.deps.maxInnerSteps : 0;
+    // Step / tool-call budgets are exactly what the user configured: `0` (or undefined)
+    // means no limit at all. Runaway turns are bounded by the wall-clock and idle
+    // watchdogs below plus the user's own abort, not by a hidden built-in ceiling.
     const maxSteps =
-      configuredSteps > 0 ? Math.min(configuredSteps, HARD_MAX_INNER_STEPS) : HARD_MAX_INNER_STEPS;
-    const configuredToolCalls =
+      this.deps.maxInnerSteps && this.deps.maxInnerSteps > 0 ? this.deps.maxInnerSteps : 0;
+    const maxToolCalls =
       this.deps.maxToolCallsPerTurn && this.deps.maxToolCallsPerTurn > 0
         ? this.deps.maxToolCallsPerTurn
         : 0;
-    const maxToolCalls =
-      configuredToolCalls > 0
-        ? Math.min(configuredToolCalls, HARD_MAX_TOOL_CALLS_PER_TURN)
-        : HARD_MAX_TOOL_CALLS_PER_TURN;
     const maxConsecutiveErrors =
       this.deps.maxConsecutiveToolErrors && this.deps.maxConsecutiveToolErrors > 0
         ? this.deps.maxConsecutiveToolErrors

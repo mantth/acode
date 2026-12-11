@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AgentLoop, HARD_MAX_INNER_STEPS } from "../src/core/agent-loop.js";
+import { AgentLoop } from "../src/core/agent-loop.js";
 import { AgentEventBus } from "../src/core/event-bus.js";
 import type { AgentEvent, AgentMessage } from "../src/core/types.js";
 import { computeRetryDelayMs, LLMHttpError, parseRetryAfterMs } from "../src/llm/retry.js";
@@ -843,9 +843,83 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
     ).toBe(true);
   });
 
-  it("applies a non-disableable step ceiling when maxInnerSteps is configured as 0", async () => {
+  it("treats maxInnerSteps/maxToolCallsPerTurn 0 as truly unlimited (no built-in ceiling)", async () => {
     const dir = makeTempDir();
     const history: AgentMessage[] = [];
+    const events: AgentEvent[] = [];
+    const eventBus = new AgentEventBus();
+    eventBus.subscribe((event) => {
+      events.push(event);
+    });
+    const toolRegistry = new ToolRegistry();
+    // 520 steps x 1 tool call exceeds both former built-in ceilings (200 steps / 500 calls);
+    // the provider then finishes normally, proving the loop was never cut short by a cap.
+    const TARGET_STEPS = 520;
+    toolRegistry.register({
+      name: "next",
+      description: "Deterministic uninteresting work",
+      category: "write",
+      async execute(args) {
+        return { content: `step-${String(args.n)}` };
+      },
+    });
+    let step = 0;
+    let calls = 0;
+    const provider: LLMProvider = {
+      name: "endless",
+      protocol: "mock",
+      async *stream() {
+        calls++;
+        const current = step++;
+        if (current >= TARGET_STEPS) {
+          yield { type: "text_delta", delta: "Finished after many steps." };
+          yield { type: "done", stopReason: "stop" };
+          return;
+        }
+        yield {
+          type: "tool_call_complete",
+          id: `call-${current}`,
+          name: "next",
+          arguments: { n: current },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+      },
+    };
+    const loop = new AgentLoop({
+      sessionId: "sess_endless",
+      workspaceId: "ws_1",
+      workspaceRoot: dir,
+      scratchDir: join(dir, "scratch"),
+      maxInnerSteps: 0,
+      maxToolCallsPerTurn: 0,
+      maxRepeatedToolResults: 0,
+      toolOutputMaxBytes: 4096,
+      toolOutputMaxLines: 100,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "endless", model: "m1" }),
+      buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+      onPersistMessage: (message) => {
+        history.push(message);
+      },
+    });
+
+    await loop.run("Run as long as needed");
+
+    const end = events.find((event) => event.type === "agent_end");
+    expect(end?.type === "agent_end" && end.stopReason).toBe("stop");
+    expect(calls).toBe(TARGET_STEPS + 1);
+    expect(history.some((message) => message.metadata?.kind === "progress_checkpoint")).toBe(false);
+  });
+
+  it("still enforces an explicitly configured step limit", async () => {
+    const dir = makeTempDir();
+    const history: AgentMessage[] = [];
+    const events: AgentEvent[] = [];
+    const eventBus = new AgentEventBus();
+    eventBus.subscribe((event) => {
+      events.push(event);
+    });
     const toolRegistry = new ToolRegistry();
     toolRegistry.register({
       name: "next",
@@ -873,16 +947,16 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
       },
     };
     const loop = new AgentLoop({
-      sessionId: "sess_endless",
+      sessionId: "sess_limited",
       workspaceId: "ws_1",
       workspaceRoot: dir,
       scratchDir: join(dir, "scratch"),
-      maxInnerSteps: 0,
-      maxToolCallsPerTurn: 0,
+      maxInnerSteps: 3,
+      maxToolCallsPerTurn: 3,
       maxRepeatedToolResults: 0,
       toolOutputMaxBytes: 4096,
       toolOutputMaxLines: 100,
-      eventBus: new AgentEventBus(),
+      eventBus,
       toolRegistry,
       getProvider: () => ({ provider, providerName: "endless", model: "m1" }),
       buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
@@ -891,11 +965,13 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
       },
     });
 
-    await loop.run("Do not run forever");
-    expect(calls).toBe(HARD_MAX_INNER_STEPS);
+    await loop.run("Stop after three steps");
+    const end = events.find((event) => event.type === "agent_end");
+    expect(end?.type === "agent_end" && end.stopReason).toBe("length");
+    expect(calls).toBe(3);
     const checkpoint = history.find((message) => message.metadata?.kind === "progress_checkpoint");
     expect(checkpoint?.metadata?.reason).toBe("max-inner-steps");
-    expect(checkpoint?.metadata?.limit).toBe(HARD_MAX_INNER_STEPS);
+    expect(checkpoint?.metadata?.limit).toBe(3);
   });
 
   it("retries one empty response, then stops with an explicit checkpoint", async () => {
