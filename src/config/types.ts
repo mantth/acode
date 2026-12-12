@@ -166,9 +166,9 @@ export const SubAgentsConfigSchema = z.object({
   /** Per-role overrides (e.g. "research", "worker", or custom role names) */
   roles: z.record(z.string(), SubAgentRoleConfigSchema).default({}),
   /** Default inner loop step limit for spawned sub-agents (0 = unlimited) */
-  defaultMaxInnerSteps: z.number().int().min(0).max(200).default(15),
+  defaultMaxInnerSteps: z.number().int().min(0).max(200).default(0),
   /** Default total tool call limit per sub-agent turn (0 = unlimited) */
-  defaultMaxToolCallsPerTurn: z.number().int().min(0).max(500).default(50),
+  defaultMaxToolCallsPerTurn: z.number().int().min(0).max(500).default(0),
 });
 export type SubAgentsConfig = z.infer<typeof SubAgentsConfigSchema>;
 
@@ -342,9 +342,9 @@ export const AgentConfigSchema = z.object({
   locale: LocaleSchema.default("en"),
   permissionMode: PermissionModeSchema.default("default"),
   /** Maximum LLM steps per inner loop turn (0 = unlimited) */
-  maxInnerSteps: z.number().int().min(0).default(40),
+  maxInnerSteps: z.number().int().min(0).default(0),
   /** Maximum individual tool executions per turn (0 = unlimited) */
-  maxToolCallsPerTurn: z.number().int().min(0).default(100),
+  maxToolCallsPerTurn: z.number().int().min(0).default(0),
   /** Circuit breaker: stop turn after N consecutive failed tool executions (0 = disabled) */
   maxConsecutiveToolErrors: z.number().int().min(0).default(5),
   /** Stop an unchanged read-only call + result after this many executions (0 = disabled) */
@@ -431,8 +431,8 @@ export const AgentConfigSchema = z.object({
     maxDepth: 2,
     maxConcurrent: 4,
     roles: {},
-    defaultMaxInnerSteps: 15,
-    defaultMaxToolCallsPerTurn: 50,
+    defaultMaxInnerSteps: 0,
+    defaultMaxToolCallsPerTurn: 0,
   }),
   skills: SkillsConfigSchema.default({
     enabled: true,
