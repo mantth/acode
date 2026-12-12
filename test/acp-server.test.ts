@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
@@ -8,9 +8,9 @@ import {
   PROTOCOL_VERSION,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { AcpServer } from "../src/acp/server.js";
+import { AcpServer, normalizeAcpMcpServers } from "../src/acp/server.js";
 import { parseCliArgs } from "../src/cli.js";
 import { loadConfig } from "../src/config/loader.js";
 import { SessionRuntime } from "../src/core/session-runtime.js";
@@ -237,5 +237,152 @@ describe("ACP (Agent Client Protocol) server via official @agentclientprotocol/s
       clientToServer.end();
       await serverRun;
     }
+  });
+
+  it("normalizes go-acp style mcpServers entries missing env/headers collections and bridges their tools", async () => {
+    const homeDir = makeTempDir("acode-acp-mcp-home-");
+    const wsRoot = makeTempDir("acode-acp-mcp-ws-");
+    const marker = join(wsRoot, "mcp-marker.json");
+
+    const mockProvider: LLMProvider = {
+      name: "mock-acp",
+      protocol: "openai-compat",
+      async *stream(): AsyncIterable<LLMStreamEvent> {
+        yield {
+          type: "done",
+          stopReason: "stop",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        };
+      },
+    };
+
+    const noopPlugin: AgentPlugin = {
+      name: "mock-acp-plugin",
+      setup(api) {
+        api.registerProvider("mock-acp", mockProvider);
+      },
+    };
+
+    const clientToServer = new PassThrough();
+    const serverToClient = new PassThrough();
+
+    let runtimeRef: import("../src/core/session-runtime.js").SessionRuntime | undefined;
+
+    const server = new AcpServer({
+      input: clientToServer,
+      output: serverToClient,
+      defaultCwd: wsRoot,
+      createRuntime: async ({ cwd, sessionId }) => {
+        const config = loadConfig({
+          workspaceRoot: cwd,
+          overrides: {
+            homeDir,
+            defaultProvider: "mock-acp",
+            defaultModel: "mock-model",
+            permissionMode: "full-auto",
+            llmRetry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 1 },
+          },
+        });
+        const runtime = await SessionRuntime.create({
+          workspaceRoot: cwd,
+          config,
+          sessionId,
+          plugins: [noopPlugin],
+        });
+        runtimeRef = runtime;
+        return runtime;
+      },
+    });
+
+    const clientApp = createAcpClient();
+    const serverRun = server.start();
+    const clientStream = ndJsonStream(
+      Writable.toWeb(clientToServer) as WritableStream<Uint8Array>,
+      Readable.toWeb(serverToClient) as ReadableStream<Uint8Array>,
+    );
+    const conn = clientApp.connect(clientStream);
+
+    try {
+      await conn.agent.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        clientInfo: { name: "mcp-test-client", version: "1.0.0" },
+      });
+
+      // go-acp NewStdioMCPServer shape: no `type`, `env` dropped by omitempty.
+      // Before the fix this returned -32602 Invalid params.
+      const newRes = await conn.agent.request("session/new", {
+        cwd: wsRoot,
+        mcpServers: [
+          {
+            name: "probe",
+            command: process.execPath,
+            args: [join(import.meta.dirname, "helpers", "acp-probe-mcp-server.mjs"), marker],
+            env: [{ name: "PROBE_ENV", value: "from-acp" }],
+          },
+        ],
+      });
+      const sessionId = newRes.sessionId;
+      expect(sessionId.length).toBeGreaterThan(0);
+
+      // The injected stdio server must actually be spawned: wait for its marker.
+      await vi.waitFor(() => {
+        expect(existsSync(marker)).toBe(true);
+      });
+      const markerContent = JSON.parse(readFileSync(marker, "utf8")) as { env: string | null };
+      expect(markerContent.env).toBe("from-acp");
+
+      // Bridged tools are registered under the acp-mcp- prefixed server name.
+      expect(runtimeRef).toBeDefined();
+      expect(runtimeRef?.toolRegistry).toBeDefined();
+      const bridged =
+        runtimeRef?.toolRegistry
+          .list()
+          .map((t) => t.name)
+          .filter((n) => n.startsWith("mcp__")) ?? [];
+      expect(bridged).toContain("mcp__acp-mcp-probe__probe_tool");
+
+      // session/close tears the injected server down.
+      await conn.agent.request("session/close", { sessionId });
+      await vi.waitFor(() => {
+        const stillListed =
+          runtimeRef?.toolRegistry
+            .list()
+            .some((t) => t.name === "mcp__acp-mcp-probe__probe_tool") ?? true;
+        expect(stillListed).toBe(false);
+      });
+    } finally {
+      conn.close();
+      clientToServer.end();
+      await serverRun;
+    }
+  });
+
+  it("normalizeAcpMcpServers drops unusable entries and defaults to stdio", () => {
+    expect(normalizeAcpMcpServers(undefined)).toEqual([]);
+    expect(normalizeAcpMcpServers([null, 42, { name: "x" }])).toEqual([]);
+    const stdio = normalizeAcpMcpServers([
+      { name: "s1", command: "/bin/echo", args: ["hi"], env: [{ name: "A", value: "B" }] },
+    ]);
+    expect(stdio).toEqual([
+      { name: "s1", transport: "stdio", command: "/bin/echo", args: ["hi"], env: { A: "B" } },
+    ]);
+    const http = normalizeAcpMcpServers([
+      {
+        type: "http",
+        name: "h1",
+        url: "http://127.0.0.1:1/mcp",
+        headers: [{ name: "k", value: "v" }],
+      },
+      { type: "sse", name: "h2", url: "http://127.0.0.1:2/mcp" },
+    ]);
+    expect(http).toEqual([
+      {
+        name: "h1",
+        transport: "streamable-http",
+        url: "http://127.0.0.1:1/mcp",
+        headers: { k: "v" },
+      },
+      { name: "h2", transport: "sse", url: "http://127.0.0.1:2/mcp", headers: undefined },
+    ]);
   });
 });

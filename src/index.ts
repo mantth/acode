@@ -1,10 +1,12 @@
 export {
   ACP_PROTOCOL_VERSION,
+  type AcpMcpServerSpec,
   type AcpPromptContentBlock,
   type AcpRuntimeFactoryParams,
   AcpServer,
   type AcpServerOptions,
   extractAcpPromptInput,
+  normalizeAcpMcpServers,
 } from "./acp/server.js";
 export { runCli } from "./cli.js";
 export {

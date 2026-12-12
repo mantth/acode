@@ -692,6 +692,9 @@ export class MCPManager {
     }
 
     this.servers.delete(name);
+    // Mirror connectServer: session-level registries clone MCP tools off this
+    // manager's status notifications, so removals must notify too.
+    this.notifyListeners();
   }
 
   async listResources(serverName: string): Promise<MCPResourceInfo[]> {
