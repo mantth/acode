@@ -951,6 +951,9 @@ export function Inspector({
                 <PlusIcon size={13} />
               </button>
             </div>
+            <div className="sidebar-card-desc ext-whitelist-scope-hint">
+              {t.externalWhitelistScopeHint}
+            </div>
             {temporaryExternalPaths.length === 0 ? (
               <div className="sidebar-card-desc">{t.externalWhitelistEmpty}</div>
             ) : (

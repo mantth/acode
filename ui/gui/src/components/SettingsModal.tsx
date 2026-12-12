@@ -982,8 +982,8 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                     <label className="settings-field full">
                       <span>
                         {isZh
-                          ? "信任的工作区外目录 (allowedExternalRoots，每行一个路径)"
-                          : "Allowed External Roots (one path per line)"}
+                          ? "永久外部访问目录 (allowedExternalRoots，每行一个；跨会话保留，shell 仍只读)"
+                          : "Persistent External Access Roots (allowedExternalRoots, one per line; survives restarts, shell stays read-only)"}
                       </span>
                       <textarea
                         rows={3}

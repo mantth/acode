@@ -258,6 +258,7 @@ export interface GuiMessages {
     externalWhitelistAddTitle: string;
     externalWhitelistRemoveTitle: string;
     externalWhitelistEmpty: string;
+    externalWhitelistScopeHint: string;
     tabOverview: string;
     tabFiles: string;
     tabDiff: string;
@@ -589,11 +590,15 @@ const EN_MESSAGES: GuiMessages = {
     worktreeConfirmRemove: (branch) =>
       `Remove git worktree for branch "${branch}"? Uncommitted changes in the worktree directory will be discarded.`,
     worktreeMergedNotice: (branch, target) => `Merged "${branch}" into "${target}".`,
-    externalWhitelistHeading: (n) => `External Whitelist (${n})`,
+    externalWhitelistHeading: (n) => `Temporary External Access (${n})`,
     externalWhitelistPlaceholder: "/path/to/external/dir or ~/file",
-    externalWhitelistAddTitle: "Add external file or directory to temporary whitelist",
-    externalWhitelistRemoveTitle: "Remove from temporary whitelist",
-    externalWhitelistEmpty: "No temporary external paths whitelisted.",
+    externalWhitelistAddTitle:
+      "Allow built-in file tools read/write; shell stays read-only. Cleared on restart.",
+    externalWhitelistRemoveTitle: "Revoke temporary access",
+    externalWhitelistEmpty:
+      "No temporary external paths. These are in-memory only and reset on restart.",
+    externalWhitelistScopeHint:
+      "Built-in file tools get read/write; shell (bash) stays read-only. Lost on restart. For permanent access edit permissions.allowedExternalRoots; for shell writes use sandbox.extraWritablePaths.",
     tabOverview: "Overview",
     tabFiles: "Files",
     tabDiff: "Git Diff",
@@ -935,11 +940,14 @@ const ZH_MESSAGES: GuiMessages = {
     worktreeConfirmRemove: (branch) =>
       `确定移除分支「${branch}」对应的 git worktree 吗？该 worktree 中未提交的修改将被丢弃。`,
     worktreeMergedNotice: (branch, target) => `已将「${branch}」合并到「${target}」。`,
-    externalWhitelistHeading: (n) => `外部白名单 (${n})`,
+    externalWhitelistHeading: (n) => `临时外部访问 (${n})`,
     externalWhitelistPlaceholder: "/path/to/external/dir 或 ~/file",
-    externalWhitelistAddTitle: "将外部目录或文件加入临时白名单（后续直接访问）",
-    externalWhitelistRemoveTitle: "从临时白名单移除",
-    externalWhitelistEmpty: "暂无外部临时白名单路径。",
+    externalWhitelistAddTitle:
+      "允许内置文件工具读写；shell 仍为只读。重启后失效。",
+    externalWhitelistRemoveTitle: "撤销临时访问权限",
+    externalWhitelistEmpty: "暂无临时外部路径。此项仅存于内存，重启后失效。",
+    externalWhitelistScopeHint:
+      "内置文件工具可读写；shell（bash）仍为只读。重启后失效。需永久访问请编辑 permissions.allowedExternalRoots；需 shell 可写请用 sandbox.extraWritablePaths。",
     tabOverview: "概览",
     tabFiles: "文件",
     tabDiff: "文件 Diff",

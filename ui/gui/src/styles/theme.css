@@ -3764,6 +3764,12 @@ pre,
   margin-bottom: 6px;
 }
 
+.ext-whitelist-scope-hint {
+  margin-bottom: 6px;
+  line-height: 1.45;
+  opacity: 0.75;
+}
+
 .ext-whitelist-input {
   flex: 1;
   min-width: 0;
