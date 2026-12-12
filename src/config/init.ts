@@ -92,6 +92,12 @@ export function buildDefaultConfigTemplate(
     },
     mcpServers: {},
     plugins: [],
+    // Programmatic Tool Calling (enabled via plugins: ["ptc"]).
+    // allowedTools wins over allowedCategories when non-empty.
+    ptc: {
+      allowedTools: [],
+      allowedCategories: ["read"],
+    },
     selfCheck: {
       enabled: true,
       // Empty array auto-detects `typecheck` / `lint` / `test` scripts from package.json.

@@ -1,6 +1,20 @@
-import { type Context, createContext, Script } from "node:vm";
+import quickjsVariant from "@jitl/quickjs-singlefile-mjs-release-sync";
+import {
+  newQuickJSWASMModuleFromVariant,
+  type QuickJSContext,
+  type QuickJSDeferredPromise,
+  type QuickJSHandle,
+  type QuickJSRuntime,
+  type QuickJSWASMModule,
+  shouldInterruptAfterDeadline,
+} from "quickjs-emscripten-core";
 import { z } from "zod";
-import type { ToolCategory, ToolDefinition } from "../../core/types.js";
+import type {
+  ToolCallAuthorizer,
+  ToolCategory,
+  ToolDefinition,
+  ToolExecutionResult,
+} from "../../core/types.js";
 import type { AgentPlugin, PluginAPI } from "../types.js";
 
 /**
@@ -8,9 +22,20 @@ import type { AgentPlugin, PluginAPI } from "../types.js";
  *
  * Lets the model compose multiple tool calls as a single JavaScript program
  * instead of the ReAct-style call-wait-observe loop. The generated script runs
- * inside a `node:vm` sandbox with no I/O globals; the only capabilities it has
- * are pure computation plus calls to explicitly allowlisted tools via the
- * injected `tools` namespace (e.g. `await tools.web_search({...})`).
+ * inside a QuickJS (WebAssembly) interpreter — a genuinely separate JS engine
+ * with its own heap and intrinsics and no host bindings — and the only
+ * capabilities it has are pure computation plus calls to explicitly allowlisted
+ * tools via the injected `tools` namespace (e.g. `await tools.web_search({...})`).
+ *
+ * Why QuickJS instead of `node:vm`:
+ *   `node:vm` creates a new *context* but shares the host *realm*. Any host
+ *   function handed to the context leaks the host realm through
+ *   `fn.constructor`, which is the real host `Function` — so
+ *   `tools.someTool.constructor("return process")()` reaches `process`,
+ *   `require`, `fs` and everything else the agent process can do. QuickJS is a
+ *   separate interpreter: functions injected from the host become guest-realm
+ *   function objects, and `process` / `require` / `fetch` / `WebAssembly` /
+ *   timers simply do not exist on the guest global object.
  *
  * Benefits (see "Deploying Programmatic Tool Calling for Large-Scale Agentic
  * Systems", EMNLP 2026 industry track): intermediate tool results stay inside
@@ -22,22 +47,44 @@ import type { AgentPlugin, PluginAPI } from "../types.js";
  *   - Only tools in allowlisted categories are bridged (default: read/network).
  *     Mutating/exec tools (write/edit/bash/...) stay OUT of the sandbox so the
  *     normal per-call permission approval path is never bypassed.
- *   - Wall-clock timeout plus a hard cap on bridged tool calls per program.
+ *   - Wall-clock timeout (QuickJS interrupt handler + deadline polling) and a
+ *     hard cap on bridged tool calls per program.
+ *   - Heap cap per run; each execution gets a fresh WASM module + runtime +
+ *     context, torn down afterwards, so nothing survives between programs.
  */
 
 export interface PtcPluginOptions {
-  /** Tool categories the sandbox program may call. Default: ["read", "network"]. */
+  /**
+   * Explicit allowlist of tool names the sandbox program may call.
+   * Takes precedence over `allowedCategories` when non-empty. Names that do not
+   * match a registered tool are reported back to the model rather than silently
+   * dropped, so a typo is visible instead of looking like a missing capability.
+   */
+  allowedTools?: string[];
+  /**
+   * Tool categories the sandbox program may call when `allowedTools` is empty.
+   * Default: ["read"]. Opting into "write"/"execute" is possible but note that
+   * PTC bridges tools *outside* the normal per-call approval path.
+   */
   allowedCategories?: ToolCategory[];
   /** Max tool calls issued from inside one program (default 24). */
   maxToolCalls?: number;
   /** Program wall-clock limit in ms (default 60_000, hard cap 300_000). */
   timeoutMs?: number;
+  /** Heap limit for the QuickJS runtime, in MB (default 64, hard cap 512). */
+  memoryLimitMb?: number;
 }
 
-const DEFAULT_ALLOWED_CATEGORIES: ToolCategory[] = ["read", "network"];
+const DEFAULT_ALLOWED_CATEGORIES: ToolCategory[] = ["read"];
 const DEFAULT_MAX_TOOL_CALLS = 24;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_TIMEOUT_MS = 300_000;
+const DEFAULT_MEMORY_LIMIT_MB = 64;
+const MAX_MEMORY_LIMIT_MB = 512;
+/** Max delay the guest may request via `sleep(ms)`. */
+const MAX_SLEEP_MS = 2_000;
+/** Pump iterations in a row with no progress at all before declaring a stall. */
+const MAX_STALLED_ITERATIONS = 64;
 
 const PtcExecuteParams = z.object({
   program: z
@@ -46,18 +93,19 @@ const PtcExecuteParams = z.object({
     .describe(
       "JavaScript source of an async function body. Call allowlisted tools with " +
         "`await tools.<tool_name>(args)` — loops, batching, filtering and retries are plain code. " +
+        "Tool results resolve to parsed values: JSON payloads come back as real objects/arrays, " +
+        "plain text as a string. Use `await tools.<name>.raw(args)` for the unparsed string. " +
+        "Only tools configured in ptc.allowedTools / ptc.allowedCategories are bridged; " +
+        "calling any other name throws. " +
         "Return the final value with `return`; intermediate results never reach the model. " +
-        "Available globals: tools, JSON, Math, Date, console.log.",
+        "Available globals: tools, console.log, sleep, JSON, Math, Date.",
     ),
 });
 
-interface PtcRunState {
-  api: PluginAPI;
-  abort: AbortController;
-  callsIssued: number;
-  maxToolCalls: number;
-  log: string[];
-}
+/** Gateways installed on the guest global object, then deleted by the prelude. */
+const BRIDGE_CALL = "__ptc$call";
+const BRIDGE_LOG = "__ptc$log";
+const BRIDGE_SLEEP = "__ptc$sleep";
 
 function stringifySafe(value: unknown): string {
   if (typeof value === "string") return value;
@@ -68,43 +116,551 @@ function stringifySafe(value: unknown): string {
   }
 }
 
-function makeSandboxContext(run: PtcRunState, toolNames: string[]): Context {
-  // Bridge each allowlisted tool as an async function under `tools`.
-  const tools: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {};
-  for (const name of toolNames) {
-    tools[name] = async (args: Record<string, unknown> = {}) => {
-      if (run.abort.signal.aborted) throw new Error("PTC execution aborted");
-      if (run.callsIssued >= run.maxToolCalls) {
-        throw new Error(`PTC tool call budget exhausted (${run.maxToolCalls} calls)`);
-      }
-      run.callsIssued++;
-      run.log.push(`→ ${name}`);
-      const res = await run.api.executeTool(name, args, run.abort.signal);
-      run.log.push(res.isError ? `✗ ${name}` : `✓ ${name}`);
-      if (res.isError) {
-        // Surface as a thrown Error so script-level try/catch can retry.
-        throw new Error(`${name} failed: ${res.content}`);
-      }
-      return res.content;
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Guest-side prelude: captures the host gateways, deletes them from the global
+ * object (so guest code can neither find nor replace them), then installs the
+ * frozen `tools`, `console` and `sleep` helpers.
+ */
+function buildPrelude(toolNames: string[]): string {
+  const callKey = JSON.stringify(BRIDGE_CALL);
+  const logKey = JSON.stringify(BRIDGE_LOG);
+  const sleepKey = JSON.stringify(BRIDGE_SLEEP);
+  return `
+(function () {
+  "use strict";
+  const call = globalThis[${callKey}];
+  const log = globalThis[${logKey}];
+  const sleepHost = globalThis[${sleepKey}];
+  const names = ${JSON.stringify(toolNames)};
+  delete globalThis[${callKey}];
+  delete globalThis[${logKey}];
+  delete globalThis[${sleepKey}];
+
+  const describe = (value) => {
+    if (typeof value === "string") return value;
+    if (value instanceof Error) return value.stack || value.name + ": " + value.message;
+    try {
+      const json = JSON.stringify(value);
+      return json === undefined ? String(value) : json;
+    } catch {
+      return String(value);
+    }
+  };
+  const emit = (level, args) => {
+    let text;
+    try {
+      text = args.map(describe).join(" ");
+    } catch {
+      text = "<unserializable console arguments>";
+    }
+    log(level, text);
+  };
+
+  // Tool content arrives as a string. Only JSON objects and arrays are decoded:
+  // scalars are deliberately left alone, because a file whose whole content is
+  // a bare number (or true / null / a quoted word) must stay a string. The read
+  // tool is bridged here, and coercing that text would drop .length and friends.
+  const isStructuredPayload = (text) => {
+    const trimmed = text.trim();
+    return trimmed.charAt(0) === "{" || trimmed.charAt(0) === "[";
+  };
+  const toStructured = (content) => {
+    if (typeof content !== "string") return content;
+    if (!isStructuredPayload(content)) return content;
+    try {
+      return JSON.parse(content);
+    } catch {
+      return content;
+    }
+  };
+
+  const invoke = async (name, args) => {
+    let payload = "{}";
+    if (args !== undefined) {
+      payload = JSON.stringify(args);
+      if (payload === undefined) payload = "{}";
+    }
+    const raw = await call(name, payload);
+    const res = JSON.parse(raw);
+    if (res && res.ok) return res.content;
+    throw new Error((res && res.error) || name + " failed");
+  };
+
+  const tools = Object.create(null);
+  for (const name of names) {
+    const structured = async function (args) {
+      return toStructured(await invoke(name, args));
     };
+    // Escape hatch for callers that need the untouched string payload.
+    Object.defineProperty(structured, "raw", {
+      enumerable: false,
+      configurable: false,
+      writable: false,
+      value: async function (args) {
+        return invoke(name, args);
+      },
+    });
+    Object.defineProperty(tools, name, {
+      enumerable: true,
+      configurable: false,
+      writable: false,
+      value: structured,
+    });
+  }
+  Object.freeze(tools);
+
+  const consoleObj = Object.freeze({
+    log: function () { emit("log", Array.prototype.slice.call(arguments)); },
+    info: function () { emit("log", Array.prototype.slice.call(arguments)); },
+    debug: function () { emit("log", Array.prototype.slice.call(arguments)); },
+    warn: function () { emit("warn", Array.prototype.slice.call(arguments)); },
+    error: function () { emit("error", Array.prototype.slice.call(arguments)); },
+  });
+
+  const sleep = function (ms) {
+    return sleepHost(typeof ms === "number" && isFinite(ms) ? ms : 0);
+  };
+
+  const lockDown = (name, value) => {
+    Object.defineProperty(globalThis, name, {
+      value: value,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    });
+  };
+  lockDown("tools", tools);
+  lockDown("console", consoleObj);
+  lockDown("sleep", sleep);
+})();
+`;
+}
+
+interface PendingSettlement {
+  deferred: QuickJSDeferredPromise;
+  /** Timer backing a `sleep()` call, if any. */
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+type SettledOutcome = { kind: "fulfilled"; value: unknown } | { kind: "rejected"; message: string };
+
+/**
+ * Per-execution host state. Everything crossing into the guest is a plain JSON
+ * string, so no host object reference ever reaches guest code.
+ */
+class PtcExecution {
+  private disposed = false;
+  private readonly inflight = new Set<PendingSettlement>();
+  private wake: (() => void) | null = null;
+  private callsIssued = 0;
+  private readonly log: string[] = [];
+  private readonly abort = new AbortController();
+  private readonly deadline: number;
+  private interrupted = false;
+
+  constructor(
+    private readonly api: PluginAPI,
+    private readonly vm: QuickJSContext,
+    private readonly runtime: QuickJSRuntime,
+    private readonly toolNames: string[],
+    private readonly maxToolCalls: number,
+    private readonly timeoutMs: number,
+    private readonly authorizeToolCall: ToolCallAuthorizer,
+    outerSignal: AbortSignal,
+  ) {
+    this.deadline = Date.now() + timeoutMs;
+    if (outerSignal.aborted) this.abortAll();
+    else outerSignal.addEventListener("abort", () => this.abortAll(), { once: true });
   }
 
-  return createContext({
-    tools,
-    JSON,
-    Math,
-    Date,
-    Promise,
-    console: {
-      log: (...args: unknown[]) => run.log.push(args.map(stringifySafe).join(" ")),
-      warn: (...args: unknown[]) => run.log.push(`[warn] ${args.map(stringifySafe).join(" ")}`),
-      error: (...args: unknown[]) => run.log.push(`[error] ${args.map(stringifySafe).join(" ")}`),
-    },
-    setTimeout: (fn: () => void, ms: number) => {
-      // Bounded delay for retry/backoff patterns.
-      return setTimeout(fn, Math.max(0, Math.min(ms, 2000)));
-    },
-  });
+  /** Installs the three host gateways on the guest global object. */
+  installBridge(): void {
+    const { vm } = this;
+
+    const callHandle = vm.newFunction(BRIDGE_CALL, (nameHandle, payloadHandle) => {
+      const name = vm.getString(nameHandle);
+      const payload = vm.getString(payloadHandle);
+      return this.beginToolCall(name, payload).handle;
+    });
+    vm.setProp(vm.global, BRIDGE_CALL, callHandle);
+    callHandle.dispose();
+
+    const logHandle = vm.newFunction(BRIDGE_LOG, (levelHandle, textHandle) => {
+      const level = vm.getString(levelHandle);
+      const text = vm.getString(textHandle);
+      const prefix = level === "log" ? "" : `[${level}] `;
+      this.log.push(`${prefix}${text}`);
+    });
+    vm.setProp(vm.global, BRIDGE_LOG, logHandle);
+    logHandle.dispose();
+
+    const sleepHandle = vm.newFunction(BRIDGE_SLEEP, (msHandle) => {
+      const requested = vm.getNumber(msHandle);
+      const ms = Math.max(0, Math.min(Number.isFinite(requested) ? requested : 0, MAX_SLEEP_MS));
+      const deferred = vm.newPromise();
+      if (this.disposed || this.abort.signal.aborted) return deferred.handle;
+      const entry: PendingSettlement = { deferred };
+      entry.timer = setTimeout(() => {
+        this.settleResolve(entry, JSON.stringify({ ok: true, content: "" }));
+      }, ms);
+      entry.timer.unref?.();
+      this.inflight.add(entry);
+      return deferred.handle;
+    });
+    vm.setProp(vm.global, BRIDGE_SLEEP, sleepHandle);
+    sleepHandle.dispose();
+  }
+
+  /** Runs the guest program to completion and returns the tool result. */
+  async execute(program: string): Promise<ToolExecutionResult> {
+    const { vm } = this;
+
+    const prelude = vm.evalCode(buildPrelude(this.toolNames));
+    if (prelude.error) {
+      const message = this.describeError(prelude.error);
+      if (prelude.error.alive) prelude.error.dispose();
+      return { content: `PTC sandbox bootstrap failed: ${message}`, isError: true };
+    }
+    if (prelude.value.alive) prelude.value.dispose();
+
+    // Wrap the user program in an async IIFE so top-level `await` works.
+    const evaluated = vm.evalCode(`(async () => {\n${program}\n})()`, "ptc-program.js", {
+      type: "global",
+    });
+    if (evaluated.error) {
+      const name = this.handleField(evaluated.error, "name");
+      const message = this.describeError(evaluated.error);
+      if (evaluated.error.alive) evaluated.error.dispose();
+      const label = name === "SyntaxError" ? "Syntax error in program" : "Program failed";
+      return { content: `${label}: ${message}`, isError: true };
+    }
+
+    const promiseHandle = evaluated.value;
+    try {
+      const outcome = await this.pumpUntilSettled(promiseHandle);
+      if (outcome.kind === "rejected") return this.failureResult(outcome.message);
+
+      const output = stringifySafe(outcome.value);
+      const callLines = this.log.filter((line) => line.startsWith("→"));
+      const logLine =
+        this.log.length > 0 ? `\nTool calls (${callLines.length}):\n${this.log.join("\n")}` : "";
+      return { content: `${output}${logLine}`, details: { toolCalls: callLines.length } };
+    } finally {
+      if (promiseHandle.alive) promiseHandle.dispose();
+    }
+  }
+
+  /** Aborts every outstanding host call (propagated to bridged tools). */
+  abortAll(): void {
+    if (!this.abort.signal.aborted) this.abort.abort();
+  }
+
+  /** Tears down host state. Safe to call more than once. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const entry of [...this.inflight]) {
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.deferred.alive) entry.deferred.dispose();
+    }
+    this.inflight.clear();
+    this.notify();
+    try {
+      this.runtime.removeInterruptHandler();
+    } catch {
+      // runtime may already be torn down
+    }
+  }
+
+  // --- tool bridging -------------------------------------------------------
+
+  private beginToolCall(name: string, payload: string): QuickJSDeferredPromise {
+    const { vm } = this;
+    const deferred = vm.newPromise();
+    if (this.disposed) return deferred;
+
+    if (this.abort.signal.aborted || this.interrupted) {
+      this.rejectImmediately(deferred, "PTC execution aborted.");
+      return deferred;
+    }
+    if (this.callsIssued >= this.maxToolCalls) {
+      this.rejectImmediately(
+        deferred,
+        `PTC tool call budget exhausted (${this.maxToolCalls} calls)`,
+      );
+      return deferred;
+    }
+
+    let args: Record<string, unknown>;
+    try {
+      const parsed: unknown = payload ? JSON.parse(payload) : {};
+      args = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      this.rejectImmediately(deferred, `${name}: arguments were not valid JSON`);
+      return deferred;
+    }
+
+    this.callsIssued++;
+    const entry: PendingSettlement = { deferred };
+    this.inflight.add(entry);
+    this.log.push(`→ ${name}`);
+
+    // Every bridged call goes through ToolAuthorizer first — the same gate a
+    // top-level tool call passes. PTC must not become a permission bypass.
+    void this.runAuthorized(name, args)
+      .then((res) => {
+        this.log.push(res.isError ? `✗ ${name}` : `✓ ${name}`);
+        if (res.isError) this.settleReject(entry, `${name} failed: ${res.content}`);
+        else this.settleResolve(entry, JSON.stringify({ ok: true, content: res.content }));
+      })
+      .catch((err: unknown) => {
+        this.log.push(`✗ ${name}`);
+        this.settleReject(entry, `${name} failed: ${errorMessage(err)}`);
+      });
+
+    return deferred;
+  }
+
+  /**
+   * Authorizes then executes one bridged tool call.
+   *
+   * Fails closed: if no authorizer was wired, the call is refused rather than run
+   * unapproved. A denied call surfaces to guest code as a thrown Error so the
+   * program can catch it and adapt.
+   */
+  private async runAuthorized(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<ToolExecutionResult> {
+    const decision = await this.authorizeToolCall(name, args);
+    if (!decision) {
+      return {
+        content:
+          `Nested tool call to "${name}" was not authorized: no authorization ` +
+          "context is available for this run, so the call was refused.",
+        isError: true,
+      };
+    }
+    if (!decision.allowed) {
+      return {
+        content: `Tool execution denied: ${decision.reason ?? "permission policy"}`,
+        isError: true,
+      };
+    }
+    // Honour arg rewrites/scope widening the authorizer granted for this call.
+    return await this.api.executeTool(name, decision.modifiedArgs ?? args, this.abort.signal);
+  }
+
+  private rejectImmediately(deferred: QuickJSDeferredPromise, message: string): void {
+    this.settleReject({ deferred }, message);
+  }
+
+  private settleResolve(entry: PendingSettlement, payload: string): void {
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.deferred.alive && !this.disposed) {
+      const handle = this.vm.newString(payload);
+      try {
+        entry.deferred.resolve(handle);
+      } finally {
+        handle.dispose();
+        entry.deferred.dispose();
+      }
+    } else if (entry.deferred.alive) {
+      entry.deferred.dispose();
+    }
+    this.finish(entry);
+  }
+
+  private settleReject(entry: PendingSettlement, message: string): void {
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.deferred.alive && !this.disposed) {
+      const handle = this.vm.newError(message);
+      try {
+        entry.deferred.reject(handle);
+      } finally {
+        handle.dispose();
+        entry.deferred.dispose();
+      }
+    } else if (entry.deferred.alive) {
+      entry.deferred.dispose();
+    }
+    this.finish(entry);
+  }
+
+  private finish(entry: PendingSettlement): void {
+    this.inflight.delete(entry);
+    this.notify();
+  }
+
+  private notify(): void {
+    const wake = this.wake;
+    if (wake) {
+      this.wake = null;
+      wake();
+    }
+  }
+
+  // --- guest event loop ----------------------------------------------------
+
+  /**
+   * Drives the guest event loop until the program's promise settles.
+   *
+   * QuickJS only advances guest promises when the host calls
+   * `executePendingJobs()`, so the loop alternates between:
+   *   1. waiting for an outstanding bridged host call (tool / sleep) to settle, and
+   *   2. draining the guest microtask queue.
+   */
+  private async pumpUntilSettled(promiseHandle: QuickJSHandle): Promise<SettledOutcome> {
+    const { vm, runtime } = this;
+    let stalledIterations = 0;
+
+    for (;;) {
+      if (this.abort.signal.aborted) {
+        this.stopInterpreter();
+        return { kind: "rejected", message: "PTC execution aborted by the caller." };
+      }
+      if (Date.now() > this.deadline) {
+        this.stopInterpreter();
+        return {
+          kind: "rejected",
+          message: `PTC program exceeded the ${this.timeoutMs}ms wall-clock limit.`,
+        };
+      }
+
+      const state = vm.getPromiseState(promiseHandle);
+      if (state.type === "fulfilled") {
+        return { kind: "fulfilled", value: this.consume(state.value) };
+      }
+      if (state.type === "rejected") {
+        const message = this.describeError(state.error);
+        if (state.error.alive) state.error.dispose();
+        return { kind: "rejected", message };
+      }
+
+      if (this.inflight.size > 0) {
+        // A bridged tool call or sleep is outstanding — let the host progress.
+        await new Promise<void>((resolve) => {
+          this.wake = resolve;
+        });
+        continue;
+      }
+
+      // Nothing outstanding on the host: drain guest microtasks.
+      const pumped = runtime.executePendingJobs();
+      if (pumped.error) {
+        const message = this.describeError(pumped.error);
+        if (pumped.error.alive) pumped.error.dispose();
+        if (this.isInterrupt(message)) {
+          return {
+            kind: "rejected",
+            message: `PTC program exceeded the ${this.timeoutMs}ms wall-clock limit.`,
+          };
+        }
+        return { kind: "rejected", message };
+      }
+
+      const executed = typeof pumped.value === "number" ? pumped.value : 0;
+      const after = vm.getPromiseState(promiseHandle);
+      if (after.type === "fulfilled") {
+        return { kind: "fulfilled", value: this.consume(after.value) };
+      }
+      if (after.type === "rejected") {
+        const message = this.describeError(after.error);
+        if (after.error.alive) after.error.dispose();
+        return { kind: "rejected", message };
+      }
+
+      stalledIterations = executed > 0 ? 0 : stalledIterations + 1;
+      if (stalledIterations >= MAX_STALLED_ITERATIONS) {
+        return {
+          kind: "rejected",
+          message:
+            "Program stalled: it awaits a promise nothing can resolve " +
+            "(only `tools.*`, `sleep` and guest microtasks can make progress).",
+        };
+      }
+    }
+  }
+
+  /** Stops the interpreter and rejects anything still in flight. */
+  private stopInterpreter(): void {
+    this.interrupted = true;
+    this.abortAll();
+    for (const entry of [...this.inflight]) {
+      this.settleReject(entry, "PTC execution interrupted.");
+    }
+    try {
+      this.runtime.setInterruptHandler(() => true);
+    } catch {
+      // runtime already gone
+    }
+  }
+
+  private isInterrupt(message: string): boolean {
+    return /interrupted/i.test(message);
+  }
+
+  // --- guest value inspection ---------------------------------------------
+
+  private consume(handle: QuickJSHandle): unknown {
+    try {
+      return this.vm.dump(handle);
+    } catch {
+      return undefined;
+    } finally {
+      if (handle.alive) handle.dispose();
+    }
+  }
+
+  private handleField(handle: QuickJSHandle, field: "name" | "message"): string {
+    const dump = this.safeDump(handle);
+    if (dump && typeof dump === "object" && field in dump) {
+      const value = (dump as Record<string, unknown>)[field];
+      if (value !== undefined) return String(value);
+    }
+    return "";
+  }
+
+  private describeError(handle: QuickJSHandle): string {
+    const dump = this.safeDump(handle);
+    if (typeof dump === "string") return dump;
+    if (dump && typeof dump === "object") {
+      const obj = dump as Record<string, unknown>;
+      if (obj.message !== undefined) return String(obj.message);
+      if (obj.name !== undefined) return String(obj.name);
+    }
+    return "unknown error";
+  }
+
+  private safeDump(handle: QuickJSHandle): unknown {
+    try {
+      return this.vm.dump(handle);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private failureResult(message: string): ToolExecutionResult {
+    const logTail = this.log.slice(-8).join("\n");
+    return {
+      content: `Program failed: ${message}${logTail ? `\nRecent tool calls:\n${logTail}` : ""}`,
+      isError: true,
+    };
+  }
+}
+
+/**
+ * Instantiates a pristine QuickJS WASM module. Each execution gets its own
+ * module, runtime and context, so guest state (prototype pollution,
+ * monkeypatched intrinsics, retained handles) can never survive into the next
+ * program.
+ */
+async function createIsolatedModule(): Promise<QuickJSWASMModule> {
+  return newQuickJSWASMModuleFromVariant(quickjsVariant);
 }
 
 /**
@@ -114,9 +670,12 @@ export function createPtcExecuteTool(
   api: PluginAPI,
   options: PtcPluginOptions = {},
 ): ToolDefinition {
+  const explicitTools = [...new Set(options.allowedTools ?? [])].filter((name) => name.length > 0);
   const allowedCategories = new Set(options.allowedCategories ?? DEFAULT_ALLOWED_CATEGORIES);
   const maxToolCalls = options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
   const timeoutMs = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
+  const memoryLimitBytes =
+    Math.min(options.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB) * 1024 * 1024;
 
   const tool: ToolDefinition<typeof PtcExecuteParams> = {
     name: "ptc_execute",
@@ -124,83 +683,106 @@ export function createPtcExecuteTool(
       "Run a JavaScript program that composes multiple allowlisted tool calls (loops, batching, " +
       "filtering, retries) in a single step. Tools are callable via `await tools.<name>(args)`; " +
       "the program's return value is the only thing reported back — intermediate tool results do " +
-      "not enter the conversation. Prefer this over issuing many sequential tool calls when the " +
+      "not enter the conversation. Bridged tools resolve to parsed values (JSON becomes a real " +
+      "object/array) so results can be indexed and iterated directly; `tools.<name>.raw()` " +
+      "returns the unparsed string. Prefer this over issuing many sequential tool calls when the " +
       "workflow has clear code-shaped structure (fan-out over a list, fetch-then-filter, retry " +
-      "with backoff).",
-    category: "network",
+      "with backoff). The program runs in an isolated QuickJS interpreter: there is no `process`, " +
+      "no `require`, no filesystem and no network beyond the tools listed above. Only tools " +
+      "configured for PTC are bridged; call any other tool directly instead.",
+    // Composing allowlisted calls is not a network capability per se; the tools it
+    // bridges carry their own categories. "custom" has its own permission policy
+    // (permissions.custom) instead of silently riding on network access.
+    category: "custom",
     parameters: PtcExecuteParams,
     async execute(rawArgs, ctx) {
       const program = String((rawArgs as { program?: unknown }).program ?? "").trim();
       if (!program) return { content: "Missing `program` source.", isError: true };
 
-      // Resolve allowlisted tool names from the live registry (snapshot per run
-      // so dynamically registered/MCP tools discovered later are included).
-      const toolNames = api
-        .listTools()
-        .filter((t) => allowedCategories.has(t.category))
-        .map((t) => t.name);
+      // Snapshot allowlisted tool names from the live registry so dynamically
+      // registered / MCP tools discovered later are picked up.
+      const registry = api.listTools();
+      let toolNames: string[];
+      let unknownNames: string[] = [];
+      if (explicitTools.length > 0) {
+        // Explicit allowlist wins; report typos instead of silently dropping them.
+        const known = new Set(registry.map((t) => t.name));
+        unknownNames = explicitTools.filter((name) => !known.has(name));
+        toolNames = explicitTools.filter((name) => known.has(name));
+      } else {
+        toolNames = registry.filter((t) => allowedCategories.has(t.category)).map((t) => t.name);
+      }
       if (toolNames.length === 0) {
-        return {
-          content: "No tools available for PTC (none match the allowed categories).",
-          isError: true,
-        };
+        const detail =
+          unknownNames.length > 0
+            ? `None of the configured ptc.allowedTools are registered: ${unknownNames.join(", ")}.`
+            : "No tools match the configured ptc.allowedCategories.";
+        return { content: `No tools available for PTC. ${detail}`, isError: true };
       }
+      // Some names resolved, some did not: run anyway but tell the model, so a
+      // misconfigured allowlist looks like a config bug rather than a missing tool.
+      const unknownNotice =
+        unknownNames.length > 0
+          ? `Ignored unknown ptc.allowedTools entries: ${unknownNames.join(", ")}.`
+          : "";
 
-      const abort = new AbortController();
-      const onOuterAbort = () => abort.abort();
-      ctx.signal.addEventListener("abort", onOuterAbort, { once: true });
+      // Nested calls must re-enter ToolAuthorizer. When the host did not wire one
+      // (e.g. a plugin unit test or an embedding without a session runtime) we still
+      // refuse every bridged call instead of silently executing it unapproved.
+      const authorizeToolCall: ToolCallAuthorizer =
+        ctx.authorizeToolCall ?? (async () => undefined);
 
-      const run: PtcRunState = {
-        api,
-        abort,
-        callsIssued: 0,
-        maxToolCalls,
-        log: [],
-      };
+      let module: QuickJSWASMModule | null = null;
+      let runtime: QuickJSRuntime | null = null;
+      let vm: QuickJSContext | null = null;
+      let execution: PtcExecution | null = null;
 
-      // Wrap the user program in an async IIFE so top-level `await` works.
-      let script: Script;
       try {
-        script = new Script(`(async () => {\n${program}\n})()`, {
-          filename: "ptc-program.js",
-        });
-      } catch (err) {
-        return {
-          content: `Syntax error in program: ${err instanceof Error ? err.message : String(err)}`,
-          isError: true,
-        };
-      }
+        module = await createIsolatedModule();
+        if (ctx.signal.aborted) {
+          return { content: "PTC execution aborted by the caller.", isError: true };
+        }
+        runtime = module.newRuntime();
+        runtime.setMemoryLimit(memoryLimitBytes);
+        runtime.setMaxStackSize(1024 * 1024);
+        runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + timeoutMs));
+        vm = runtime.newContext();
 
-      const sandboxContext = makeSandboxContext(run, toolNames);
-      const timer = setTimeout(() => abort.abort(), timeoutMs);
-
-      let result: unknown;
-      try {
-        const promise = script.runInContext(sandboxContext, {
-          timeout: timeoutMs,
-          displayErrors: true,
-        }) as Promise<unknown>;
-        result = await promise;
+        execution = new PtcExecution(
+          api,
+          vm,
+          runtime,
+          toolNames,
+          maxToolCalls,
+          timeoutMs,
+          authorizeToolCall,
+          ctx.signal,
+        );
+        execution.installBridge();
+        const result = await execution.execute(program);
+        if (unknownNotice && !result.isError) {
+          return { ...result, content: `${unknownNotice}\n${result.content}` };
+        }
+        return result;
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const logTail = run.log.slice(-8).join("\n");
-        return {
-          content: `Program failed: ${message}${logTail ? `\nRecent tool calls:\n${logTail}` : ""}`,
-          isError: true,
-        };
+        return { content: `PTC sandbox error: ${errorMessage(err)}`, isError: true };
       } finally {
-        clearTimeout(timer);
-        ctx.signal.removeEventListener("abort", onOuterAbort);
+        try {
+          execution?.dispose();
+        } catch {
+          // best effort
+        }
+        try {
+          vm?.dispose();
+        } catch {
+          // best effort
+        }
+        try {
+          runtime?.dispose();
+        } catch {
+          // best effort
+        }
       }
-
-      const output = stringifySafe(result);
-      const callLines = run.log.filter((l) => l.startsWith("→"));
-      const logLine =
-        run.log.length > 0 ? `\nTool calls (${callLines.length}):\n${run.log.join("\n")}` : "";
-      return {
-        content: `${output}${logLine}`,
-        details: { toolCalls: callLines.length },
-      };
     },
   };
   return tool as unknown as ToolDefinition;
@@ -212,9 +794,9 @@ export function createPtcExecuteTool(
 export function createPtcPlugin(options: PtcPluginOptions = {}): AgentPlugin {
   return {
     name: "ptc",
-    version: "0.1.0",
+    version: "0.2.0",
     description:
-      "Programmatic Tool Calling: lets the model compose allowlisted tool calls as sandboxed JavaScript programs (loops, batching, retries) instead of ReAct-style step-by-step calls",
+      "Programmatic Tool Calling: lets the model compose allowlisted tool calls as QuickJS-sandboxed JavaScript programs (loops, batching, retries) instead of ReAct-style step-by-step calls",
     setup(api: PluginAPI) {
       api.registerTool(createPtcExecuteTool(api, options));
     },

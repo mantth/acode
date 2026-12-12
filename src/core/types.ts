@@ -99,7 +99,17 @@ export interface AgentMessage {
   metadata?: Record<string, unknown>;
 }
 
-export type ToolCategory = "read" | "write" | "execute" | "network" | "memory" | "mcp" | "custom";
+/** Canonical tool categories — the single source of truth for schemas and UIs. */
+export const TOOL_CATEGORIES = [
+  "read",
+  "write",
+  "execute",
+  "network",
+  "memory",
+  "mcp",
+  "custom",
+] as const;
+export type ToolCategory = (typeof TOOL_CATEGORIES)[number];
 
 export type PermissionPolicy = "allow" | "ask" | "deny";
 
@@ -207,6 +217,28 @@ export type UserQuestionHandler = (
   req: UserQuestionRequest,
 ) => Promise<UserQuestionResponse | null>;
 
+/**
+ * Result of running a tool call through `ToolAuthorizer`.
+ * Kept structural (rather than importing the authorizer) so `core/types` stays free of
+ * cycles; `ToolAuthorizationResult` in `core/tool-authorizer` is assignable to it.
+ */
+export interface ToolCallAuthorization {
+  allowed: boolean;
+  reason?: string;
+  modifiedArgs?: Record<string, unknown>;
+  allowOutsideWorkspace?: boolean;
+}
+
+/**
+ * Authorizes a nested tool call made from inside another tool (e.g. a PTC-bridged
+ * call). Returning `undefined` means "no authorizer wired" and the caller must fail
+ * closed rather than execute unauthorised.
+ */
+export type ToolCallAuthorizer = (
+  toolName: string,
+  args: Record<string, unknown>,
+) => Promise<ToolCallAuthorization | undefined>;
+
 export interface ToolExecutionContext {
   sessionId: string;
   workspaceId: string;
@@ -217,6 +249,12 @@ export interface ToolExecutionContext {
   allowOutsideWorkspace?: boolean;
   /** External directory whitelist (config allowedExternalRoots + session temporary paths) */
   allowedExternalPaths?: string[];
+  /**
+   * Authorizer for *nested* tool calls issued from inside a running tool (e.g. PTC).
+   * Present only when the host wired one; tools must treat it as mandatory and fail
+   * closed when it is missing, rather than executing a nested call unapproved.
+   */
+  authorizeToolCall?: ToolCallAuthorizer;
   emitUpdate?: (chunk: string) => void;
   /**
    * Interactive question channel provided by the active frontend. `undefined` when the

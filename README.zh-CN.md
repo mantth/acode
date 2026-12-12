@@ -21,7 +21,7 @@
   - **内层循环（Inner Loop）**：流式接收 LLM 输出，执行带输出保护与权限校验的工具调用，并支持**运行中实时纠偏**（`!steer <消息>` 或运行中直接输入），干净跳过剩余工具并立刻引导模型调整方向。
   - **程序性 + 陈述性记忆**：`skill_write` / `skill_delete` 允许智能体自行编写可复用的 `SKILL.md` 流程（工作区或全局作用域），后续会话通过 `skill_load` 加载 —— 与存储事实的 `memory_save` 区分。`skill_write` 是 `category: "write"` 工具，因此走审批与 diff 预览；全局作用域写入会正确地经过「工作区外写入」策略校验。
   - **可续做的上限打断**：当 `maxInnerSteps`、`maxToolCallsPerTurn` 或工具错误熔断导致本轮被截断时，返回前会向会话写入一份自然语言的**进度检查点** —— 已完成什么、还有哪些未执行、为什么停下。因此下一轮会接着做，而不是重做已完成的工作或悄悄丢掉剩余任务（可用 `context.progressCheckpoint: false` 关闭）。
-  - **可配置的自主执行预算**：默认步数与工具调用预算有限，但完全以你的配置为准 —— 把 `maxInnerSteps` 或 `maxToolCallsPerTurn` 设为 `0` 即彻底取消该限制（不再有隐藏的内置上限）。每轮仍有墙钟截止时间、模型流空闲超时、工具与审批看门狗，并且随时可以 `abort`。相同只读调用反复返回同一结果、连续空响应或连续输出截断时，会带检查点停止，而不是继续空转。
+  - **可配置的自主执行预算**：`maxInnerSteps` 与 `maxToolCallsPerTurn` 均默认 `0`，即完全无内置封顶 —— 两者完全以你的配置为准：设为正整数 `N` 即每轮最多 `N` 步 / `N` 次工具调用，设为 `0` 则不设限（不再有隐藏的内置上限）。每轮仍有墙钟截止时间、模型流空闲超时、工具与审批看门狗，并且随时可以 `abort`。相同只读调用反复返回同一结果、连续空响应或连续输出截断时，会带检查点停止，而不是继续空转。
 - **多提供商 LLM 适配层**（`src/llm/`）：
   - 基于原生 `fetch` + SSE 流式解析，零重型 SDK 依赖：
     - `openai-compat`：支持 OpenAI Chat Completions（`/v1/chat/completions`）及所有兼容服务（DeepSeek、OpenRouter、Ollama、vLLM、通义千问、Moonshot 等）。
@@ -50,7 +50,7 @@
   - 插件可注册自定义工具、斜杠命令、生命周期钩子（`onContextBuild`、`beforeModelCall`、`afterModelCall`、`beforeToolCall`、`afterToolCall`）、LLM 提供商以及前端适配器。
   - 默认内置零 React 依赖的原生终端 **TUI 插件**（`default-tui`）与跨平台 **Web GUI 工作台**（支持浅色 / 深色 / 跟随系统主题），共用同一套 `AgentController` + `AgentEventBus` 契约。
   - **交互式提问（`ask_question`）插件**（`plugins: ["ask-question"]`）：模型可以停下来问用户而不是自行猜测——给出问题与 1-8 个推荐选项（每项可带一行利弊说明），用户既可以一键选择，也可以自己输入自定义回答。TUI 渲染编号选项，GUI 渲染内联提问卡片，回答会作为普通工具结果返回给模型。无界面场景（子智能体、eval、ACP）不会阻塞当前轮次，而是降级为文字回答提示模型改用自然语言提问。
-  - **程序化工具调用（PTC）插件**（`plugins: ["ptc"]`）：模型编写一段沙箱化 JavaScript 程序，通过 `await tools.<name>(args)` 在 `node:vm` 解释器内编排白名单工具调用——循环、批量、重试、分支一次完成；中间结果不进入模型上下文，只返回程序最终值（EMNLP 2026 工业界论文实测多步工作流可减少约 77% 输入 token）。默认仅桥接 `read`/`network` 类工具，写文件/执行命令等工具不进沙箱，逐次调用的权限审批路径不会被绕过；每次执行的调用次数与运行时长均有上限。
+  - **程序化工具调用（PTC）插件**（`plugins: ["ptc"]`）：模型编写一段沙箱化 JavaScript 程序，通过 `await tools.<name>(args)` 在隔离的 QuickJS（WebAssembly）解释器内编排白名单工具调用——独立 JS 引擎，没有 `process`、`require`、文件系统、网络与定时器；循环、批量、重试、分支一次完成；中间结果不进入模型上下文，只返回程序最终值（EMNLP 2026 工业界论文实测多步工作流可减少约 77% 输入 token）。桥接工具直接返回已解析的值（JSON 对象/数组变为真实值，其余保持字符串），需要原始文本时用 `tools.<name>.raw()`；可用工具面**可配置**：`ptc.allowedTools`（显式工具名）或 `ptc.allowedCategories`（默认仅 `read`）；桥接调用会重新经过 `ToolAuthorizer`（分类策略与交互式审批依然生效，无授权上下文时整体 fail-closed），且 `ptc_execute` 本身的分类为 `custom` 而非 `network`；写文件/执行命令等工具不进沙箱，逐次调用的权限审批路径不会被绕过；每次执行的调用次数、堆内存与运行时长均有上限，且每次执行都使用全新的运行时，沙箱状态不会跨程序残留。
 - **中英文双语界面**（`src/i18n/`）：
   - TUI 与 GUI 完整支持英文 / 简体中文实时切换（斜杠命令名本体保持英文不变，仅翻译说明与界面文案）。
   - 可通过 `--lang zh`、`ACODE_LANG=zh`、配置文件 `"locale": "zh"`、`/lang zh` 或 GUI 顶栏 `EN | 中文` 按钮切换。
@@ -156,8 +156,8 @@ pnpm build:desktop
   "frontend": "tui",
   "locale": "zh",
   "permissionMode": "default",
-  "maxInnerSteps": 40,
-  "maxToolCallsPerTurn": 100,
+  "maxInnerSteps": 0,
+  "maxToolCallsPerTurn": 0,
   "maxRepeatedToolResults": 2,
   "turnTimeoutMs": 1200000,
   "llmIdleTimeoutMs": 60000,
@@ -225,7 +225,7 @@ pnpm build:desktop
 
 `sandbox.mode: "auto"` picks the cheapest enforced boundary available: `mxc` on Windows (when `@microsoft/mxc-sdk` is installed), `bwrap` on Linux, seatbelt on macOS, and `docker` as a last resort`.
 
-`maxInnerSteps` / `maxToolCallsPerTurn` 设为 `0` 表示不做任何步数 / 工具调用限制（不再有内置上限）。长时间运行仍受配置的墙钟截止时间、模型流空闲超时、单工具看门狗以及随时可用的 `abort` 约束。
+`maxInnerSteps` / `maxToolCallsPerTurn` 设为 `0` 表示不做任何步数 / 工具调用限制（不再有内置上限）。两者的默认值均为 `0`，因此开箱状态下限制一轮的只有各类看门狗、工具错误熔断与重复检测；设为正整数 `N` 即把每轮步数或工具调用精确限制在 `N` 次。长时间运行仍受配置的墙钟截止时间、模型流空闲超时、单工具看门狗以及随时可用的 `abort` 约束。
 
 `trace.includeText` 默认 `false`：trace 只保留分片/字符数与 SHA-256 前缀而非流式文本，因此体积小、可长期留存。需要精确保留模型输出以便回放调试时再开启（建议同时保持 `trace.redact` 开启）。
 

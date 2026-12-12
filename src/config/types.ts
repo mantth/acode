@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TOOL_CATEGORIES } from "../core/types.js";
 import { LOCALES } from "../i18n/index.js";
 
 export const ProviderProtocolSchema = z.enum([
@@ -112,6 +113,7 @@ export const MemoryConfigSchema = z.object({
 export type MemoryConfig = z.infer<typeof MemoryConfigSchema>;
 
 export const PermissionPolicySchema = z.enum(["allow", "ask", "deny"]);
+export const ToolCategorySchema = z.enum(TOOL_CATEGORIES);
 export const PermissionModeSchema = z.enum(["default", "read-only", "auto-edit", "full-auto"]);
 
 export const PermissionsConfigSchema = z.object({
@@ -132,6 +134,27 @@ export const PermissionsConfigSchema = z.object({
   allowedExternalRoots: z.array(z.string()).default([]),
 });
 export type PermissionsConfig = z.infer<typeof PermissionsConfigSchema>;
+
+/**
+ * Programmatic Tool Calling (PTC) sandbox policy.
+ *
+ * `allowedTools` is an explicit allowlist of tool names the sandboxed program may
+ * call via `tools.<name>(...)`. When empty the bridge falls back to
+ * `allowedCategories`. Every bridged call is still re-authorized by ToolAuthorizer.
+ */
+export const PtcConfigSchema = z.object({
+  /** Explicit tool-name allowlist. Takes precedence over `allowedCategories` when non-empty. */
+  allowedTools: z.array(z.string()).default([]),
+  /** Category-based allowlist, used when `allowedTools` is empty. */
+  allowedCategories: z.array(ToolCategorySchema).default(["read"]),
+  /** Max tool calls issued from inside one program (default 24). */
+  maxToolCalls: z.number().int().min(1).max(500).optional(),
+  /** Program wall-clock limit in ms (default 60_000, hard cap 300_000). */
+  timeoutMs: z.number().int().min(100).max(300_000).optional(),
+  /** Heap limit for the QuickJS runtime, in MB (default 64, hard cap 512). */
+  memoryLimitMb: z.number().int().min(8).max(512).optional(),
+});
+export type PtcConfig = z.infer<typeof PtcConfigSchema>;
 
 export const SubAgentRoleConfigSchema = z.object({
   /** Optional provider override for this sub-agent role */
@@ -165,9 +188,9 @@ export const SubAgentsConfigSchema = z.object({
   defaultThinkingLevel: ThinkingLevelSchema.optional(),
   /** Per-role overrides (e.g. "research", "worker", or custom role names) */
   roles: z.record(z.string(), SubAgentRoleConfigSchema).default({}),
-  /** Default inner loop step limit for spawned sub-agents (0 = unlimited) */
+  /** Default inner loop step limit for spawned sub-agents (0 = unlimited; default 0 = no ceiling) */
   defaultMaxInnerSteps: z.number().int().min(0).max(200).default(0),
-  /** Default total tool call limit per sub-agent turn (0 = unlimited) */
+  /** Default total tool call limit per sub-agent turn (0 = unlimited; default 0 = no ceiling) */
   defaultMaxToolCallsPerTurn: z.number().int().min(0).max(500).default(0),
 });
 export type SubAgentsConfig = z.infer<typeof SubAgentsConfigSchema>;
@@ -341,9 +364,15 @@ export const AgentConfigSchema = z.object({
   frontend: z.string().default("tui"),
   locale: LocaleSchema.default("en"),
   permissionMode: PermissionModeSchema.default("default"),
-  /** Maximum LLM steps per inner loop turn (0 = unlimited) */
+  /**
+   * Maximum LLM steps per inner loop turn. Defaults to 0 (no built-in ceiling):
+   * `0` = unlimited; any positive N is enforced exactly as configured.
+   */
   maxInnerSteps: z.number().int().min(0).default(0),
-  /** Maximum individual tool executions per turn (0 = unlimited) */
+  /**
+   * Maximum individual tool executions per turn. Defaults to 0 (no built-in ceiling):
+   * `0` = unlimited; any positive N is enforced exactly as configured.
+   */
   maxToolCallsPerTurn: z.number().int().min(0).default(0),
   /** Circuit breaker: stop turn after N consecutive failed tool executions (0 = disabled) */
   maxConsecutiveToolErrors: z.number().int().min(0).default(5),
@@ -393,6 +422,11 @@ export const AgentConfigSchema = z.object({
   providers: z.record(z.string(), ProviderConfigSchema).default({}),
   mcpServers: z.record(z.string(), MCPServerConfigSchema).default({}),
   plugins: z.array(z.string()).default([]),
+  /** Programmatic Tool Calling sandbox policy (used when the `ptc` plugin is enabled). */
+  ptc: PtcConfigSchema.default({
+    allowedTools: [],
+    allowedCategories: ["read"],
+  }),
   context: ContextConfigSchema.default({
     contextWindow: 512_000,
     maxOutputTokens: 16_384,

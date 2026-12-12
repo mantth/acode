@@ -21,7 +21,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
   - **Inner Loop**: streams LLM responses, executes tools with output guarding and permission hooks, and supports **mid-turn steering** (`!steer <msg>` or typing while running) that skips pending tools cleanly and redirects the model immediately.
   - **Procedural + declarative memory**: `skill_write` / `skill_delete` let the agent author reusable `SKILL.md` procedures (workspace or global scope) that future sessions load via `skill_load` — distinct from `memory_save`, which stores facts. `skill_write` is a `category: "write"` tool, so it goes through approval and diff preview, and a global-scope write is correctly routed through the outside-workspace policy.
   - **Resumable limit interruptions**: when `maxInnerSteps`, `maxToolCallsPerTurn`, or the tool-error circuit breaker cuts a turn short, a plain-language **progress checkpoint** is written into the session before the loop returns — what was already done, what is still pending, and why it stopped. The next turn therefore resumes instead of redoing finished work or silently dropping the rest (disable with `context.progressCheckpoint: false`).
-  - **Configurable autonomous turn budget**: default step/tool budgets are finite, but they are exactly what you configure — setting `maxInnerSteps` or `maxToolCallsPerTurn` to `0` removes the limit entirely (there is no hidden built-in ceiling). Each turn still has a wall-clock deadline, each model stream has an idle timeout, each tool/approval has a watchdog, and `abort` always works. Identical successful read-only calls, repeated empty responses, and repeated output truncation stop with a checkpoint instead of looping.
+  - **Configurable autonomous turn budget**: both `maxInnerSteps` and `maxToolCallsPerTurn` default to `0`, i.e. no built-in cap at all — each is exactly what you configure, so a positive `N` caps a turn at `N` steps / `N` tool calls and `0` leaves it unbounded (there is no hidden built-in ceiling). Each turn still has a wall-clock deadline, each model stream has an idle timeout, each tool/approval has a watchdog, and `abort` always works. Identical successful read-only calls, repeated empty responses, and repeated output truncation stop with a checkpoint instead of looping.
 - **Multi-Provider LLM Layer** (`src/llm/`):
   - Lightweight native `fetch` + SSE streaming adapters with zero heavy SDK bloat:
     - `openai-compat`: OpenAI Chat Completions (`/v1/chat/completions`) and all compatible services (DeepSeek, OpenRouter, Ollama, vLLM, Qwen, Moonshot, etc.).
@@ -46,7 +46,7 @@ A lightweight coding agent built in a single-package modular TypeScript architec
   - Plugins can register custom tools, slash commands, lifecycle hooks (`onContextBuild`, `beforeModelCall`, `afterModelCall`, `beforeToolCall`, `afterToolCall`), LLM providers, and **Frontend Adapters**.
   - Ships with a lightweight zero-React native terminal **TUI plugin** (`default-tui`) and a cross-platform **Web GUI workbench** sharing the exact same `AgentController` + `AgentEventBus` contract.
   - **Interactive questions (`ask_question`)** plugin (`plugins: ["ask-question"]`): the model can stop and ask the user instead of guessing — it supplies the question plus 1-8 recommended options (each with an optional one-line trade-off description) and the user either picks one with a click or types a custom answer. The TUI renders numbered options, the GUI renders an inline question card; the answer is returned as a normal tool result. Headless runs (sub-agents, eval, ACP) degrade to a text answer instead of blocking the turn.
-  - **Programmatic Tool Calling (PTC)** plugin (`plugins: ["ptc"]`): the model writes one sandboxed JavaScript program that composes allowlisted tool calls — loops, batching, retries, branching — via `await tools.<name>(args)` inside a `node:vm` interpreter with no I/O globals. Intermediate results never enter the model context; only the program's return value is reported (EMNLP 2026 industry-track deployments measured ~77% fewer input tokens on multi-step workflows). Only `read`/`network` tools are bridged by default so the per-call permission approval path can never be bypassed; per-program tool-call budget and wall-clock timeout are enforced.
+  - **Programmatic Tool Calling (PTC)** plugin (`plugins: ["ptc"]`): the model writes one sandboxed JavaScript program that composes allowlisted tool calls — loops, batching, retries, branching — via `await tools.<name>(args)` inside an isolated QuickJS (WebAssembly) interpreter — a separate JS engine with no `process`, `require`, filesystem, network or timers. Intermediate results never enter the model context; only the program's return value is reported (EMNLP 2026 industry-track deployments measured ~77% fewer input tokens on multi-step workflows). Bridged tools resolve to parsed values (JSON objects/arrays become real values, everything else stays a string) with `tools.<name>.raw()` for the untouched payload. The tool surface is **configurable** via `ptc.allowedTools` (explicit names) or `ptc.allowedCategories` (default: `read` only), every bridged call is re-authorized through `ToolAuthorizer` (so category policy and interactive approval still apply), and the `ptc_execute` tool itself is categorized `custom` rather than `network`; per-program tool-call budget, heap cap and wall-clock timeout are enforced, and each run gets a fresh runtime so guest state never persists.
 - **Bilingual UI (English / 简体中文)** (`src/i18n/`):
   - Full runtime EN/ZH switching across TUI and GUI via `--lang`, `ACODE_LANG`, `"locale"` config, `/lang`, or the GUI topbar toggle (slash command names remain English).
 - **Built-in MCP Support** (`src/mcp/`):
@@ -141,8 +141,8 @@ pnpm build:desktop
   "frontend": "tui",
   "locale": "en",
   "permissionMode": "default",
-  "maxInnerSteps": 40,
-  "maxToolCallsPerTurn": 100,
+  "maxInnerSteps": 0,
+  "maxToolCallsPerTurn": 0,
   "maxRepeatedToolResults": 2,
   "turnTimeoutMs": 1200000,
   "llmIdleTimeoutMs": 60000,
@@ -208,9 +208,26 @@ pnpm build:desktop
 }
 ```
 
+Programmatic Tool Calling is configured under `ptc` (only used when `plugins` includes `ptc`):
+
+```json
+{
+  "plugins": ["ptc"],
+  "ptc": {
+    "allowedTools": ["read", "grep", "glob", "web_search"],
+    "allowedCategories": ["read"],
+    "maxToolCalls": 24,
+    "timeoutMs": 60000,
+    "memoryLimitMb": 64
+  }
+}
+```
+
+`allowedTools` is an explicit name allowlist and takes precedence over `allowedCategories` when non-empty; unknown names are reported back to the model instead of being silently dropped. `allowedCategories` defaults to `["read"]`. Every bridged call is re-authorized through the same `ToolAuthorizer` a top-level tool call uses, so the normal category policy, outside-workspace/symlink guards, bash risk classification and interactive approval prompt all still apply — the allowlist is the *first* gate, not the only one. A call that the authorizer denies surfaces to the program as a thrown error it can catch, and PTC fails closed (refusing every bridged call) when no authorizer is wired.
+
 `sandbox.mode: "auto"` picks the cheapest enforced boundary available: `mxc` on Windows (when `@microsoft/mxc-sdk` is installed), `bwrap` on Linux, seatbelt on macOS, and `docker` as a last resort.
 
-`maxInnerSteps` / `maxToolCallsPerTurn` accept `0` to run without any step / tool-call limit (there is no built-in ceiling any more). Long runs stay bounded by the configured wall-clock deadline, the model-stream idle timeout, the per-tool watchdog, and your own `abort`.
+`maxInnerSteps` / `maxToolCallsPerTurn` accept `0` to run without any step / tool-call limit (there is no built-in ceiling any more). Both `maxInnerSteps` and `maxToolCallsPerTurn` default to `0`, so out of the box only the watchdogs, the tool-error circuit breaker and the repeat-detection rails bound a turn; set a positive `N` to cap steps or tool calls per turn at exactly `N`. Long runs stay bounded by the configured wall-clock deadline, the model-stream idle timeout, the per-tool watchdog, and your own `abort`.
 
 `trace.includeText` defaults to `false`: traces keep chunk/char counts and a SHA-256 prefix instead of the streamed text, so they stay small and safe to keep around. Set it to `true` (with `trace.redact` still on) when you need the actual model output for replay debugging.
 

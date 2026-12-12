@@ -137,7 +137,15 @@ function initCapabilitiesLayer(params: {
   pluginHost.registerOptionalPluginFactory("opencode-provider", () =>
     createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
-  pluginHost.registerOptionalPluginFactory("ptc", () => createPtcPlugin());
+  pluginHost.registerOptionalPluginFactory("ptc", () =>
+    createPtcPlugin({
+      allowedTools: params.config.ptc.allowedTools,
+      allowedCategories: params.config.ptc.allowedCategories,
+      maxToolCalls: params.config.ptc.maxToolCalls,
+      timeoutMs: params.config.ptc.timeoutMs,
+      memoryLimitMb: params.config.ptc.memoryLimitMb,
+    }),
+  );
   pluginHost.registerOptionalPluginFactory("trace-inspector", () =>
     createTraceInspectorPlugin({
       tracesDir: join(params.workspace.workspaceDataDir, "traces"),
