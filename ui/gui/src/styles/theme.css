@@ -3765,9 +3765,16 @@ pre,
 }
 
 .ext-whitelist-scope-hint {
-  margin-bottom: 6px;
-  line-height: 1.45;
-  opacity: 0.75;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  opacity: 0.7;
+  cursor: help;
+  flex: none;
+}
+
+.ext-whitelist-scope-hint:hover {
+  opacity: 1;
 }
 
 .ext-whitelist-input {

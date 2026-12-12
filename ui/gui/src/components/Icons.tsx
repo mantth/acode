@@ -183,6 +183,16 @@ export function ShieldIcon(props: IconProps) {
   );
 }
 
+export function InfoIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <line x1="12" y1="11.5" x2="12" y2="16.5" />
+      <circle cx="12" cy="7.9" r="0.6" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}
+
 export function FolderIcon(props: IconProps) {
   return (
     <Icon {...props}>
