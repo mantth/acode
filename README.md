@@ -93,6 +93,8 @@ pnpm build
 pnpm test
 ```
 
+The registry is pinned to `https://registry.npmjs.org/` in `pnpm-workspace.yaml`, so every machine and CI resolves from the same source and `pnpm-lock.yaml` never carries mirror-specific tarball URLs. If your global pnpm/npm config points at a mirror and you want to use it locally, override it for that command only (`pnpm install --registry=<mirror>`) — do not commit a lockfile generated against a different registry.
+
 Configure an API key (or copy `.env.example`) and run the interactive TUI:
 
 ```bash

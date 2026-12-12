@@ -1,2 +1,9 @@
+# Pin the registry so every machine/CI resolves and regenerates pnpm-lock.yaml
+# from the same source. Without this, a contributor whose global config points at
+# a mirror (e.g. registry.npmmirror.com) writes that mirror tarball URLs into the
+# lockfile, and pnpm supply-chain verification then rejects those entries on any
+# machine using the default registry.
+registry: https://registry.npmjs.org/
+
 allowBuilds:
   esbuild: true

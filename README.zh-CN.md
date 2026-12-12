@@ -98,6 +98,8 @@ pnpm build
 pnpm test
 ```
 
+Registry 已在 `pnpm-workspace.yaml` 中固定为 `https://registry.npmjs.org/`，保证所有机器与 CI 从同一源解析，`pnpm-lock.yaml` 不会再写入镜像专属的 tarball URL。若你的全局 pnpm/npm 配置指向镜像、又想在本机使用，请仅对该命令覆盖（`pnpm install --registry=<镜像>`），不要把针对其他 registry 生成的 lockfile 提交上来。
+
 配置 API Key（或复制 `.env.example`）后启动交互式 TUI：
 
 ```bash
