@@ -351,6 +351,36 @@ export const guiApi = {
     });
   },
 
+  trashSession(
+    sessionId: string,
+  ): Promise<{ trashed: boolean; sessionId: string; activeSession: SessionRecord | null }> {
+    return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/trash`, {
+      method: "POST",
+    });
+  },
+
+  restoreSession(sessionId: string): Promise<{ restored: boolean; sessionId: string }> {
+    return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/restore`, {
+      method: "POST",
+    });
+  },
+
+  restoreAllTrashedSessions(): Promise<{ restoredCount: number }> {
+    return apiFetch("/api/sessions/trash/restore-all", {
+      method: "POST",
+    });
+  },
+
+  emptyTrash(): Promise<{
+    deletedSessionIds: string[];
+    skippedSessionIds: string[];
+    activeSession: SessionRecord | null;
+  }> {
+    return apiFetch("/api/sessions/trash", {
+      method: "DELETE",
+    });
+  },
+
   deleteSession(
     sessionId: string,
   ): Promise<{ deleted: boolean; sessionId: string; activeSession: SessionRecord }> {

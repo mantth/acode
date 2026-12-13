@@ -558,6 +558,91 @@ export class GuiServer {
     return this.sharedSqlite;
   }
 
+  private getAllSqlites(): SqliteStore[] {
+    const stores = new Set<SqliteStore>();
+    for (const entry of this.workspaceEntries.values()) {
+      if (entry.container) stores.add(entry.container.sqlite);
+    }
+    if (this.initialController && isSessionRuntime(this.initialController)) {
+      stores.add(this.initialController.sqlite);
+    }
+    if (this.sharedSqlite) {
+      stores.add(this.sharedSqlite);
+    }
+    return [...stores];
+  }
+
+  private async ensureActiveSessionNot(
+    sessionId: string,
+    entry: WorkspaceHostEntry,
+  ): Promise<void> {
+    if (this.activeSessionId !== sessionId) return;
+    if (entry.container) {
+      const remaining = entry.container.repo.listSessions(50);
+      const next =
+        remaining.find(
+          (s) => s.sessionId !== sessionId && s.depth === 0 && s.role === "main" && !s.trashedAt,
+        ) ??
+        remaining.find((s) => s.sessionId !== sessionId && !s.trashedAt) ??
+        entry.container.repo.createSession({
+          provider: entry.container.config.defaultProvider,
+          model: entry.container.config.defaultModel,
+        });
+      const nextSlot = await this.getOrCreateSessionSlot(next.sessionId, {
+        workspaceId: entry.workspaceId,
+      });
+      this.activeWorkspaceId = nextSlot.workspaceId;
+      this.activeSessionId = nextSlot.sessionId;
+    } else if (entry.fallbackController) {
+      this.activeSessionId = entry.fallbackController.getSessionInfo().sessionId;
+    }
+  }
+
+  private async permanentlyDeleteSession(sessionId: string): Promise<boolean> {
+    const loadedSlot = this.sessionSlots.get(sessionId);
+    if (loadedSlot && this.isSlotRunning(loadedSlot)) {
+      throw new HttpError(409, "Cannot delete a session while it is currently running");
+    }
+
+    let record: SessionRecord | null = null;
+    for (const store of this.getAllSqlites()) {
+      record = store.getSession(sessionId);
+      if (record) break;
+    }
+    const targetWorkspaceId =
+      loadedSlot?.workspaceId ?? record?.workspaceId ?? this.activeWorkspaceId;
+    const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId: targetWorkspaceId });
+
+    if (loadedSlot?.owned) {
+      await this.disposeSessionSlot(sessionId);
+    }
+
+    let deleted = false;
+    if (entry.container) {
+      const existing = entry.container.repo.getSession(sessionId);
+      deleted = entry.container.repo.deleteSession(sessionId);
+      if (deleted && existing?.worktreePath) {
+        try {
+          removeGitWorktree(entry.workspaceRoot, existing.worktreePath, {
+            branch: existing.worktreeBranch,
+            deleteBranch: false,
+          });
+        } catch {
+          // ignore worktree removal error
+        }
+      }
+    } else if (entry.fallbackController) {
+      deleted = entry.fallbackController.deleteSession(sessionId);
+    }
+
+    if (!deleted) {
+      return false;
+    }
+
+    await this.ensureActiveSessionNot(sessionId, entry);
+    return true;
+  }
+
   private canOpenWorkspaces(): boolean {
     return Boolean(this.createWorkspaceContainer || this.onSwitchWorkspace);
   }
@@ -2983,64 +3068,129 @@ export class GuiServer {
       return;
     }
 
-    const sessionDeleteMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
-    if (sessionDeleteMatch?.[1] && method === "DELETE") {
-      const sessionId = decodeURIComponent(sessionDeleteMatch[1]);
-      const loadedSlot = this.sessionSlots.get(sessionId);
-      if (loadedSlot && this.isSlotRunning(loadedSlot)) {
-        throw new HttpError(409, "Cannot delete a session while it is currently running");
+    if (pathname === "/api/sessions/trash/restore-all" && method === "POST") {
+      let restoredCount = 0;
+      for (const store of this.getAllSqlites()) {
+        restoredCount += store.restoreAllTrashedSessions();
       }
+      this.broadcastSse("state_changed", {
+        reason: "trash_restored",
+        restoredCount,
+      });
+      sendJson(res, 200, { restoredCount });
+      return;
+    }
 
-      const sqlite = this.getSharedSqlite();
-      const record = sqlite?.getSession(sessionId) ?? null;
-      const targetWorkspaceId =
-        loadedSlot?.workspaceId ?? record?.workspaceId ?? this.activeWorkspaceId;
-      const entry = await this.resolveWorkspaceEntryByIdOrRoot({ workspaceId: targetWorkspaceId });
-
-      if (loadedSlot?.owned) {
-        await this.disposeSessionSlot(sessionId);
-      }
-
-      let deleted = false;
-      if (entry.container) {
-        const existing = entry.container.repo.getSession(sessionId);
-        deleted = entry.container.repo.deleteSession(sessionId);
-        if (deleted && existing?.worktreePath) {
-          try {
-            removeGitWorktree(entry.workspaceRoot, existing.worktreePath, {
-              branch: existing.worktreeBranch,
-              deleteBranch: false,
-            });
-          } catch {
-            // ignore worktree removal error
+    if (pathname === "/api/sessions/trash" && method === "DELETE") {
+      const seen = new Set<string>();
+      const trashedSessions: SessionRecord[] = [];
+      for (const store of this.getAllSqlites()) {
+        for (const s of store.listTrashedSessions(undefined, 10_000)) {
+          if (!seen.has(s.sessionId)) {
+            seen.add(s.sessionId);
+            trashedSessions.push(s);
           }
         }
-      } else if (entry.fallbackController) {
-        deleted = entry.fallbackController.deleteSession(sessionId);
       }
 
-      if (!deleted) {
+      const deletedSessionIds: string[] = [];
+      const skippedSessionIds: string[] = [];
+      for (const s of trashedSessions) {
+        const loadedSlot = this.sessionSlots.get(s.sessionId);
+        if (loadedSlot && this.isSlotRunning(loadedSlot)) {
+          skippedSessionIds.push(s.sessionId);
+          continue;
+        }
+        try {
+          const deleted = await this.permanentlyDeleteSession(s.sessionId);
+          if (deleted) {
+            deletedSessionIds.push(s.sessionId);
+          }
+        } catch {
+          skippedSessionIds.push(s.sessionId);
+        }
+      }
+
+      this.broadcastSse("state_changed", {
+        reason: "trash_emptied",
+        deletedSessionIds,
+      });
+      sendJson(res, 200, {
+        deletedSessionIds,
+        skippedSessionIds,
+        activeSession: this.getActiveControllerOrNull()?.getSessionInfo() ?? null,
+      });
+      return;
+    }
+
+    const sessionTrashMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/trash$/);
+    if (sessionTrashMatch?.[1] && method === "POST") {
+      const sessionId = decodeURIComponent(sessionTrashMatch[1]);
+      let record: SessionRecord | null = null;
+      let updated = false;
+      for (const store of this.getAllSqlites()) {
+        const found = store.getSession(sessionId);
+        if (found) {
+          record = found;
+          updated = store.setSessionTrashed(sessionId, true, found.workspaceId);
+          break;
+        }
+      }
+      if (!updated || !record) {
         throw new HttpError(404, `Session "${sessionId}" not found`);
       }
 
       if (this.activeSessionId === sessionId) {
-        if (entry.container) {
-          const remaining = entry.container.repo.listSessions(50);
-          const next =
-            remaining.find((s) => s.depth === 0 && s.role === "main") ??
-            remaining[0] ??
-            entry.container.repo.createSession({
-              provider: entry.container.config.defaultProvider,
-              model: entry.container.config.defaultModel,
-            });
-          const nextSlot = await this.getOrCreateSessionSlot(next.sessionId, {
-            workspaceId: entry.workspaceId,
-          });
-          this.activeWorkspaceId = nextSlot.workspaceId;
-          this.activeSessionId = nextSlot.sessionId;
-        } else if (entry.fallbackController) {
-          this.activeSessionId = entry.fallbackController.getSessionInfo().sessionId;
+        const entry = await this.resolveWorkspaceEntryByIdOrRoot({
+          workspaceId: record.workspaceId,
+        });
+        await this.ensureActiveSessionNot(sessionId, entry);
+      }
+
+      this.broadcastSse("state_changed", {
+        reason: "session_trashed",
+        sessionId,
+      });
+      sendJson(res, 200, {
+        trashed: true,
+        sessionId,
+        activeSession: this.getActiveControllerOrNull()?.getSessionInfo() ?? null,
+      });
+      return;
+    }
+
+    const sessionRestoreMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/restore$/);
+    if (sessionRestoreMatch?.[1] && method === "POST") {
+      const sessionId = decodeURIComponent(sessionRestoreMatch[1]);
+      let updated = false;
+      for (const store of this.getAllSqlites()) {
+        const found = store.getSession(sessionId);
+        if (found) {
+          updated = store.setSessionTrashed(sessionId, false, found.workspaceId);
+          break;
         }
+      }
+      if (!updated) {
+        throw new HttpError(404, `Session "${sessionId}" not found`);
+      }
+
+      this.broadcastSse("state_changed", {
+        reason: "session_restored",
+        sessionId,
+      });
+      sendJson(res, 200, {
+        restored: true,
+        sessionId,
+      });
+      return;
+    }
+
+    const sessionDeleteMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    if (sessionDeleteMatch?.[1] && method === "DELETE") {
+      const sessionId = decodeURIComponent(sessionDeleteMatch[1]);
+      const deleted = await this.permanentlyDeleteSession(sessionId);
+      if (!deleted) {
+        throw new HttpError(404, `Session "${sessionId}" not found`);
       }
 
       this.broadcastSse("state_changed", {

@@ -112,6 +112,7 @@ export interface SessionRecord {
   role: string;
   worktreePath?: string | null;
   worktreeBranch?: string | null;
+  trashedAt?: string | null;
   messageCount: number;
   totalInputTokens: number;
   totalOutputTokens: number;

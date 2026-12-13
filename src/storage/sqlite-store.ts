@@ -26,6 +26,7 @@ export interface SessionRecord {
   role: string;
   worktreePath?: string | null;
   worktreeBranch?: string | null;
+  trashedAt?: string | null;
   messageCount: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -130,6 +131,7 @@ export class SqliteStore {
         role TEXT NOT NULL DEFAULT 'main',
         worktree_path TEXT,
         worktree_branch TEXT,
+        trashed_at TEXT,
         message_count INTEGER NOT NULL DEFAULT 0,
         total_input_tokens INTEGER NOT NULL DEFAULT 0,
         total_output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -292,6 +294,9 @@ export class SqliteStore {
     if (!existing.has("worktree_branch")) {
       this.db.exec(`ALTER TABLE sessions ADD COLUMN worktree_branch TEXT`);
     }
+    if (!existing.has("trashed_at")) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN trashed_at TEXT`);
+    }
   }
 
   upsertWorkspace(workspaceId: string, workspaceRoot: string): void {
@@ -415,6 +420,50 @@ export class SqliteStore {
       )
       .all(workspaceId, parentSessionId, limit) as Record<string, unknown>[];
     return rows.map((r) => this.mapSessionRow(r));
+  }
+
+  listTrashedSessions(workspaceId?: string, limit = 500): SessionRecord[] {
+    const rows = workspaceId
+      ? (this.db
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE workspace_id = ? AND trashed_at IS NOT NULL
+             ORDER BY trashed_at DESC
+             LIMIT ?`,
+          )
+          .all(workspaceId, limit) as Record<string, unknown>[])
+      : (this.db
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE trashed_at IS NOT NULL
+             ORDER BY trashed_at DESC
+             LIMIT ?`,
+          )
+          .all(limit) as Record<string, unknown>[]);
+    return rows.map((r) => this.mapSessionRow(r));
+  }
+
+  setSessionTrashed(sessionId: string, trashed: boolean, workspaceId?: string): boolean {
+    const trashedAt = trashed ? new Date().toISOString() : null;
+    const result = workspaceId
+      ? this.db
+          .prepare(`UPDATE sessions SET trashed_at = ? WHERE session_id = ? AND workspace_id = ?`)
+          .run(trashedAt, sessionId, workspaceId)
+      : this.db
+          .prepare(`UPDATE sessions SET trashed_at = ? WHERE session_id = ?`)
+          .run(trashedAt, sessionId);
+    return Number(result.changes ?? 0) > 0;
+  }
+
+  restoreAllTrashedSessions(workspaceId?: string): number {
+    const result = workspaceId
+      ? this.db
+          .prepare(
+            `UPDATE sessions SET trashed_at = NULL WHERE workspace_id = ? AND trashed_at IS NOT NULL`,
+          )
+          .run(workspaceId)
+      : this.db.prepare(`UPDATE sessions SET trashed_at = NULL WHERE trashed_at IS NOT NULL`).run();
+    return Number(result.changes ?? 0);
   }
 
   deleteSession(sessionId: string, workspaceId: string): boolean {
@@ -974,6 +1023,7 @@ export class SqliteStore {
       role: String(row.role ?? "main"),
       worktreePath: row.worktree_path ? String(row.worktree_path) : null,
       worktreeBranch: row.worktree_branch ? String(row.worktree_branch) : null,
+      trashedAt: row.trashed_at ? String(row.trashed_at) : null,
       messageCount: Number(row.message_count ?? 0),
       totalInputTokens: Number(row.total_input_tokens ?? 0),
       totalOutputTokens: Number(row.total_output_tokens ?? 0),

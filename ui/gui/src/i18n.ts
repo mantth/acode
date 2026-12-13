@@ -82,6 +82,10 @@ export interface GuiMessages {
     restoreSessionTitle: string;
     restoreSession: string;
     restoreAllSessions: string;
+    emptyTrashTitle: string;
+    confirmEmptyTrashTitle: string;
+    confirmEmptyTrash: (count: number) => string;
+    confirmEmptyTrashBtn: string;
     deleteSessionTitle: string;
     confirmDeleteSession: (title: string) => string;
     deleteProjectTitle: (name: string) => string;
@@ -371,6 +375,11 @@ const EN_MESSAGES: GuiMessages = {
     restoreSessionTitle: "Restore session to sidebar",
     restoreSession: "Restore",
     restoreAllSessions: "Restore all",
+    emptyTrashTitle: "Empty trash (permanently delete all)",
+    confirmEmptyTrashTitle: "Empty Trash",
+    confirmEmptyTrash: (count) =>
+      `Permanently delete all ${count} session${count === 1 ? "" : "s"} in trash? This removes their logs and cannot be undone.`,
+    confirmEmptyTrashBtn: "Empty Trash",
     deleteSessionTitle: "Permanently delete session",
     confirmDeleteSession: (title) =>
       `Permanently delete session "${title}"? This removes its logs and cannot be undone.`,
@@ -711,6 +720,11 @@ const ZH_MESSAGES: GuiMessages = {
     restoreSessionTitle: "恢复会话到侧栏",
     restoreSession: "恢复",
     restoreAllSessions: "全部恢复",
+    emptyTrashTitle: "清空回收站（全部物理删除）",
+    confirmEmptyTrashTitle: "清空回收站",
+    confirmEmptyTrash: (count) =>
+      `确定要物理删除回收站中的全部 ${count} 个会话吗？该操作将清除日志与记录且无法恢复。`,
+    confirmEmptyTrashBtn: "清空回收站",
     deleteSessionTitle: "物理删除会话（不可恢复）",
     confirmDeleteSession: (title) =>
       `确定要物理删除会话「${title}」吗？该操作将清除日志与记录且无法恢复。`,

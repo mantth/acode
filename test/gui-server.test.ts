@@ -894,4 +894,115 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
       await initialRuntime.dispose();
     }
   });
+
+  it("persists session trash state across restarts, supports restore/restore-all, and permanently deletes all trashed sessions via DELETE /api/sessions/trash", async () => {
+    const homeDir = makeTempDir("acode-trash-home-");
+    const wsRoot = makeTempDir("acode-trash-ws-");
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      homeDir,
+      overrides: { defaultModel: "test-model" },
+    });
+
+    const runtime1 = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      reuseLatestSession: true,
+    });
+    const keepSession = runtime1.getSessionInfo();
+    const trashSessionA = runtime1.createNewSession("Trash A");
+    const trashSessionB = runtime1.createNewSession("Trash B");
+
+    const server1 = createGuiServer(runtime1, { host: "127.0.0.1", port: 0 });
+    const { url: url1 } = await server1.start();
+    const authHeaders1 = { Authorization: `Bearer ${server1.token}` };
+
+    try {
+      // Move Trash A and Trash B to trash
+      const trashARes = await fetch(
+        `${url1}/api/sessions/${encodeURIComponent(trashSessionA.sessionId)}/trash`,
+        { method: "POST", headers: authHeaders1 },
+      );
+      expect(trashARes.status).toBe(200);
+
+      const trashBRes = await fetch(
+        `${url1}/api/sessions/${encodeURIComponent(trashSessionB.sessionId)}/trash`,
+        { method: "POST", headers: authHeaders1 },
+      );
+      expect(trashBRes.status).toBe(200);
+
+      // Restore Trash A, then re-trash it
+      const restoreARes = await fetch(
+        `${url1}/api/sessions/${encodeURIComponent(trashSessionA.sessionId)}/restore`,
+        { method: "POST", headers: authHeaders1 },
+      );
+      expect(restoreARes.status).toBe(200);
+      expect(
+        runtime1.listSessions(20).find((s) => s.sessionId === trashSessionA.sessionId)?.trashedAt,
+      ).toBeNull();
+
+      const reTrashARes = await fetch(
+        `${url1}/api/sessions/${encodeURIComponent(trashSessionA.sessionId)}/trash`,
+        { method: "POST", headers: authHeaders1 },
+      );
+      expect(reTrashARes.status).toBe(200);
+    } finally {
+      await server1.stop();
+      await runtime1.dispose();
+    }
+
+    // Reopen GUI on a brand-new server/port: trashed sessions MUST remain trashed
+    // and reuseLatestSession MUST NOT re-open a trashed session.
+    const runtime2 = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      reuseLatestSession: true,
+    });
+    expect(runtime2.getSessionInfo().sessionId).toBe(keepSession.sessionId);
+
+    const server2 = createGuiServer(runtime2, { host: "127.0.0.1", port: 0 });
+    const { url: url2 } = await server2.start();
+    const authHeaders2 = { Authorization: `Bearer ${server2.token}` };
+
+    try {
+      const stateRes = await fetch(`${url2}/api/state`, { headers: authHeaders2 });
+      expect(stateRes.status).toBe(200);
+      const state = (await stateRes.json()) as GuiStateSnapshot;
+      const byId = new Map(state.sessions.map((s) => [s.sessionId, s]));
+      expect(byId.get(keepSession.sessionId)?.trashedAt).toBeNull();
+      expect(typeof byId.get(trashSessionA.sessionId)?.trashedAt).toBe("string");
+      expect(typeof byId.get(trashSessionB.sessionId)?.trashedAt).toBe("string");
+
+      // Empty trash permanently deletes both trashed sessions and leaves keepSession intact
+      expect(existsSync(trashSessionA.jsonlPath)).toBe(true);
+      expect(existsSync(trashSessionB.jsonlPath)).toBe(true);
+
+      const emptyRes = await fetch(`${url2}/api/sessions/trash`, {
+        method: "DELETE",
+        headers: authHeaders2,
+      });
+      expect(emptyRes.status).toBe(200);
+      const emptyJson = (await emptyRes.json()) as {
+        deletedSessionIds: string[];
+        skippedSessionIds: string[];
+      };
+      expect(emptyJson.deletedSessionIds).toEqual(
+        expect.arrayContaining([trashSessionA.sessionId, trashSessionB.sessionId]),
+      );
+      expect(emptyJson.skippedSessionIds).toEqual([]);
+      expect(existsSync(trashSessionA.jsonlPath)).toBe(false);
+      expect(existsSync(trashSessionB.jsonlPath)).toBe(false);
+      expect(existsSync(keepSession.jsonlPath)).toBe(true);
+
+      const remainingIds = runtime2.listSessions(20).map((s) => s.sessionId);
+      expect(remainingIds).toEqual([keepSession.sessionId]);
+    } finally {
+      await server2.stop();
+      await runtime2.dispose();
+    }
+  });
 });

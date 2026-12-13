@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { guiApi } from "./api/client";
 import { Composer } from "./components/Composer";
 import {
@@ -59,11 +59,11 @@ function resolveTheme(pref: ThemePreference): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-const HIDDEN_SESSIONS_KEY = "acode-gui-hidden-sessions";
+const LEGACY_HIDDEN_SESSIONS_KEY = "acode-gui-hidden-sessions";
 
-function readHiddenSessions(): string[] {
+function readLegacyHiddenSessions(): string[] {
   try {
-    const raw = window.localStorage.getItem(HIDDEN_SESSIONS_KEY);
+    const raw = window.localStorage.getItem(LEGACY_HIDDEN_SESSIONS_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -73,9 +73,9 @@ function readHiddenSessions(): string[] {
   }
 }
 
-function saveHiddenSessions(ids: string[]): void {
+function clearLegacyHiddenSessions(): void {
   try {
-    window.localStorage.setItem(HIDDEN_SESSIONS_KEY, JSON.stringify(ids));
+    window.localStorage.removeItem(LEGACY_HIDDEN_SESSIONS_KEY);
   } catch {
     // ignore storage errors
   }
@@ -83,7 +83,7 @@ function saveHiddenSessions(ids: string[]): void {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(readInitialTheme);
-  const [hiddenSessionIds, setHiddenSessionIds] = useState<string[]>(readHiddenSessions);
+  const legacyTrashMigratedRef = useRef(false);
   const initialStoredLocaleRef = useRef<Locale | null>(readStoredLocale());
   const initialLocaleSyncedRef = useRef(false);
   const [locale, setLocale] = useState<Locale>(() => initialStoredLocaleRef.current ?? "en");
@@ -96,6 +96,20 @@ export function App() {
   const [snapshot, setSnapshot] = useState<GuiStateSnapshot | null>(null);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [connected, setConnected] = useState(false);
+
+  const hiddenSessionIds = useMemo(() => {
+    if (!snapshot) return [];
+    const trashed = new Set<string>();
+    for (const s of snapshot.sessions) {
+      if (s.trashedAt) trashed.add(s.sessionId);
+    }
+    for (const project of snapshot.projects ?? []) {
+      for (const s of project.sessions) {
+        if (s.trashedAt) trashed.add(s.sessionId);
+      }
+    }
+    return [...trashed];
+  }, [snapshot]);
 
   const [composerValue, setComposerValue] = useState("");
   const [draftsBySession, setDraftsBySession] = useState<Record<string, StreamingDraft>>({});
@@ -275,6 +289,29 @@ export function App() {
       refreshStateWaitersRef.current = [];
     };
   }, []);
+
+  useEffect(() => {
+    if (!snapshot || legacyTrashMigratedRef.current) return;
+    legacyTrashMigratedRef.current = true;
+    const legacyIds = readLegacyHiddenSessions();
+    if (legacyIds.length === 0) return;
+
+    const allSessions = [
+      ...snapshot.sessions,
+      ...(snapshot.projects ?? []).flatMap((p) => p.sessions),
+    ];
+    const byId = new Map(allSessions.map((s) => [s.sessionId, s]));
+    const toMigrate = legacyIds.filter((id) => {
+      const rec = byId.get(id);
+      return rec && !rec.trashedAt;
+    });
+    clearLegacyHiddenSessions();
+    if (toMigrate.length === 0) return;
+
+    void Promise.allSettled(toMigrate.map((id) => guiApi.trashSession(id))).then(() =>
+      refreshState(),
+    );
+  }, [snapshot, refreshState]);
 
   const refreshRemoteModels = useCallback(async () => {
     setRefreshingModels(true);
@@ -1333,38 +1370,46 @@ export function App() {
               onCreateSession={(opts) => void handleCreateSession(opts)}
               onSwitchSession={(id, wsId) => void handleSwitchSession(id, wsId)}
               onHideSession={(id) => {
-                const nextHidden = hiddenSessionIds.includes(id)
-                  ? hiddenSessionIds
-                  : [...hiddenSessionIds, id];
-                setHiddenSessionIds(nextHidden);
-                saveHiddenSessions(nextHidden);
-                if (id === snapshot.session?.sessionId) {
-                  const hiddenSet = new Set(nextHidden);
-                  const fallback = snapshot.sessions.find((s) => !hiddenSet.has(s.sessionId));
-                  if (fallback) {
-                    void handleSwitchSession(fallback.sessionId, fallback.workspaceId);
+                void (async () => {
+                  try {
+                    await guiApi.trashSession(id);
+                    await refreshState();
+                  } catch (err) {
+                    setErrorBanner(err instanceof Error ? err.message : String(err));
                   }
-                }
+                })();
               }}
               onRestoreSession={(id) => {
-                const nextHidden = hiddenSessionIds.filter((item) => item !== id);
-                setHiddenSessionIds(nextHidden);
-                saveHiddenSessions(nextHidden);
+                void (async () => {
+                  try {
+                    await guiApi.restoreSession(id);
+                    await refreshState();
+                  } catch (err) {
+                    setErrorBanner(err instanceof Error ? err.message : String(err));
+                  }
+                })();
               }}
               onRestoreHiddenSessions={() => {
-                const allIds = new Set(
-                  (snapshot.projects ?? []).flatMap((p) => p.sessions.map((s) => s.sessionId)),
-                );
-                const nextHidden = hiddenSessionIds.filter((id) => !allIds.has(id));
-                setHiddenSessionIds(nextHidden);
-                saveHiddenSessions(nextHidden);
+                void (async () => {
+                  try {
+                    await guiApi.restoreAllTrashedSessions();
+                    await refreshState();
+                  } catch (err) {
+                    setErrorBanner(err instanceof Error ? err.message : String(err));
+                  }
+                })();
+              }}
+              onEmptyTrash={async () => {
+                try {
+                  await guiApi.emptyTrash();
+                  await refreshState();
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
               }}
               onDeleteSession={async (id) => {
                 try {
                   await guiApi.deleteSession(id);
-                  const nextHidden = hiddenSessionIds.filter((item) => item !== id);
-                  setHiddenSessionIds(nextHidden);
-                  saveHiddenSessions(nextHidden);
                   await refreshState();
                 } catch (err) {
                   setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -1372,13 +1417,7 @@ export function App() {
               }}
               onDeleteProject={async (workspaceId) => {
                 try {
-                  const res = await guiApi.deleteWorkspace(workspaceId);
-                  if (res.deletedSessionIds.length > 0) {
-                    const deletedSet = new Set(res.deletedSessionIds);
-                    const nextHidden = hiddenSessionIds.filter((item) => !deletedSet.has(item));
-                    setHiddenSessionIds(nextHidden);
-                    saveHiddenSessions(nextHidden);
-                  }
+                  await guiApi.deleteWorkspace(workspaceId);
                   await refreshState();
                 } catch (err) {
                   setErrorBanner(err instanceof Error ? err.message : String(err));

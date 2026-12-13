@@ -145,6 +145,7 @@ interface SidebarProps {
   onHideSession: (sessionId: string) => void;
   onRestoreSession: (sessionId: string) => void;
   onRestoreHiddenSessions: () => void;
+  onEmptyTrash: () => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
   onDeleteProject: (workspaceId: string) => Promise<void>;
   onForkSession: () => void;
@@ -190,6 +191,7 @@ export function Sidebar({
   onHideSession,
   onRestoreSession,
   onRestoreHiddenSessions,
+  onEmptyTrash,
   onDeleteSession,
   onDeleteProject,
   onForkSession,
@@ -210,6 +212,8 @@ export function Sidebar({
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>(readCollapsedProjects);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [pendingDeleteSession, setPendingDeleteSession] = useState<SessionRecord | null>(null);
+  const [pendingEmptyTrash, setPendingEmptyTrash] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<GuiProjectSummary | null>(null);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState("");
@@ -334,6 +338,17 @@ export function Sidebar({
       setPendingDeleteSession(null);
     } finally {
       setDeletingSessionId(null);
+    }
+  };
+
+  const handleConfirmEmptyTrash = async () => {
+    if (emptyingTrash) return;
+    setEmptyingTrash(true);
+    try {
+      await onEmptyTrash();
+      setPendingEmptyTrash(false);
+    } finally {
+      setEmptyingTrash(false);
     }
   };
 
@@ -517,18 +532,30 @@ export function Sidebar({
                 <span className="sidebar-count">{t.trashCount(trashedSessions.length)}</span>
                 <div className="sidebar-toolbar-actions">
                   {trashedSessions.length > 0 && (
-                    <button
-                      type="button"
-                      className="icon-btn compact-icon-btn"
-                      title={t.restoreAllSessions}
-                      aria-label={t.restoreAllSessions}
-                      onClick={() => {
-                        onRestoreHiddenSessions();
-                        setShowTrash(false);
-                      }}
-                    >
-                      <RestoreIcon size={13} />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="icon-btn compact-icon-btn"
+                        title={t.restoreAllSessions}
+                        aria-label={t.restoreAllSessions}
+                        onClick={() => {
+                          onRestoreHiddenSessions();
+                          setShowTrash(false);
+                        }}
+                      >
+                        <RestoreIcon size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn compact-icon-btn trash-empty-btn"
+                        title={t.emptyTrashTitle}
+                        aria-label={t.emptyTrashTitle}
+                        disabled={emptyingTrash}
+                        onClick={() => setPendingEmptyTrash(true)}
+                      >
+                        <TrashIcon size={13} />
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
@@ -1225,6 +1252,20 @@ export function Sidebar({
           busyLabel={t.deleting}
           onConfirm={() => void handlePermanentDelete(pendingDeleteSession)}
           onCancel={() => setPendingDeleteSession(null)}
+        />
+      )}
+
+      {pendingEmptyTrash && (
+        <ConfirmDialog
+          ariaLabel={t.confirmEmptyTrashTitle}
+          title={t.confirmEmptyTrashTitle}
+          description={t.confirmEmptyTrash(trashedSessions.length)}
+          confirmLabel={t.confirmEmptyTrashBtn}
+          cancelLabel={t.cancelBtn}
+          busy={emptyingTrash}
+          busyLabel={t.deleting}
+          onConfirm={() => void handleConfirmEmptyTrash()}
+          onCancel={() => setPendingEmptyTrash(false)}
         />
       )}
     </aside>

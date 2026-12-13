@@ -3732,6 +3732,11 @@ pre,
   gap: 3px;
 }
 
+.trash-empty-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .trash-count-btn svg {
   display: block;
   flex-shrink: 0;

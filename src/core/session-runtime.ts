@@ -261,7 +261,7 @@ export class SessionRuntime implements AgentController {
     } else if (options.reuseLatestSession) {
       const latest = container.repo
         .listSessions(50)
-        .find((s) => s.depth === 0 && s.role === "main");
+        .find((s) => s.depth === 0 && s.role === "main" && !s.trashedAt);
       session =
         latest ??
         container.repo.createSession({
