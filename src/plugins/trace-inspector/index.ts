@@ -9,6 +9,7 @@ import {
   type TraceSummary,
   traceFilePath,
 } from "../../core/trace.js";
+import { isAdditiveCacheConvention } from "../../llm/usage.js";
 import type { AgentPlugin, PluginAPI } from "../types.js";
 
 export interface TraceInspectorPluginOptions {
@@ -25,10 +26,26 @@ export interface TraceSessionListItem {
   mtimeMs: number;
 }
 
+export interface ContextGrowthPoint {
+  step: number;
+  seq: number;
+  ts: string;
+  source: "message_end" | "turn_end";
+  label: string;
+  promptTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  deltaTokens: number;
+  compacted: boolean;
+}
+
+export type TraceChartMode = "curve" | "bars";
+
 export interface TraceInspectorSnapshot {
   sessions: TraceSessionListItem[];
   selectedSessionId: string | null;
   summary: TraceSummary | null;
+  contextSeries: ContextGrowthPoint[];
   records: TraceRecord[];
   totalRecords: number;
   truncated: boolean;
@@ -68,6 +85,206 @@ function formatNumber(n: number): string {
   return String(n);
 }
 
+function num(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function formatSignedNumber(n: number): string {
+  if (n > 0) return `+${formatNumber(n)}`;
+  if (n < 0) return `-${formatNumber(Math.abs(n))}`;
+  return "0";
+}
+
+function hasUsableTokenUsage(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const u = raw as Record<string, unknown>;
+  return (
+    num(u.inputTokens) > 0 ||
+    num(u.outputTokens) > 0 ||
+    num(u.cacheReadTokens) > 0 ||
+    num(u.totalTokens) > 0
+  );
+}
+
+/**
+ * Extracts per-step context size progression from trace records.
+ * Prefers `message_end` (per LLM call) for full multi-step granularity, falling back to
+ * `turn_end` when a trace only records turn-level usage.
+ */
+export function extractContextGrowthSeries(records: TraceRecord[]): ContextGrowthPoint[] {
+  const hasMessageUsage = records.some(
+    (rec) => rec.kind === "message_end" && hasUsableTokenUsage(rec.data?.usage),
+  );
+  const targetKind: "message_end" | "turn_end" = hasMessageUsage ? "message_end" : "turn_end";
+
+  const series: ContextGrowthPoint[] = [];
+  let prevPromptTokens = 0;
+  let pendingCompaction = false;
+
+  for (const rec of records) {
+    if (rec.kind === "compaction_end") {
+      pendingCompaction = true;
+      continue;
+    }
+    if (rec.kind !== targetKind) continue;
+
+    const rawUsage = rec.data?.usage;
+    if (!hasUsableTokenUsage(rawUsage)) continue;
+    const u = rawUsage as Record<string, unknown>;
+    const inputTokens = num(u.inputTokens);
+    const outputTokens = num(u.outputTokens);
+    const cacheReadTokens = num(u.cacheReadTokens);
+    const cacheWriteTokens = num(u.cacheWriteTokens);
+    const totalTokens = num(u.totalTokens);
+
+    const additive = isAdditiveCacheConvention({
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      totalTokens,
+    });
+    const promptTokens = additive
+      ? inputTokens + cacheReadTokens + cacheWriteTokens
+      : inputTokens > 0
+        ? inputTokens
+        : Math.max(0, totalTokens - outputTokens);
+
+    const step = series.length + 1;
+    const turnIdx = rec.data?.turnIndex;
+    const label =
+      targetKind === "turn_end" && typeof turnIdx === "number" ? `T${turnIdx}` : `#${step}`;
+    const deltaTokens = series.length === 0 ? 0 : promptTokens - prevPromptTokens;
+
+    series.push({
+      step,
+      seq: rec.seq,
+      ts: rec.ts,
+      source: targetKind,
+      label,
+      promptTokens,
+      outputTokens,
+      cacheReadTokens: Math.min(cacheReadTokens, promptTokens),
+      deltaTokens,
+      compacted: pendingCompaction,
+    });
+
+    prevPromptTokens = promptTokens;
+    pendingCompaction = false;
+  }
+
+  return series;
+}
+
+function renderContextChartSvg(series: ContextGrowthPoint[], mode: TraceChartMode): string {
+  const W = 320;
+  const H = 124;
+  const padL = 36;
+  const padR = 8;
+  const padT = 10;
+  const padB = 20;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const maxVal = Math.max(1, ...series.map((p) => p.promptTokens));
+  const yAt = (val: number) => padT + plotH - (Math.max(0, val) / maxVal) * plotH;
+
+  const yTicks = [0, 0.5, 1].map((ratio) => {
+    const val = Math.round(maxVal * ratio);
+    const y = yAt(val);
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ctx-grid" />
+      <text x="${padL - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="ctx-axis">${escapeHtml(formatNumber(val))}</text>`;
+  });
+
+  const xLabelIndexes = new Set<number>([0, series.length - 1]);
+  if (series.length >= 5) {
+    xLabelIndexes.add(Math.floor((series.length - 1) / 2));
+  }
+
+  let bodySvg = "";
+  const xLabels: string[] = [];
+
+  if (mode === "bars") {
+    const n = series.length;
+    const slotW = plotW / Math.max(1, n);
+    const barW = Math.max(4, Math.min(28, slotW * 0.68));
+    const bars = series.map((pt, i) => {
+      const cx = padL + slotW * (i + 0.5);
+      const x = cx - barW / 2;
+      const totalH = (pt.promptTokens / maxVal) * plotH;
+      const cacheH = (pt.cacheReadTokens / maxVal) * plotH;
+      const uncachedH = Math.max(0, totalH - cacheH);
+      const topY = padT + plotH - totalH;
+      const cacheY = padT + plotH - cacheH;
+      if (xLabelIndexes.has(i)) {
+        xLabels.push(
+          `<text x="${cx.toFixed(1)}" y="${H - 4}" text-anchor="middle" class="ctx-axis">${escapeHtml(pt.label)}</text>`,
+        );
+      }
+      const compactMark = pt.compacted
+        ? `<line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${padT + plotH}" class="ctx-compact-line" />`
+        : "";
+      return `${compactMark}
+        <g class="ctx-hit" data-ctx-idx="${i}">
+          <rect x="${(padL + slotW * i).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
+          ${uncachedH > 0 ? `<rect x="${x.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${uncachedH.toFixed(1)}" rx="2" class="ctx-bar-prompt" />` : ""}
+          ${cacheH > 0 ? `<rect x="${x.toFixed(1)}" y="${cacheY.toFixed(1)}" width="${barW.toFixed(1)}" height="${cacheH.toFixed(1)}" rx="2" class="ctx-bar-cache" />` : ""}
+        </g>`;
+    });
+    bodySvg = bars.join("");
+  } else {
+    const n = series.length;
+    const xAt = (i: number) =>
+      n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
+
+    const promptCoords = series.map((pt, i) => ({ x: xAt(i), y: yAt(pt.promptTokens) }));
+    const hasCache = series.some((pt) => pt.cacheReadTokens > 0);
+    const cacheCoords = series.map((pt, i) => ({ x: xAt(i), y: yAt(pt.cacheReadTokens) }));
+
+    const linePoints = promptCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+    const baseY = (padT + plotH).toFixed(1);
+    const areaPoints =
+      n === 1
+        ? `${(promptCoords[0]!.x - 14).toFixed(1)},${baseY} ${(promptCoords[0]!.x - 14).toFixed(1)},${promptCoords[0]!.y.toFixed(1)} ${(promptCoords[0]!.x + 14).toFixed(1)},${promptCoords[0]!.y.toFixed(1)} ${(promptCoords[0]!.x + 14).toFixed(1)},${baseY}`
+        : `${promptCoords[0]!.x.toFixed(1)},${baseY} ${linePoints} ${promptCoords[n - 1]!.x.toFixed(1)},${baseY}`;
+
+    const cacheLine = hasCache
+      ? `<polyline points="${cacheCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")}" class="ctx-line-cache" />`
+      : "";
+
+    const slotW = plotW / Math.max(1, n);
+    const markers = series.map((pt, i) => {
+      const c = promptCoords[i]!;
+      if (xLabelIndexes.has(i)) {
+        xLabels.push(
+          `<text x="${c.x.toFixed(1)}" y="${H - 4}" text-anchor="middle" class="ctx-axis">${escapeHtml(pt.label)}</text>`,
+        );
+      }
+      const compactMark = pt.compacted
+        ? `<line x1="${c.x.toFixed(1)}" y1="${padT}" x2="${c.x.toFixed(1)}" y2="${padT + plotH}" class="ctx-compact-line" />`
+        : "";
+      const hitX = n === 1 ? padL : Math.max(padL, c.x - slotW / 2);
+      const hitW = n === 1 ? plotW : slotW;
+      return `${compactMark}
+        <g class="ctx-hit" data-ctx-idx="${i}">
+          <rect x="${hitX.toFixed(1)}" y="${padT}" width="${hitW.toFixed(1)}" height="${plotH}" fill="transparent" />
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${n <= 24 ? 2.8 : 2}" class="ctx-dot${pt.compacted ? " compacted" : ""}" />
+        </g>`;
+    });
+
+    bodySvg = `
+      <polygon points="${areaPoints}" class="ctx-area" />
+      ${n > 1 ? `<polyline points="${linePoints}" class="ctx-line-prompt" />` : ""}
+      ${cacheLine}
+      ${markers.join("")}`;
+  }
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="ctx-svg" role="img" aria-label="Context growth chart">
+    ${yTicks.join("")}
+    ${bodySvg}
+    ${xLabels.join("")}
+  </svg>`;
+}
 /**
  * Lists `<sessionId>.jsonl` trace files in `tracesDir`, sorted by most recently modified first.
  */
@@ -116,6 +333,7 @@ export function loadTraceSnapshot(
       sessions: [],
       selectedSessionId: null,
       summary: null,
+      contextSeries: [],
       records: [],
       totalRecords: 0,
       truncated: false,
@@ -130,6 +348,7 @@ export function loadTraceSnapshot(
       sessions,
       selectedSessionId: null,
       summary: null,
+      contextSeries: [],
       records: [],
       totalRecords: 0,
       truncated: false,
@@ -138,6 +357,7 @@ export function loadTraceSnapshot(
 
   const allRecords = readTraceFile(matched.path);
   const summary = aggregateTrace(allRecords, matched.path);
+  const contextSeries = extractContextGrowthSeries(allRecords);
   const truncated = allRecords.length > maxTimelineRecords;
   const records = truncated ? allRecords.slice(-maxTimelineRecords) : allRecords;
 
@@ -145,6 +365,7 @@ export function loadTraceSnapshot(
     sessions,
     selectedSessionId: matched.sessionId,
     summary,
+    contextSeries,
     records,
     totalRecords: allRecords.length,
     truncated,
@@ -219,9 +440,11 @@ function summarizeRecordHeadline(rec: TraceRecord): string {
 function renderTracePanelHtml(
   snapshot: TraceInspectorSnapshot,
   activeTab: "analysis" | "replay",
+  chartMode: TraceChartMode,
   statusMessage: string | null,
 ): string {
-  const { sessions, selectedSessionId, summary, records, totalRecords, truncated } = snapshot;
+  const { sessions, selectedSessionId, summary, contextSeries, records, totalRecords, truncated } =
+    snapshot;
 
   const sessionOptions = sessions
     .map((s) => {
@@ -276,6 +499,42 @@ function renderTracePanelHtml(
       `<span class="chip mono">steering: <b>${summary.steeringInjections}</b></span>`,
     ].join("");
 
+    const peakPrompt = contextSeries.reduce((m, p) => Math.max(m, p.promptTokens), 0);
+    const lastPoint = contextSeries[contextSeries.length - 1];
+    const positiveDeltas = contextSeries.slice(1).map((p) => p.deltaTokens);
+    const avgDelta =
+      positiveDeltas.length > 0
+        ? Math.round(positiveDeltas.reduce((a, b) => a + b, 0) / positiveDeltas.length)
+        : 0;
+    const compactCount = contextSeries.filter((p) => p.compacted).length;
+
+    const contextGrowthHtml =
+      contextSeries.length === 0
+        ? `<div class="empty">No token usage recorded yet.</div>`
+        : `
+          <div class="ctx-meta mono muted">
+            <span>peak <b>${formatNumber(peakPrompt)}</b></span>
+            <span>last <b>${formatNumber(lastPoint?.promptTokens ?? 0)}</b></span>
+            ${positiveDeltas.length > 0 ? `<span>avg Δ <b>${formatSignedNumber(avgDelta)}</b>/step</span>` : ""}
+            ${compactCount > 0 ? `<span class="ctx-compact-tag">${compactCount} compact</span>` : ""}
+          </div>
+          <div id="ctx-chart-wrap" class="ctx-chart-wrap">
+            ${renderContextChartSvg(contextSeries, chartMode)}
+          </div>
+          <div id="ctx-chart-readout" class="ctx-readout mono">
+            ${
+              lastPoint
+                ? `${escapeHtml(lastPoint.label)} · prompt ${formatNumber(lastPoint.promptTokens)} (${formatSignedNumber(lastPoint.deltaTokens)}) · cache ${formatNumber(lastPoint.cacheReadTokens)} · out ${formatNumber(lastPoint.outputTokens)}`
+                : ""
+            }
+          </div>
+          <div class="ctx-legend">
+            <span class="ctx-legend-item"><i class="ctx-swatch prompt"></i>prompt</span>
+            <span class="ctx-legend-item"><i class="ctx-swatch cache"></i>cache read</span>
+            ${compactCount > 0 ? `<span class="ctx-legend-item"><i class="ctx-swatch compact"></i>compaction</span>` : ""}
+          </div>
+        `;
+
     analysisHtml = `
       <div class="kpi-grid">
         <div class="kpi">
@@ -298,6 +557,17 @@ function renderTracePanelHtml(
           <div class="kpi-val">${formatNumber(summary.usage.totalTokens)}</div>
           <div class="kpi-sub">in ${formatNumber(summary.usage.inputTokens)} · out ${formatNumber(summary.usage.outputTokens)}</div>
         </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <span>Context Growth</span>
+          <div class="ctx-mode-switch">
+            <button type="button" class="ctx-mode-btn${chartMode === "curve" ? " active" : ""}" data-chart-mode="curve">Curve</button>
+            <button type="button" class="ctx-mode-btn${chartMode === "bars" ? " active" : ""}" data-chart-mode="bars">Bars</button>
+          </div>
+        </div>
+        ${contextGrowthHtml}
       </div>
 
       <div class="section">
@@ -402,6 +672,33 @@ function renderTracePanelHtml(
   .detail-box { padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-surface); }
   .detail-pre { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--bg-canvas); color: var(--text-primary); font-size: 11px; line-height: 1.45; max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
   .empty { font-size: 12px; color: var(--text-muted); padding: 8px 4px; }
+  .ctx-mode-switch { display: inline-flex; gap: 3px; }
+  .ctx-mode-btn { height: 20px; padding: 0 7px; border-radius: 5px; border: 1px solid var(--border-hairline); background: var(--bg-canvas); color: var(--text-secondary); font-size: 10.5px; cursor: pointer; }
+  .ctx-mode-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .ctx-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 10.5px; margin-bottom: 5px; }
+  .ctx-meta b { color: var(--text-primary); font-weight: 600; }
+  .ctx-compact-tag { color: var(--warning, #d97706); font-weight: 600; }
+  .ctx-chart-wrap { width: 100%; border-radius: 6px; background: var(--bg-canvas); border: 1px solid var(--border-hairline); padding: 4px 2px 2px; box-sizing: border-box; }
+  .ctx-svg { display: block; width: 100%; height: auto; }
+  .ctx-grid { stroke: var(--border-hairline); stroke-width: 1; stroke-dasharray: 2 2; }
+  .ctx-axis { fill: var(--text-muted); font-size: 9px; font-family: var(--font-mono, ui-monospace, monospace); }
+  .ctx-area { fill: var(--accent); fill-opacity: 0.14; }
+  .ctx-line-prompt { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+  .ctx-line-cache { fill: none; stroke: var(--success, #16a34a); stroke-width: 1.3; stroke-dasharray: 3 2; stroke-linejoin: round; }
+  .ctx-dot { fill: var(--accent); stroke: var(--bg-canvas); stroke-width: 1.2; cursor: pointer; }
+  .ctx-dot.compacted { fill: var(--warning, #d97706); }
+  .ctx-bar-prompt { fill: var(--accent); fill-opacity: 0.85; cursor: pointer; }
+  .ctx-bar-cache { fill: var(--success, #16a34a); fill-opacity: 0.72; cursor: pointer; }
+  .ctx-hit:hover .ctx-bar-prompt, .ctx-hit:hover .ctx-bar-cache { fill-opacity: 1; }
+  .ctx-hit:hover .ctx-dot { r: 4; }
+  .ctx-compact-line { stroke: var(--warning, #d97706); stroke-width: 1; stroke-dasharray: 2 2; }
+  .ctx-readout { margin-top: 5px; padding: 4px 6px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-secondary); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctx-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 5px; font-size: 10.5px; color: var(--text-muted); }
+  .ctx-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+  .ctx-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+  .ctx-swatch.prompt { background: var(--accent); }
+  .ctx-swatch.cache { background: var(--success, #16a34a); }
+  .ctx-swatch.compact { background: var(--warning, #d97706); }
 </style>
 
 <div class="toolbar">
@@ -463,9 +760,11 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
 
 <script>
   const EVENTS = ${safeJsonForScript(replayData)};
+  const CONTEXT_SERIES = ${safeJsonForScript(contextSeries)};
   const SUMMARY_TEXT = ${safeJsonForScript(summaryText)};
 
   let currentTab = ${safeJsonForScript(activeTab)};
+  let chartMode = ${safeJsonForScript(chartMode)};
   let filterCat = "all";
   let cursor = 0;
   let playing = false;
@@ -649,6 +948,144 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
     });
   });
 
+  function fmtNum(n) {
+    if (n >= 1000000) return (n / 1000000).toFixed(2) + "M";
+    if (n >= 10000) return (n / 1000).toFixed(1) + "k";
+    return String(n);
+  }
+
+  function fmtSigned(n) {
+    if (n > 0) return "+" + fmtNum(n);
+    if (n < 0) return "-" + fmtNum(Math.abs(n));
+    return "0";
+  }
+
+  function escHtml(raw) {
+    return String(raw).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function updateContextReadout(idx) {
+    const el = document.getElementById("ctx-chart-readout");
+    const pt = CONTEXT_SERIES[idx];
+    if (!el || !pt) return;
+    const compactText = pt.compacted ? " · compacted" : "";
+    el.textContent =
+      pt.label + " · prompt " + fmtNum(pt.promptTokens) +
+      " (" + fmtSigned(pt.deltaTokens) + ") · cache " + fmtNum(pt.cacheReadTokens) +
+      " · out " + fmtNum(pt.outputTokens) + compactText;
+  }
+
+  function renderContextChart() {
+    const wrap = document.getElementById("ctx-chart-wrap");
+    if (!wrap || !CONTEXT_SERIES.length) return;
+    const W = 320, H = 124, padL = 36, padR = 8, padT = 10, padB = 20;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxVal = Math.max(1, ...CONTEXT_SERIES.map((p) => p.promptTokens));
+    const yAt = (v) => padT + plotH - (Math.max(0, v) / maxVal) * plotH;
+
+    const yTicks = [0, 0.5, 1].map((r) => {
+      const val = Math.round(maxVal * r);
+      const y = yAt(val);
+      return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" class="ctx-grid" />' +
+        '<text x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" class="ctx-axis">' + escHtml(fmtNum(val)) + '</text>';
+    });
+
+    const n = CONTEXT_SERIES.length;
+    const xLabelIndexes = new Set([0, n - 1]);
+    if (n >= 5) xLabelIndexes.add(Math.floor((n - 1) / 2));
+
+    let bodySvg = "";
+    const xLabels = [];
+
+    if (chartMode === "bars") {
+      const slotW = plotW / Math.max(1, n);
+      const barW = Math.max(4, Math.min(28, slotW * 0.68));
+      bodySvg = CONTEXT_SERIES.map((pt, i) => {
+        const cx = padL + slotW * (i + 0.5);
+        const x = cx - barW / 2;
+        const totalH = (pt.promptTokens / maxVal) * plotH;
+        const cacheH = (pt.cacheReadTokens / maxVal) * plotH;
+        const uncachedH = Math.max(0, totalH - cacheH);
+        const topY = padT + plotH - totalH;
+        const cacheY = padT + plotH - cacheH;
+        if (xLabelIndexes.has(i)) {
+          xLabels.push('<text x="' + cx.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" class="ctx-axis">' + escHtml(pt.label) + '</text>');
+        }
+        const compactMark = pt.compacted
+          ? '<line x1="' + cx.toFixed(1) + '" y1="' + padT + '" x2="' + cx.toFixed(1) + '" y2="' + (padT + plotH) + '" class="ctx-compact-line" />'
+          : "";
+        return compactMark +
+          '<g class="ctx-hit" data-ctx-idx="' + i + '">' +
+          '<rect x="' + (padL + slotW * i).toFixed(1) + '" y="' + padT + '" width="' + slotW.toFixed(1) + '" height="' + plotH + '" fill="transparent" />' +
+          (uncachedH > 0 ? '<rect x="' + x.toFixed(1) + '" y="' + topY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + uncachedH.toFixed(1) + '" rx="2" class="ctx-bar-prompt" />' : "") +
+          (cacheH > 0 ? '<rect x="' + x.toFixed(1) + '" y="' + cacheY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + cacheH.toFixed(1) + '" rx="2" class="ctx-bar-cache" />' : "") +
+          '</g>';
+      }).join("");
+    } else {
+      const xAt = (i) => (n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+      const promptCoords = CONTEXT_SERIES.map((pt, i) => ({ x: xAt(i), y: yAt(pt.promptTokens) }));
+      const hasCache = CONTEXT_SERIES.some((pt) => pt.cacheReadTokens > 0);
+      const cacheCoords = CONTEXT_SERIES.map((pt, i) => ({ x: xAt(i), y: yAt(pt.cacheReadTokens) }));
+      const linePoints = promptCoords.map((c) => c.x.toFixed(1) + "," + c.y.toFixed(1)).join(" ");
+      const baseY = (padT + plotH).toFixed(1);
+      const areaPoints = n === 1
+        ? (promptCoords[0].x - 14).toFixed(1) + "," + baseY + " " + (promptCoords[0].x - 14).toFixed(1) + "," + promptCoords[0].y.toFixed(1) + " " + (promptCoords[0].x + 14).toFixed(1) + "," + promptCoords[0].y.toFixed(1) + " " + (promptCoords[0].x + 14).toFixed(1) + "," + baseY
+        : promptCoords[0].x.toFixed(1) + "," + baseY + " " + linePoints + " " + promptCoords[n - 1].x.toFixed(1) + "," + baseY;
+      const cacheLine = hasCache
+        ? '<polyline points="' + cacheCoords.map((c) => c.x.toFixed(1) + "," + c.y.toFixed(1)).join(" ") + '" class="ctx-line-cache" />'
+        : "";
+      const slotW = plotW / Math.max(1, n);
+      const markers = CONTEXT_SERIES.map((pt, i) => {
+        const c = promptCoords[i];
+        if (xLabelIndexes.has(i)) {
+          xLabels.push('<text x="' + c.x.toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" class="ctx-axis">' + escHtml(pt.label) + '</text>');
+        }
+        const compactMark = pt.compacted
+          ? '<line x1="' + c.x.toFixed(1) + '" y1="' + padT + '" x2="' + c.x.toFixed(1) + '" y2="' + (padT + plotH) + '" class="ctx-compact-line" />'
+          : "";
+        const hitX = n === 1 ? padL : Math.max(padL, c.x - slotW / 2);
+        const hitW = n === 1 ? plotW : slotW;
+        return compactMark +
+          '<g class="ctx-hit" data-ctx-idx="' + i + '">' +
+          '<rect x="' + hitX.toFixed(1) + '" y="' + padT + '" width="' + hitW.toFixed(1) + '" height="' + plotH + '" fill="transparent" />' +
+          '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="' + (n <= 24 ? 2.8 : 2) + '" class="ctx-dot' + (pt.compacted ? " compacted" : "") + '" />' +
+          '</g>';
+      }).join("");
+      bodySvg = '<polygon points="' + areaPoints + '" class="ctx-area" />' +
+        (n > 1 ? '<polyline points="' + linePoints + '" class="ctx-line-prompt" />' : "") +
+        cacheLine + markers;
+    }
+
+    wrap.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="ctx-svg" role="img" aria-label="Context growth chart">' +
+      yTicks.join("") + bodySvg + xLabels.join("") + '</svg>';
+  }
+
+  document.querySelectorAll(".ctx-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.getAttribute("data-chart-mode") === "bars" ? "bars" : "curve";
+      chartMode = next;
+      document.querySelectorAll(".ctx-mode-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderContextChart();
+      window.acodePanel?.invoke("set_chart_mode", { mode: next }).catch(() => {});
+    });
+  });
+
+  document.getElementById("ctx-chart-wrap")?.addEventListener("mouseover", (e) => {
+    const hit = e.target.closest?.(".ctx-hit");
+    if (!hit) return;
+    const idx = Number(hit.getAttribute("data-ctx-idx") || "-1");
+    if (idx >= 0) updateContextReadout(idx);
+  });
+
+  document.getElementById("ctx-chart-wrap")?.addEventListener("click", (e) => {
+    const hit = e.target.closest?.(".ctx-hit");
+    if (!hit) return;
+    const idx = Number(hit.getAttribute("data-ctx-idx") || "-1");
+    if (idx >= 0) updateContextReadout(idx);
+  });
+
   if (currentTab === "replay") {
     renderReplay();
   }
@@ -665,6 +1102,7 @@ export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions)
   let selectedSessionId: string | null = null;
   let pinnedByUser = false;
   let activeTab: "analysis" | "replay" = "analysis";
+  let chartMode: TraceChartMode = "curve";
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   const renderPanel = (statusMessage: string | null = null): TraceInspectorSnapshot => {
@@ -686,7 +1124,7 @@ export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions)
       icon: "activity",
       placement: "inspector",
       badge,
-      html: renderTracePanelHtml(snapshot, activeTab, statusMessage),
+      html: renderTracePanelHtml(snapshot, activeTab, chartMode, statusMessage),
       onAction: async ({ action, payload }) => {
         if (action === "refresh") {
           return renderPanel(null);
@@ -706,6 +1144,11 @@ export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions)
           const tab = payload?.tab === "replay" ? "replay" : "analysis";
           activeTab = tab;
           return { tab: activeTab };
+        }
+        if (action === "set_chart_mode") {
+          const mode: TraceChartMode = payload?.mode === "bars" ? "bars" : "curve";
+          chartMode = mode;
+          return { mode: chartMode };
         }
         throw new Error(`Unknown trace-inspector action: ${action}`);
       },

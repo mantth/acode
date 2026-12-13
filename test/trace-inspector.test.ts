@@ -7,6 +7,7 @@ import { SessionRuntime } from "../src/core/session-runtime.js";
 import { createTraceSink, traceFilePath } from "../src/core/trace.js";
 import {
   createTraceInspectorPlugin,
+  extractContextGrowthSeries,
   listTraceSessions,
   loadTraceSnapshot,
 } from "../src/plugins/trace-inspector/index.js";
@@ -187,7 +188,20 @@ describe("trace-inspector optional right-sidebar plugin", () => {
       expect(panel?.html).toContain("sess-newer");
       expect(panel?.html).toContain("bash");
       expect(panel?.html).toContain("read");
+      expect(panel?.html).toContain("Context Growth");
+      expect(panel?.html).toContain("ctx-svg");
       expect(panel?.html).toContain("Replay");
+
+      // Switch chart mode to bars and refresh
+      const modeRes = await runtime.pluginHost.invokePanelAction(
+        "trace-inspector",
+        "set_chart_mode",
+        { mode: "bars" },
+      );
+      expect(modeRes).toEqual({ mode: "bars" });
+      await runtime.pluginHost.invokePanelAction("trace-inspector", "refresh", {});
+      const barsPanel = runtime.pluginHost.listPanels().find((p) => p.id === "trace-inspector");
+      expect(barsPanel?.html).toContain("ctx-bar-prompt");
 
       // Switch to older session (which has 0 errors -> badge should become "1" turn)
       await runtime.pluginHost.invokePanelAction("trace-inspector", "select_session", {
@@ -228,5 +242,106 @@ describe("trace-inspector optional right-sidebar plugin", () => {
     } finally {
       await runtime.dispose();
     }
+  });
+
+  it("extracts per-step context growth series with compaction markers and fallback to turn_end", () => {
+    const msgSeries = extractContextGrowthSeries([
+      {
+        seq: 1,
+        ts: "2026-01-01T00:00:01.000Z",
+        sessionId: "s1",
+        workspaceId: "w1",
+        kind: "message_end",
+        data: {
+          usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, totalTokens: 1200 },
+        },
+      },
+      {
+        seq: 2,
+        ts: "2026-01-01T00:00:02.000Z",
+        sessionId: "s1",
+        workspaceId: "w1",
+        kind: "message_end",
+        data: {
+          usage: { inputTokens: 3200, outputTokens: 300, cacheReadTokens: 1000, totalTokens: 3500 },
+        },
+      },
+      {
+        seq: 3,
+        ts: "2026-01-01T00:00:03.000Z",
+        sessionId: "s1",
+        workspaceId: "w1",
+        kind: "compaction_end",
+        data: { compactedEntryCount: 12 },
+      },
+      {
+        seq: 4,
+        ts: "2026-01-01T00:00:04.000Z",
+        sessionId: "s1",
+        workspaceId: "w1",
+        kind: "message_end",
+        data: {
+          usage: { inputTokens: 1400, outputTokens: 150, cacheReadTokens: 600, totalTokens: 1550 },
+        },
+      },
+    ]);
+
+    expect(msgSeries).toHaveLength(3);
+    expect(msgSeries[0]).toMatchObject({
+      step: 1,
+      source: "message_end",
+      label: "#1",
+      promptTokens: 1000,
+      deltaTokens: 0,
+      compacted: false,
+    });
+    expect(msgSeries[1]).toMatchObject({
+      step: 2,
+      promptTokens: 3200,
+      cacheReadTokens: 1000,
+      deltaTokens: 2200,
+      compacted: false,
+    });
+    expect(msgSeries[2]).toMatchObject({
+      step: 3,
+      promptTokens: 1400,
+      deltaTokens: -1800,
+      compacted: true,
+    });
+
+    // Falls back to turn_end when no message_end usage exists
+    const turnSeries = extractContextGrowthSeries([
+      {
+        seq: 1,
+        ts: "2026-01-01T00:00:01.000Z",
+        sessionId: "s2",
+        workspaceId: "w1",
+        kind: "turn_end",
+        data: {
+          turnIndex: 1,
+          usage: { inputTokens: 500, outputTokens: 100, totalTokens: 600 },
+        },
+      },
+      {
+        seq: 2,
+        ts: "2026-01-01T00:00:02.000Z",
+        sessionId: "s2",
+        workspaceId: "w1",
+        kind: "turn_end",
+        data: {
+          turnIndex: 2,
+          usage: { inputTokens: 1200, outputTokens: 200, totalTokens: 1400 },
+        },
+      },
+    ]);
+
+    expect(turnSeries).toHaveLength(2);
+    expect(turnSeries[0]).toMatchObject({ source: "turn_end", label: "T1", promptTokens: 500 });
+    expect(turnSeries[1]).toMatchObject({
+      source: "turn_end",
+      label: "T2",
+      promptTokens: 1200,
+      deltaTokens: 700,
+    });
   });
 });

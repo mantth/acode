@@ -335,9 +335,12 @@ export {
   ptcPlugin,
 } from "./plugins/ptc/index.js";
 export {
+  type ContextGrowthPoint,
   createTraceInspectorPlugin,
+  extractContextGrowthSeries,
   listTraceSessions,
   loadTraceSnapshot,
+  type TraceChartMode,
   type TraceInspectorPluginOptions,
   type TraceInspectorSnapshot,
   type TraceSessionListItem,
