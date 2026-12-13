@@ -183,6 +183,9 @@ describe("Same-Workspace Cross-Session Messaging", () => {
       const listTool = tools.find((t) => t.name === "session_list")!;
       const sendTool = tools.find((t) => t.name === "session_send")!;
       const inboxTool = tools.find((t) => t.name === "session_inbox")!;
+      expect(listTool.category).toBe("custom");
+      expect(sendTool.category).toBe("custom");
+      expect(inboxTool.category).toBe("custom");
 
       const sA = repo.createSession({ title: "Session A", provider: "openai", model: "gpt-4o" });
       const sB = repo.createSession({ title: "Session B", provider: "openai", model: "gpt-4o" });

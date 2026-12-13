@@ -169,7 +169,7 @@ export function createSessionMessagingTools(messenger: SessionMessenger): ToolDe
     name: "session_list",
     description:
       "List sibling sessions in the current workspace so you can coordinate or send messages via session_send.",
-    category: "read",
+    category: "custom",
     parameters: SessionListParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof SessionListParams>;
@@ -192,7 +192,7 @@ export function createSessionMessagingTools(messenger: SessionMessenger): ToolDe
     name: "session_send",
     description:
       "Send a direct message to a sibling session in the same workspace (using toSessionId) or broadcast to all sibling sessions (broadcast=true).",
-    category: "memory",
+    category: "custom",
     parameters: SessionSendParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof SessionSendParams>;
@@ -231,7 +231,7 @@ export function createSessionMessagingTools(messenger: SessionMessenger): ToolDe
     name: "session_inbox",
     description:
       "Read direct or broadcast messages sent by sibling sessions in the current workspace.",
-    category: "read",
+    category: "custom",
     parameters: SessionInboxParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof SessionInboxParams>;
