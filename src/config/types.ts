@@ -142,11 +142,16 @@ export type PermissionsConfig = z.infer<typeof PermissionsConfigSchema>;
  * call via `tools.<name>(...)`. When empty the bridge falls back to
  * `allowedCategories`. Every bridged call is still re-authorized by ToolAuthorizer.
  */
+export const PtcOutputFormatSchema = z.enum(["json", "text"]);
+export type PtcOutputFormat = z.infer<typeof PtcOutputFormatSchema>;
+
 export const PtcConfigSchema = z.object({
   /** Explicit tool-name allowlist. Takes precedence over `allowedCategories` when non-empty. */
   allowedTools: z.array(z.string()).default([]),
   /** Category-based allowlist, used when `allowedTools` is empty. */
   allowedCategories: z.array(ToolCategorySchema).default(["read"]),
+  /** Output format of `ptc_execute` results returned to the model (default "json"). */
+  outputFormat: PtcOutputFormatSchema.default("json"),
   /** Max tool calls issued from inside one program (default 24). */
   maxToolCalls: z.number().int().min(1).max(500).optional(),
   /** Program wall-clock limit in ms (default 60_000, hard cap 300_000). */
@@ -434,6 +439,7 @@ export const AgentConfigSchema = z.object({
   ptc: PtcConfigSchema.default({
     allowedTools: [],
     allowedCategories: ["read"],
+    outputFormat: "json",
   }),
   context: ContextConfigSchema.default({
     contextWindow: 512_000,

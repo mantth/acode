@@ -54,6 +54,36 @@ import type { AgentPlugin, PluginAPI } from "../types.js";
  *     context, torn down afterwards, so nothing survives between programs.
  */
 
+export type PtcOutputFormat = "json" | "text";
+
+export type PtcErrorKind =
+  | "config"
+  | "syntax"
+  | "runtime"
+  | "timeout"
+  | "aborted"
+  | "stalled"
+  | "sandbox";
+
+export interface PtcToolCallRecord {
+  name: string;
+  ok: boolean;
+  durationMs: number;
+}
+
+export interface PtcStructuredResult {
+  ok: boolean;
+  result?: unknown;
+  error?: {
+    kind: PtcErrorKind;
+    message: string;
+  };
+  toolCalls?: PtcToolCallRecord[];
+  logs?: string[];
+  logsTruncated?: boolean;
+  warnings?: string[];
+}
+
 export interface PtcPluginOptions {
   /**
    * Explicit allowlist of tool names the sandbox program may call.
@@ -68,6 +98,8 @@ export interface PtcPluginOptions {
    * PTC bridges tools *outside* the normal per-call approval path.
    */
   allowedCategories?: ToolCategory[];
+  /** Output format of `ptc_execute` results returned to the model (default "json"). */
+  outputFormat?: PtcOutputFormat;
   /** Max tool calls issued from inside one program (default 24). */
   maxToolCalls?: number;
   /** Program wall-clock limit in ms (default 60_000, hard cap 300_000). */
@@ -77,6 +109,7 @@ export interface PtcPluginOptions {
 }
 
 const DEFAULT_ALLOWED_CATEGORIES: ToolCategory[] = ["read"];
+const DEFAULT_OUTPUT_FORMAT: PtcOutputFormat = "json";
 const DEFAULT_MAX_TOOL_CALLS = 24;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_TIMEOUT_MS = 300_000;
@@ -117,10 +150,83 @@ const BRIDGE_SLEEP = "__ptc$sleep";
 function stringifySafe(value: unknown): string {
   if (typeof value === "string") return value;
   try {
-    return JSON.stringify(value) ?? String(value);
+    return JSON.stringify(toJsonSafeValue(value)) ?? String(value);
   } catch {
     return String(value);
   }
+}
+
+function toJsonSafeValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : String(value);
+  }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
+  if (typeof value === "undefined") {
+    return undefined;
+  }
+  if (typeof value === "function" || typeof value === "symbol") {
+    return String(value);
+  }
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message };
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => {
+        const normalized = toJsonSafeValue(item, seen);
+        return normalized === undefined ? null : normalized;
+      });
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      const normalized = toJsonSafeValue(entry, seen);
+      if (normalized !== undefined) out[key] = normalized;
+    }
+    return out;
+  }
+  return String(value);
+}
+
+function formatPtcError(
+  outputFormat: PtcOutputFormat,
+  kind: PtcErrorKind,
+  message: string,
+  textContent = message,
+  extra?: {
+    toolCalls?: PtcToolCallRecord[];
+    logs?: string[];
+    logsTruncated?: boolean;
+    warnings?: string[];
+  },
+): ToolExecutionResult {
+  const structured: PtcStructuredResult = {
+    ok: false,
+    error: { kind, message },
+  };
+  if (extra?.toolCalls && extra.toolCalls.length > 0) {
+    structured.toolCalls = extra.toolCalls;
+  }
+  if (extra?.logs && extra.logs.length > 0) {
+    structured.logs = extra.logs;
+  }
+  if (extra?.logsTruncated) {
+    structured.logsTruncated = true;
+  }
+  if (extra?.warnings && extra.warnings.length > 0) {
+    structured.warnings = extra.warnings;
+  }
+  return {
+    content: outputFormat === "json" ? JSON.stringify(structured) : textContent,
+    isError: true,
+    details: structured as unknown as Record<string, unknown>,
+  };
 }
 
 function errorMessage(err: unknown): string {
@@ -251,9 +357,14 @@ interface PendingSettlement {
   deferred: QuickJSDeferredPromise;
   /** Timer backing a `sleep()` call, if any. */
   timer?: ReturnType<typeof setTimeout>;
+  /** Tool call trace entry & start timestamp for bridged tool calls. */
+  toolCallRecord?: PtcToolCallRecord;
+  startedAt?: number;
 }
 
-type SettledOutcome = { kind: "fulfilled"; value: unknown } | { kind: "rejected"; message: string };
+type SettledOutcome =
+  | { kind: "fulfilled"; value: unknown }
+  | { kind: "rejected"; errorKind: PtcErrorKind; message: string };
 
 /**
  * Per-execution host state. Everything crossing into the guest is a plain JSON
@@ -268,6 +379,10 @@ class PtcExecution {
   private readonly log: string[] = [];
   private logChars = 0;
   private logTruncated = false;
+  private readonly consoleLogs: string[] = [];
+  private consoleLogChars = 0;
+  private consoleLogsTruncated = false;
+  private readonly toolCalls: PtcToolCallRecord[] = [];
   private readonly abort = new AbortController();
   private readonly deadline: number;
   private interrupted = false;
@@ -279,6 +394,8 @@ class PtcExecution {
     private readonly toolNames: string[],
     private readonly maxToolCalls: number,
     private readonly timeoutMs: number,
+    private readonly outputFormat: PtcOutputFormat,
+    private readonly warnings: string[],
     private readonly authorizeToolCall: ToolCallAuthorizer,
     private readonly outerCtx: ToolExecutionContext,
   ) {
@@ -303,6 +420,21 @@ class PtcExecution {
     this.logChars += finalLine.length;
   }
 
+  private appendConsoleLog(line: string): void {
+    this.appendLog(line);
+    if (this.consoleLogsTruncated) return;
+    if (this.consoleLogs.length >= MAX_LOG_ENTRIES || this.consoleLogChars >= MAX_LOG_CHARS) {
+      this.consoleLogsTruncated = true;
+      return;
+    }
+    const clipped =
+      line.length > MAX_SINGLE_LOG_CHARS ? `${line.slice(0, MAX_SINGLE_LOG_CHARS)}…` : line;
+    const remaining = MAX_LOG_CHARS - this.consoleLogChars;
+    const finalLine = clipped.length > remaining ? `${clipped.slice(0, remaining)}…` : clipped;
+    this.consoleLogs.push(finalLine);
+    this.consoleLogChars += finalLine.length;
+  }
+
   /** Installs the three host gateways on the guest global object. */
   installBridge(): void {
     const { vm } = this;
@@ -319,7 +451,7 @@ class PtcExecution {
       const level = vm.getString(levelHandle);
       const text = vm.getString(textHandle);
       const prefix = level === "log" ? "" : `[${level}] `;
-      this.appendLog(`${prefix}${text}`);
+      this.appendConsoleLog(`${prefix}${text}`);
     });
     vm.setProp(vm.global, BRIDGE_LOG, logHandle);
     logHandle.dispose();
@@ -349,7 +481,10 @@ class PtcExecution {
     if (prelude.error) {
       const message = this.describeError(prelude.error);
       if (prelude.error.alive) prelude.error.dispose();
-      return { content: `PTC sandbox bootstrap failed: ${message}`, isError: true };
+      const fullMessage = `PTC sandbox bootstrap failed: ${message}`;
+      return formatPtcError(this.outputFormat, "sandbox", fullMessage, fullMessage, {
+        warnings: this.warnings,
+      });
     }
     if (prelude.value.alive) prelude.value.dispose();
 
@@ -361,20 +496,58 @@ class PtcExecution {
       const name = this.handleField(evaluated.error, "name");
       const message = this.describeError(evaluated.error);
       if (evaluated.error.alive) evaluated.error.dispose();
-      const label = name === "SyntaxError" ? "Syntax error in program" : "Program failed";
-      return { content: `${label}: ${message}`, isError: true };
+      const isSyntax = name === "SyntaxError";
+      const label = isSyntax ? "Syntax error in program" : "Program failed";
+      const fullMessage = `${label}: ${message}`;
+      return formatPtcError(
+        this.outputFormat,
+        isSyntax ? "syntax" : "runtime",
+        fullMessage,
+        fullMessage,
+        { warnings: this.warnings },
+      );
     }
 
     const promiseHandle = evaluated.value;
     try {
       const outcome = await this.pumpUntilSettled(promiseHandle);
-      if (outcome.kind === "rejected") return this.failureResult(outcome.message);
+      if (outcome.kind === "rejected") {
+        return this.failureResult(outcome.errorKind, outcome.message);
+      }
+
+      const structured: PtcStructuredResult = { ok: true };
+      if (outcome.value !== undefined) {
+        structured.result = toJsonSafeValue(outcome.value);
+      }
+      if (this.toolCalls.length > 0) {
+        structured.toolCalls = this.toolCalls;
+      }
+      if (this.consoleLogs.length > 0) {
+        structured.logs = this.consoleLogs;
+      }
+      if (this.consoleLogsTruncated) {
+        structured.logsTruncated = true;
+      }
+      if (this.warnings.length > 0) {
+        structured.warnings = this.warnings;
+      }
+
+      if (this.outputFormat === "json") {
+        return {
+          content: JSON.stringify(structured),
+          details: structured as unknown as Record<string, unknown>,
+        };
+      }
 
       const output = outcome.value === undefined ? "(no return value)" : stringifySafe(outcome.value);
       const callLines = this.log.filter((line) => line.startsWith("→"));
       const logLine =
         this.log.length > 0 ? `\nTool calls (${callLines.length}):\n${this.log.join("\n")}` : "";
-      return { content: `${output}${logLine}`, details: { toolCalls: callLines.length } };
+      const warningPrefix = this.warnings.length > 0 ? `${this.warnings.join("\n")}\n` : "";
+      return {
+        content: `${warningPrefix}${output}${logLine}`,
+        details: structured as unknown as Record<string, unknown>,
+      };
     } finally {
       if (promiseHandle.alive) promiseHandle.dispose();
     }
@@ -440,7 +613,10 @@ class PtcExecution {
     }
 
     this.callsIssued++;
-    const entry: PendingSettlement = { deferred };
+    const startedAt = Date.now();
+    const toolCallRecord: PtcToolCallRecord = { name, ok: false, durationMs: 0 };
+    this.toolCalls.push(toolCallRecord);
+    const entry: PendingSettlement = { deferred, toolCallRecord, startedAt };
     this.inflight.add(entry);
     this.appendLog(`→ ${name}`);
 
@@ -448,11 +624,15 @@ class PtcExecution {
     // top-level tool call passes. PTC must not become a permission bypass.
     void this.runAuthorized(name, args)
       .then((res) => {
+        toolCallRecord.ok = !res.isError;
+        toolCallRecord.durationMs = Math.max(0, Date.now() - startedAt);
         this.appendLog(res.isError ? `✗ ${name}` : `✓ ${name}`);
         if (res.isError) this.settleReject(entry, `${name} failed: ${res.content}`);
         else this.settleResolve(entry, JSON.stringify({ ok: true, content: res.content }));
       })
       .catch((err: unknown) => {
+        toolCallRecord.ok = false;
+        toolCallRecord.durationMs = Math.max(0, Date.now() - startedAt);
         this.appendLog(`✗ ${name}`);
         this.settleReject(entry, `${name} failed: ${errorMessage(err)}`);
       });
@@ -580,12 +760,17 @@ class PtcExecution {
     for (;;) {
       if (this.abort.signal.aborted) {
         this.stopInterpreter();
-        return { kind: "rejected", message: "PTC execution aborted by the caller." };
+        return {
+          kind: "rejected",
+          errorKind: "aborted",
+          message: "PTC execution aborted by the caller.",
+        };
       }
       if (Date.now() > this.deadline) {
         this.stopInterpreter();
         return {
           kind: "rejected",
+          errorKind: "timeout",
           message: `PTC program exceeded the ${this.timeoutMs}ms wall-clock limit.`,
         };
       }
@@ -597,7 +782,7 @@ class PtcExecution {
       if (state.type === "rejected") {
         const message = this.describeError(state.error);
         if (state.error.alive) state.error.dispose();
-        return { kind: "rejected", message };
+        return { kind: "rejected", errorKind: "runtime", message };
       }
 
       // Always drain ready guest microtasks BEFORE sleeping on remaining host calls,
@@ -610,10 +795,11 @@ class PtcExecution {
         if (this.isInterrupt(message)) {
           return {
             kind: "rejected",
+            errorKind: "timeout",
             message: `PTC program exceeded the ${this.timeoutMs}ms wall-clock limit.`,
           };
         }
-        return { kind: "rejected", message };
+        return { kind: "rejected", errorKind: "runtime", message };
       }
 
       const executed = typeof pumped.value === "number" ? pumped.value : 0;
@@ -624,7 +810,7 @@ class PtcExecution {
       if (after.type === "rejected") {
         const message = this.describeError(after.error);
         if (after.error.alive) after.error.dispose();
-        return { kind: "rejected", message };
+        return { kind: "rejected", errorKind: "runtime", message };
       }
 
       if (this.inflight.size > 0) {
@@ -651,6 +837,7 @@ class PtcExecution {
       if (stalledIterations >= MAX_STALLED_ITERATIONS) {
         return {
           kind: "rejected",
+          errorKind: "stalled",
           message:
             "Program stalled: it awaits a promise nothing can resolve " +
             "(only `tools.*`, `sleep` and guest microtasks can make progress).",
@@ -663,7 +850,12 @@ class PtcExecution {
   private stopInterpreter(): void {
     this.interrupted = true;
     this.abortAll();
+    const now = Date.now();
     for (const entry of [...this.inflight]) {
+      if (entry.toolCallRecord && entry.startedAt !== undefined) {
+        entry.toolCallRecord.ok = false;
+        entry.toolCallRecord.durationMs = Math.max(0, now - entry.startedAt);
+      }
       this.settleReject(entry, "PTC execution interrupted.");
     }
     try {
@@ -717,12 +909,15 @@ class PtcExecution {
     }
   }
 
-  private failureResult(message: string): ToolExecutionResult {
+  private failureResult(errorKind: PtcErrorKind, message: string): ToolExecutionResult {
     const logTail = this.log.slice(-8).join("\n");
-    return {
-      content: `Program failed: ${message}${logTail ? `\nRecent tool calls:\n${logTail}` : ""}`,
-      isError: true,
-    };
+    const textContent = `Program failed: ${message}${logTail ? `\nRecent tool calls:\n${logTail}` : ""}`;
+    return formatPtcError(this.outputFormat, errorKind, message, textContent, {
+      toolCalls: this.toolCalls,
+      logs: this.consoleLogs,
+      logsTruncated: this.consoleLogsTruncated,
+      warnings: this.warnings,
+    });
   }
 }
 
@@ -751,7 +946,8 @@ export function createPtcExecuteTool(
     description:
       "Run a JavaScript program that composes multiple allowlisted tool calls (loops, batching, " +
       "filtering, retries) in a single step. Tools are callable via `await tools.<name>(args)`; " +
-      "the program's return value is the only thing reported back — intermediate tool results do " +
+      "the program's return value is the only thing reported back (as structured JSON by default, " +
+      "with `ok`, `result`/`error`, `toolCalls`, `logs`, `warnings`) — intermediate tool results do " +
       "not enter the conversation. Bridged tools resolve to parsed values (JSON becomes a real " +
       "object/array) so results can be indexed and iterated directly; `tools.<name>.raw()` " +
       "returns the unparsed string. Prefer this over issuing many sequential tool calls when the " +
@@ -766,10 +962,13 @@ export function createPtcExecuteTool(
     category: "custom",
     parameters: PtcExecuteParams,
     async execute(rawArgs, ctx) {
-      const program = String((rawArgs as { program?: unknown }).program ?? "").trim();
-      if (!program) return { content: "Missing `program` source.", isError: true };
-
       const options = resolveOptions();
+      const outputFormat: PtcOutputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
+      const program = String((rawArgs as { program?: unknown }).program ?? "").trim();
+      if (!program) {
+        return formatPtcError(outputFormat, "config", "Missing `program` source.");
+      }
+
       const explicitTools = [...new Set(options.allowedTools ?? [])].filter(
         (name) => name.length > 0 && name !== PTC_TOOL_NAME,
       );
@@ -800,14 +999,14 @@ export function createPtcExecuteTool(
           unknownNames.length > 0
             ? `None of the configured ptc.allowedTools are registered: ${unknownNames.join(", ")}.`
             : "No tools match the configured ptc.allowedCategories.";
-        return { content: `No tools available for PTC. ${detail}`, isError: true };
+        return formatPtcError(outputFormat, "config", `No tools available for PTC. ${detail}`);
       }
       // Some names resolved, some did not: run anyway but tell the model, so a
       // misconfigured allowlist looks like a config bug rather than a missing tool.
-      const unknownNotice =
+      const warnings =
         unknownNames.length > 0
-          ? `Ignored unknown ptc.allowedTools entries: ${unknownNames.join(", ")}.`
-          : "";
+          ? [`Ignored unknown ptc.allowedTools entries: ${unknownNames.join(", ")}.`]
+          : [];
 
       // Nested calls must re-enter ToolAuthorizer. When the host did not wire one
       // (e.g. a plugin unit test or an embedding without a session runtime) we still
@@ -823,7 +1022,9 @@ export function createPtcExecuteTool(
       try {
         module = await createIsolatedModule();
         if (ctx.signal.aborted) {
-          return { content: "PTC execution aborted by the caller.", isError: true };
+          return formatPtcError(outputFormat, "aborted", "PTC execution aborted by the caller.", undefined, {
+            warnings,
+          });
         }
         runtime = module.newRuntime();
         runtime.setMemoryLimit(memoryLimitBytes);
@@ -838,17 +1039,21 @@ export function createPtcExecuteTool(
           toolNames,
           maxToolCalls,
           timeoutMs,
+          outputFormat,
+          warnings,
           authorizeToolCall,
           ctx,
         );
         execution.installBridge();
-        const result = await execution.execute(program);
-        if (unknownNotice && !result.isError) {
-          return { ...result, content: `${unknownNotice}\n${result.content}` };
-        }
-        return result;
+        return await execution.execute(program);
       } catch (err) {
-        return { content: `PTC sandbox error: ${errorMessage(err)}`, isError: true };
+        return formatPtcError(
+          outputFormat,
+          "sandbox",
+          `PTC sandbox error: ${errorMessage(err)}`,
+          undefined,
+          { warnings },
+        );
       } finally {
         try {
           execution?.dispose();

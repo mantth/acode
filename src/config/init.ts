@@ -100,6 +100,7 @@ export function buildDefaultConfigTemplate(
     ptc: {
       allowedTools: [],
       allowedCategories: ["read"],
+      outputFormat: "json",
     },
     selfCheck: {
       enabled: true,

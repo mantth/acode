@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { PtcConfigSchema } from "../src/config/types.js";
 import type {
   ToolCallAuthorizer,
   ToolDefinition,
   ToolExecutionContext,
 } from "../src/core/types.js";
-import { createPtcPlugin } from "../src/plugins/ptc/index.js";
+import { createPtcPlugin, type PtcStructuredResult } from "../src/plugins/ptc/index.js";
 import type { PluginAPI } from "../src/plugins/types.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 
@@ -161,8 +162,13 @@ describe("PTC plugin (programmatic tool calling)", () => {
       makeExecCtx(),
     );
     expect(res.isError).toBe(true);
-    expect(res.content).toContain("boom");
-    expect(res.content).toContain("→ echo");
+    const parsed = JSON.parse(res.content) as PtcStructuredResult;
+    expect(parsed.ok).toBe(false);
+    expect(parsed.error?.kind).toBe("runtime");
+    expect(parsed.error?.message).toContain("boom");
+    expect(parsed.toolCalls).toEqual([
+      expect.objectContaining({ name: "echo", ok: true }),
+    ]);
   });
 
   it("cannot call tools outside the allowed categories (write is not bridged)", async () => {
@@ -352,8 +358,12 @@ describe("PTC plugin (programmatic tool calling)", () => {
       makeExecCtx(),
     );
     expect(res.isError).toBe(true);
-    expect(res.content).toContain("boom:undefined");
-    expect(res.content).toContain("→ echo");
+    const parsed = JSON.parse(res.content) as PtcStructuredResult;
+    expect(parsed.ok).toBe(false);
+    expect(parsed.error?.message).toContain("boom:undefined");
+    expect(parsed.toolCalls).toEqual([
+      expect.objectContaining({ name: "echo", ok: true }),
+    ]);
     expect(res.content).not.toContain("echo:intermediate");
   });
 
@@ -777,7 +787,11 @@ describe("PTC plugin (programmatic tool calling)", () => {
       makeExecCtx(),
     );
     expect(logRes.isError).toBeFalsy();
-    expect(logRes.content).toContain("(log truncated)");
+    const parsedLogRes = JSON.parse(logRes.content) as PtcStructuredResult;
+    expect(parsedLogRes.ok).toBe(true);
+    expect(parsedLogRes.result).toBe("ok");
+    expect(parsedLogRes.logsTruncated).toBe(true);
+    expect(parsedLogRes.logs?.length).toBeGreaterThan(0);
     expect(logRes.content.length).toBeLessThan(40_000);
 
     const arrRes = await tool.execute(
@@ -786,5 +800,124 @@ describe("PTC plugin (programmatic tool calling)", () => {
     );
     expect(arrRes.isError).toBe(true);
     expect(arrRes.content).toMatch(/must be a JSON object/i);
+  });
+
+  it("returns structured JSON by default with result, toolCalls, logs, warnings, and details", async () => {
+    const tool = setupPtc([echoTool], { allowedTools: ["echo", "missing_tool"] });
+    const res = await tool.execute(
+      {
+        program: `
+          console.log("hello", 123);
+          const echoed = await tools.echo({ value: "world" });
+          return { echoed, count: 2, items: [1, 2] };
+        `,
+      },
+      makeExecCtx(),
+    );
+    expect(res.isError).toBeFalsy();
+    const parsed = JSON.parse(res.content) as PtcStructuredResult;
+    expect(parsed.ok).toBe(true);
+    expect(parsed.result).toEqual({ echoed: "echo:world", count: 2, items: [1, 2] });
+    expect(parsed.logs).toEqual(["hello 123"]);
+    expect(parsed.warnings).toEqual(["Ignored unknown ptc.allowedTools entries: missing_tool."]);
+    expect(parsed.toolCalls).toHaveLength(1);
+    expect(parsed.toolCalls?.[0]).toMatchObject({ name: "echo", ok: true });
+    expect(typeof parsed.toolCalls?.[0]?.durationMs).toBe("number");
+    expect(res.details).toEqual(parsed);
+  });
+
+  it("classifies errors cleanly in JSON mode and handles undefined/BigInt/circular return values", async () => {
+    const tool = setupPtc([echoTool], { timeoutMs: 120 });
+
+    const undefRes = await tool.execute({ program: `const x = 1;` }, makeExecCtx());
+    expect(undefRes.isError).toBeFalsy();
+    const undefParsed = JSON.parse(undefRes.content) as PtcStructuredResult;
+    expect(undefParsed).toEqual({ ok: true });
+    expect("result" in undefParsed).toBe(false);
+
+    const circularRes = await tool.execute(
+      {
+        program: `
+          const obj = { n: 42n };
+          obj.self = obj;
+          return obj;
+        `,
+      },
+      makeExecCtx(),
+    );
+    expect(circularRes.isError).toBeFalsy();
+    const circularParsed = JSON.parse(circularRes.content) as PtcStructuredResult;
+    expect(circularParsed.ok).toBe(true);
+    expect(circularParsed.result).toBeDefined();
+
+    const syntaxRes = await tool.execute({ program: "const = ;" }, makeExecCtx());
+    expect(syntaxRes.isError).toBe(true);
+    expect((JSON.parse(syntaxRes.content) as PtcStructuredResult).error?.kind).toBe("syntax");
+
+    const timeoutRes = await tool.execute({ program: "while (true) {}" }, makeExecCtx());
+    expect(timeoutRes.isError).toBe(true);
+    expect((JSON.parse(timeoutRes.content) as PtcStructuredResult).error?.kind).toBe("timeout");
+
+    const emptyRes = await tool.execute({ program: "   " }, makeExecCtx());
+    expect(emptyRes.isError).toBe(true);
+    expect((JSON.parse(emptyRes.content) as PtcStructuredResult).error?.kind).toBe("config");
+  });
+
+  it("supports legacy plain-text output when outputFormat is set to 'text'", async () => {
+    const tool = setupPtc([echoTool], {
+      allowedTools: ["echo", "typo_tool"],
+      outputFormat: "text",
+    });
+
+    const okRes = await tool.execute(
+      {
+        program: `
+          console.log("trace-line");
+          return await tools.echo({ value: "plain" });
+        `,
+      },
+      makeExecCtx(),
+    );
+    expect(okRes.isError).toBeFalsy();
+    expect(okRes.content).toContain("Ignored unknown ptc.allowedTools entries: typo_tool.");
+    expect(okRes.content).toContain("echo:plain");
+    expect(okRes.content).toContain("Tool calls (1):");
+    expect(okRes.content).toContain("→ echo");
+    expect(okRes.content).toContain("✓ echo");
+    expect(okRes.content).toContain("trace-line");
+    expect((okRes.details as unknown as PtcStructuredResult).ok).toBe(true);
+
+    const errRes = await tool.execute(
+      {
+        program: `
+          await tools.echo({ value: "one" });
+          throw new Error("boom-text");
+        `,
+      },
+      makeExecCtx(),
+    );
+    expect(errRes.isError).toBe(true);
+    expect(errRes.content).toContain("Program failed: boom-text");
+    expect(errRes.content).toContain("Recent tool calls:");
+    expect(errRes.content).toContain("→ echo");
+
+    const truncRes = await tool.execute(
+      {
+        program: `
+          for (let i = 0; i < 500; i++) console.log("line-" + i + "-" + "x".repeat(200));
+          return "ok";
+        `,
+      },
+      makeExecCtx(),
+    );
+    expect(truncRes.isError).toBeFalsy();
+    expect(truncRes.content).toContain("(log truncated)");
+  });
+
+  it("validates outputFormat in PtcConfigSchema with 'json' as default", () => {
+    expect(PtcConfigSchema.parse({}).outputFormat).toBe("json");
+    expect(PtcConfigSchema.parse({ outputFormat: "json" }).outputFormat).toBe("json");
+    expect(PtcConfigSchema.parse({ outputFormat: "text" }).outputFormat).toBe("text");
+    expect(() => PtcConfigSchema.parse({ outputFormat: "xml" })).toThrow();
   });
 });
