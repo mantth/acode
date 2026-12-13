@@ -41,6 +41,10 @@ export interface AgentLoopDependencies {
   maxConsecutiveToolErrors?: number;
   /** Stop an unchanged successful read-only call + result after N executions (default: 2) */
   maxRepeatedToolResults?: number;
+  /** Stop turn after N consecutive length-truncated model responses (default: 2; 0 = disabled) */
+  maxConsecutiveLengthResponses?: number;
+  /** Automatic recovery retries on empty model response before stopping (default: 1; 0 = no retry) */
+  maxEmptyResponseRetries?: number;
   /** Wall-clock deadline for one inner turn (0 = disabled) */
   turnTimeoutMs?: number;
   /** Maximum interval without a provider event (default: 60000; 0 = disabled) */
@@ -234,6 +238,11 @@ export class AgentLoop {
       this.deps.maxConsecutiveToolErrors && this.deps.maxConsecutiveToolErrors > 0
         ? this.deps.maxConsecutiveToolErrors
         : 0;
+    const maxConsecutiveLengthResponses =
+      this.deps.maxConsecutiveLengthResponses === undefined
+        ? 2
+        : Math.max(0, this.deps.maxConsecutiveLengthResponses);
+    const maxEmptyResponseRetries = Math.max(0, this.deps.maxEmptyResponseRetries ?? 1);
 
     const maxParallelTools = Math.max(1, this.deps.maxParallelTools ?? 6);
     const llmMaxRetries = Math.max(0, this.deps.llmMaxRetries ?? 3);
@@ -249,7 +258,7 @@ export class AgentLoop {
     let consecutiveToolErrors = 0;
     let stepsCompleted = 0;
     let consecutiveLengthResponses = 0;
-    let emptyResponseRecoveryUsed = false;
+    let emptyResponseRetries = 0;
     const repeatedResults = new Map<string, { count: number; resultHash: string }>();
     const turnTimeouts = new StreamTimeoutController({
       parent: signal,
@@ -526,7 +535,10 @@ export class AgentLoop {
         }
         if (stepStopReason === "length") {
           consecutiveLengthResponses++;
-          if (consecutiveLengthResponses >= 2) {
+          if (
+            maxConsecutiveLengthResponses > 0 &&
+            consecutiveLengthResponses >= maxConsecutiveLengthResponses
+          ) {
             return await this.finishInterruptedTurn("output-truncated", signal, turn, {
               usage: aggregateUsage,
               steps: stepsCompleted,
@@ -541,8 +553,8 @@ export class AgentLoop {
         }
 
         if (toolCalls.length === 0 && !textAcc.trim()) {
-          if (!emptyResponseRecoveryUsed) {
-            emptyResponseRecoveryUsed = true;
+          if (emptyResponseRetries < maxEmptyResponseRetries) {
+            emptyResponseRetries++;
             await this.deps.onPersistMessage(
               createUserMessage(
                 randomUUID(),
@@ -915,8 +927,10 @@ export class AgentLoop {
           : reason === "repeated-tool-results"
             ? (this.deps.maxRepeatedToolResults ?? 2)
             : reason === "output-truncated"
-              ? 2
-              : 0;
+              ? (this.deps.maxConsecutiveLengthResponses ?? 2)
+              : reason === "empty-model-response"
+                ? (this.deps.maxEmptyResponseRetries ?? 1)
+                : 0;
     await this.persistProgressCheckpoint({
       reason,
       limit,

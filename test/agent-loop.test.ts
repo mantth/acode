@@ -1062,4 +1062,126 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
     const toolMessage = history.find((message) => message.role === "tool");
     expect(toolMessage?.content[0]).toMatchObject({ type: "tool_result", isError: true });
   });
+
+  it("honors configurable maxEmptyResponseRetries (0 = no retry, N = N retries)", async () => {
+    const dir = makeTempDir();
+    const runWithRetries = async (maxEmptyResponseRetries: number, totalEmptySteps: number) => {
+      const history: AgentMessage[] = [];
+      const events: AgentEvent[] = [];
+      const eventBus = new AgentEventBus();
+      eventBus.subscribe((event) => {
+        events.push(event);
+      });
+      const provider = createScriptedProvider(
+        Array.from({ length: totalEmptySteps }, () => () => [
+          { type: "done" as const, stopReason: "stop" as const },
+        ]),
+      );
+      const loop = new AgentLoop({
+        sessionId: `sess_empty_${maxEmptyResponseRetries}`,
+        workspaceId: "ws_1",
+        workspaceRoot: dir,
+        scratchDir: join(dir, "scratch"),
+        maxEmptyResponseRetries,
+        toolOutputMaxBytes: 4096,
+        toolOutputMaxLines: 100,
+        eventBus,
+        toolRegistry: new ToolRegistry(),
+        getProvider: () => ({ provider, providerName: "scripted", model: "m1" }),
+        buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+        onPersistMessage: (message) => {
+          history.push(message);
+        },
+      });
+      await loop.run("Answer");
+      return { calls: provider.calls.length, events };
+    };
+
+    const zero = await runWithRetries(0, 3);
+    expect(zero.calls).toBe(1);
+    expect(
+      zero.events.some(
+        (e) => e.type === "progress_checkpoint" && e.reason === "empty-model-response",
+      ),
+    ).toBe(true);
+
+    const three = await runWithRetries(3, 5);
+    expect(three.calls).toBe(4);
+    expect(
+      three.events.some(
+        (e) =>
+          e.type === "progress_checkpoint" && e.reason === "empty-model-response" && e.limit === 3,
+      ),
+    ).toBe(true);
+  });
+
+  it("honors configurable maxConsecutiveLengthResponses (custom N and 0 = disabled)", async () => {
+    const dir = makeTempDir();
+    const runWithLimit = async (maxConsecutiveLengthResponses: number) => {
+      const history: AgentMessage[] = [];
+      const events: AgentEvent[] = [];
+      const eventBus = new AgentEventBus();
+      eventBus.subscribe((event) => {
+        events.push(event);
+      });
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register({
+        name: "step",
+        description: "Do step",
+        category: "write",
+        async execute(args) {
+          return { content: `ok-${String(args.i)}` };
+        },
+      });
+      const truncatedStep = (i: number) => () => [
+        { type: "tool_call_complete" as const, id: `c${i}`, name: "step", arguments: { i } },
+        { type: "done" as const, stopReason: "length" as const },
+      ];
+      const provider = createScriptedProvider([
+        truncatedStep(1),
+        truncatedStep(2),
+        truncatedStep(3),
+        () => [
+          { type: "text_delta", delta: "Completed" },
+          { type: "done", stopReason: "stop" },
+        ],
+      ]);
+      const loop = new AgentLoop({
+        sessionId: `sess_len_${maxConsecutiveLengthResponses}`,
+        workspaceId: "ws_1",
+        workspaceRoot: dir,
+        scratchDir: join(dir, "scratch"),
+        maxConsecutiveLengthResponses,
+        toolOutputMaxBytes: 4096,
+        toolOutputMaxLines: 100,
+        eventBus,
+        toolRegistry,
+        getProvider: () => ({ provider, providerName: "scripted", model: "m1" }),
+        buildLLMRequest: async (signal) => ({ model: "m1", messages: history, signal }),
+        onPersistMessage: (message) => {
+          history.push(message);
+        },
+      });
+      await loop.run("Do truncated steps");
+      return { calls: provider.calls.length, events };
+    };
+
+    // Limit = 3 stops on the 3rd consecutive length-truncated response
+    const limited = await runWithLimit(3);
+    expect(limited.calls).toBe(3);
+    expect(
+      limited.events.some(
+        (e) => e.type === "progress_checkpoint" && e.reason === "output-truncated" && e.limit === 3,
+      ),
+    ).toBe(true);
+
+    // Limit = 0 disables the breaker so all 3 truncated steps + final response finish normally
+    const disabled = await runWithLimit(0);
+    expect(disabled.calls).toBe(4);
+    expect(
+      disabled.events.some(
+        (e) => e.type === "progress_checkpoint" && e.reason === "output-truncated",
+      ),
+    ).toBe(false);
+  });
 });

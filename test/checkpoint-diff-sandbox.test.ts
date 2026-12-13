@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -392,5 +393,91 @@ describe("Checkpoints (/undo), Diff Approval Preview & OS Sandbox", () => {
       await server.stop();
       await runtime.dispose();
     }
+  });
+
+  it("supports manual checkpoint clearing (single & all) and auto-prunes checkpoints once files are committed in git", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-cp-commit-"));
+    tempDirs.push(tmpBase);
+
+    const repoDir = join(tmpBase, "repo");
+    const storageDir = join(tmpBase, "checkpoints");
+    mkdirSync(repoDir, { recursive: true });
+
+    const git = (args: string[]) =>
+      execFileSync("git", args, {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+
+    git(["init"]);
+    writeFileSync(join(repoDir, "a.txt"), "a1\n", "utf8");
+    writeFileSync(join(repoDir, "b.txt"), "b1\n", "utf8");
+    git(["add", "."]);
+    git(["commit", "--no-gpg-sign", "-m", "initial"]);
+
+    const mgr = new CheckpointManager({ storageDir });
+    mgr.beginTurn("s1", "edit a");
+    const cpA = mgr.captureBeforeWrite({
+      sessionId: "s1",
+      workspaceRoot: repoDir,
+      targetPath: "a.txt",
+      toolName: "edit",
+    });
+    writeFileSync(join(repoDir, "a.txt"), "a2\n", "utf8");
+    mgr.endTurn("s1");
+
+    mgr.beginTurn("s1", "edit b");
+    const cpB = mgr.captureBeforeWrite({
+      sessionId: "s1",
+      workspaceRoot: repoDir,
+      targetPath: "b.txt",
+      toolName: "edit",
+    });
+    writeFileSync(join(repoDir, "b.txt"), "b2\n", "utf8");
+    mgr.endTurn("s1");
+
+    mgr.beginTurn("s1", "manual clear target");
+    const cpC = mgr.captureBeforeWrite({
+      sessionId: "s1",
+      workspaceRoot: repoDir,
+      targetPath: "c.txt",
+      toolName: "write",
+    });
+    writeFileSync(join(repoDir, "c.txt"), "c1\n", "utf8");
+    mgr.endTurn("s1");
+
+    expect(mgr.list("s1")).toHaveLength(3);
+
+    // 1. Manual single remove deletes checkpoint record without touching disk file
+    expect(mgr.remove("s1", cpC?.id ?? "")).toBe(true);
+    expect(mgr.list("s1").map((c) => c.id)).toEqual([cpA?.id, cpB?.id]);
+    expect(existsSync(join(repoDir, "c.txt"))).toBe(true);
+
+    // 2. Before any git commit, pruneCommitted keeps both checkpoints
+    expect(mgr.pruneCommitted("s1", repoDir)).toBe(0);
+    expect(mgr.list("s1")).toHaveLength(2);
+
+    // 3. Partial git commit (only a.txt): cpA is auto-pruned, cpB remains
+    git(["add", "a.txt"]);
+    git(["commit", "--no-gpg-sign", "-m", "commit a"]);
+    expect(mgr.pruneCommitted("s1", repoDir)).toBe(1);
+    expect(mgr.list("s1").map((c) => c.id)).toEqual([cpB?.id]);
+
+    // 4. Commit b.txt: cpB is also auto-pruned and persisted storage is cleaned up
+    git(["add", "b.txt"]);
+    git(["commit", "--no-gpg-sign", "-m", "commit b"]);
+    expect(mgr.pruneCommitted("s1", repoDir)).toBe(1);
+    expect(mgr.list("s1")).toHaveLength(0);
+
+    // Reloading from disk confirms auto-pruned state persisted
+    const reloaded = new CheckpointManager({ storageDir });
+    expect(reloaded.list("s1")).toHaveLength(0);
   });
 });

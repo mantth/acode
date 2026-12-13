@@ -304,6 +304,7 @@ export interface AgentController {
   /** File checkpoints & rollback */
   listCheckpoints(): CheckpointSummary[];
   undoCheckpoint(checkpointId?: string): UndoResult;
+  clearCheckpoints?(checkpointId?: string): void;
 
   /** Structured task list */
   getTodos(): TodoItem[];

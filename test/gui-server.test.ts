@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1003,6 +1004,66 @@ describe("GUI Gateway Server (HTTP + SSE + Interactive Approval)", () => {
     } finally {
       await server2.stop();
       await runtime2.dispose();
+    }
+  });
+
+  it("expands untracked directories into individual files in GET /api/git/diff and excludes folders", async () => {
+    const homeDir = makeTempDir("acode-diff-home-");
+    const wsRoot = makeTempDir("acode-diff-ws-");
+    const git = (args: string[]) =>
+      execFileSync("git", args, {
+        cwd: wsRoot,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+
+    git(["init"]);
+    writeFileSync(join(wsRoot, "README.md"), "hello\n", "utf8");
+    git(["add", "."]);
+    git(["commit", "--no-gpg-sign", "-m", "init"]);
+
+    // Create an untracked directory with two nested files and an empty directory
+    mkdirSync(join(wsRoot, "newdir", "nested"), { recursive: true });
+    mkdirSync(join(wsRoot, "emptydir"), { recursive: true });
+    writeFileSync(join(wsRoot, "newdir", "a.ts"), "export const a = 1;\n", "utf8");
+    writeFileSync(join(wsRoot, "newdir", "nested", "b.ts"), "export const b = 2;\n", "utf8");
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      homeDir,
+      overrides: { defaultModel: "test-model" },
+    });
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+    const server = createGuiServer(runtime, { host: "127.0.0.1", port: 0 });
+    const { url } = await server.start();
+    const authHeaders = { Authorization: `Bearer ${server.token}` };
+
+    try {
+      const res = await fetch(`${url}/api/git/diff`, { headers: authHeaders });
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        files: Array<{ path: string; status: string }>;
+        selectedPath: string | null;
+        diff: string;
+      };
+      const paths = data.files.map((f) => f.path).sort();
+      expect(paths).toEqual(["newdir/a.ts", "newdir/nested/b.ts"]);
+      expect(paths.some((p) => p.endsWith("/"))).toBe(false);
+      expect(data.diff).toContain("+export const a = 1;");
+    } finally {
+      await server.stop();
+      await runtime.dispose();
     }
   });
 });

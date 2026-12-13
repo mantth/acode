@@ -83,7 +83,10 @@ export function buildDefaultConfigTemplate(
     // your own abort. maxInnerSteps / maxToolCallsPerTurn default to 0 (no ceiling);
     maxInnerSteps: 0,
     maxToolCallsPerTurn: 0,
+    maxConsecutiveToolErrors: 5,
     maxRepeatedToolResults: 2,
+    maxConsecutiveLengthResponses: 2,
+    maxEmptyResponseRetries: 1,
     turnTimeoutMs: 1_200_000,
     llmIdleTimeoutMs: 60_000,
     toolExecutionTimeoutMs: 300_000,

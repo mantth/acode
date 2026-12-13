@@ -492,6 +492,28 @@ export const guiApi = {
     });
   },
 
+  clearCheckpoints(
+    checkpointId?: string,
+    sessionId?: string,
+  ): Promise<{
+    ok: boolean;
+    checkpoints: Array<{
+      id: string;
+      sessionId: string;
+      label: string;
+      createdAt: string;
+      files: string[];
+    }>;
+  }> {
+    const payload: Record<string, unknown> = {};
+    if (checkpointId) payload.checkpointId = checkpointId;
+    if (sessionId) payload.sessionId = sessionId;
+    return apiFetch("/api/checkpoints/clear", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
   listModels(options?: {
     provider?: string;
     remote?: boolean;

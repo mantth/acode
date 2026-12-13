@@ -29,6 +29,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
+  CompassIcon,
   EyeIcon,
   FolderPlusIcon,
   LayersIcon,
@@ -41,6 +42,24 @@ import {
 import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
 
+export interface PendingBreakerItem {
+  id: string;
+  reason: string;
+  limit: number;
+  steps: number;
+  toolCalls: number;
+  toolErrors: number;
+  summaryText: string;
+}
+
+export interface PendingSteerItem {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+const INTERNAL_USER_MESSAGE_KINDS = new Set(["progress_checkpoint", "empty_response_recovery"]);
+
 interface MessageListProps {
   uiMessages: GuiMessages;
   sessionId: string;
@@ -50,6 +69,8 @@ interface MessageListProps {
   liveSubAgents: LiveSubAgentActivity[];
   pendingApprovals: PendingApprovalItem[];
   pendingQuestions: PendingQuestionItem[];
+  pendingSteers?: PendingSteerItem[];
+  pendingBreaker?: PendingBreakerItem | null;
   notices: CommandNotice[];
   isRunning: boolean;
   hasMoreHistory?: boolean;
@@ -58,6 +79,8 @@ interface MessageListProps {
   onStarterPrompt: (prompt: string) => void;
   onResolveApproval: (id: string, decision: ToolApprovalDecision, whitelistPath?: string) => void;
   onAnswerQuestion: (id: string, response: UserQuestionResponse) => void;
+  onContinueBreaker?: (checkpointId: string) => void;
+  onTerminateBreaker?: (checkpointId: string) => void;
   onInspectSubAgent: (sessionId: string) => void;
 }
 
@@ -342,7 +365,11 @@ export function MessageList({
   liveSubAgents,
   pendingApprovals,
   pendingQuestions,
+  pendingSteers = [],
+  pendingBreaker = null,
   onAnswerQuestion,
+  onContinueBreaker,
+  onTerminateBreaker,
   notices,
   isRunning,
   hasMoreHistory = false,
@@ -380,7 +407,12 @@ export function MessageList({
   }, [messages]);
 
   const visibleMessages = useMemo(
-    () => messages.filter((m) => m.role === "user" || m.role === "assistant"),
+    () =>
+      messages.filter(
+        (m) =>
+          (m.role === "user" && !INTERNAL_USER_MESSAGE_KINDS.has(String(m.metadata?.kind ?? ""))) ||
+          m.role === "assistant",
+      ),
     [messages],
   );
 
@@ -459,7 +491,9 @@ export function MessageList({
     liveTools.length === 0 &&
     notices.length === 0 &&
     pendingApprovals.length === 0 &&
-    pendingQuestions.length === 0;
+    pendingQuestions.length === 0 &&
+    pendingSteers.length === 0 &&
+    !pendingBreaker;
 
   const firstMessageId = messages[0]?.id;
   const lastMessageId = messages[messages.length - 1]?.id;
@@ -563,6 +597,8 @@ export function MessageList({
     draft?.thinking.length,
     liveTools.length,
     pendingApprovals.length,
+    pendingSteers.length,
+    pendingBreaker?.id,
     notices.length,
   ]);
 
@@ -742,9 +778,16 @@ export function MessageList({
                   .join("");
                 const images = msg.content.filter((b) => b.type === "image");
                 const timeLabel = formatMsgTime(msg.createdAt, t.msgTimestamp);
+                const isSteer = Boolean(msg.metadata?.steering);
                 return (
                   <div key={msg.id} data-turn-id={msg.id} className="msg-user-row">
-                    <div className="msg-user">
+                    <div className={`msg-user${isSteer ? " msg-user-steer" : ""}`}>
+                      {isSteer && (
+                        <div className="steer-badge applied">
+                          <CompassIcon size={12} />
+                          <span>{t.steerAppliedBadge}</span>
+                        </div>
+                      )}
                       {images.length > 0 && (
                         <div className="msg-images">
                           {images.map((img) => (
@@ -926,9 +969,70 @@ export function MessageList({
               </div>
             ))}
 
+            {pendingSteers.map((steer) => (
+              <div key={steer.id} className="msg-user-row steer-pending-row" role="status">
+                <div className="msg-user msg-user-steer steer-pending">
+                  <div className="steer-badge pending">
+                    <CompassIcon size={12} />
+                    <span>{t.steerPendingBadge}</span>
+                  </div>
+                  <div>{steer.text}</div>
+                </div>
+                <div className="msg-time">{t.steerPendingHint}</div>
+              </div>
+            ))}
+
             {pendingQuestions.map((item) => (
               <QuestionCard key={item.id} item={item} messages={t} onAnswer={onAnswerQuestion} />
             ))}
+
+            {pendingBreaker &&
+              (() => {
+                const reasonInfo = t.breakerReason(pendingBreaker.reason, pendingBreaker.limit);
+                return (
+                  <div key={pendingBreaker.id} className="approval-card" role="alert">
+                    <div className="approval-head">
+                      <div className="approval-title">
+                        <ShieldIcon size={15} />
+                        <span>{t.breakerTitle}</span>
+                      </div>
+                      <span className="pill warning">{reasonInfo.badge}</span>
+                    </div>
+                    <div className="sidebar-card-desc">{reasonInfo.description}</div>
+                    <div className="breaker-stats">
+                      {t.breakerStats(
+                        pendingBreaker.steps,
+                        pendingBreaker.toolCalls,
+                        pendingBreaker.toolErrors,
+                      )}
+                    </div>
+                    {pendingBreaker.summaryText && (
+                      <details className="breaker-details">
+                        <summary>{t.breakerDetails}</summary>
+                        <pre className="tool-pre mono">{pendingBreaker.summaryText}</pre>
+                      </details>
+                    )}
+                    <div className="approval-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => onContinueBreaker?.(pendingBreaker.id)}
+                      >
+                        <CheckIcon size={14} />
+                        <span>{t.breakerContinue}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => onTerminateBreaker?.(pendingBreaker.id)}
+                      >
+                        <CloseIcon size={14} />
+                        <span>{t.breakerTerminate}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
             {pendingApprovals.map((item) => (
               <div key={item.id} className="approval-card" role="alert">

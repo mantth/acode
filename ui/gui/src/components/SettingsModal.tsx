@@ -584,9 +584,10 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       <input
                         type="number"
                         min={0}
-                        max={200}
                         value={asNumber(draft.maxInnerSteps ?? effective.maxInnerSteps, 0)}
-                        onChange={(e) => setTopField("maxInnerSteps", Number(e.target.value) || 0)}
+                        onChange={(e) =>
+                          setTopField("maxInnerSteps", Math.max(0, Number(e.target.value) || 0))
+                        }
                       />
                     </label>
 
@@ -599,13 +600,164 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       <input
                         type="number"
                         min={0}
-                        max={500}
                         value={asNumber(
                           draft.maxToolCallsPerTurn ?? effective.maxToolCallsPerTurn,
                           0,
                         )}
                         onChange={(e) =>
-                          setTopField("maxToolCallsPerTurn", Number(e.target.value) || 0)
+                          setTopField(
+                            "maxToolCallsPerTurn",
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "连续工具失败熔断 (maxConsecutiveToolErrors, 0=关闭)"
+                          : "Consecutive Tool Errors Limit (0=disabled)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={asNumber(
+                          draft.maxConsecutiveToolErrors ?? effective.maxConsecutiveToolErrors,
+                          5,
+                        )}
+                        onChange={(e) =>
+                          setTopField(
+                            "maxConsecutiveToolErrors",
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "重复只读结果熔断 (maxRepeatedToolResults, 0=关闭)"
+                          : "Repeated Read-Only Tool Limit (0=disabled)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={asNumber(
+                          draft.maxRepeatedToolResults ?? effective.maxRepeatedToolResults,
+                          2,
+                        )}
+                        onChange={(e) =>
+                          setTopField(
+                            "maxRepeatedToolResults",
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "连续输出截断熔断 (maxConsecutiveLengthResponses, 0=关闭)"
+                          : "Consecutive Length-Truncated Limit (0=disabled)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={asNumber(
+                          draft.maxConsecutiveLengthResponses ??
+                            effective.maxConsecutiveLengthResponses,
+                          2,
+                        )}
+                        onChange={(e) =>
+                          setTopField(
+                            "maxConsecutiveLengthResponses",
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "空响应恢复重试次数 (maxEmptyResponseRetries, 0=不重试)"
+                          : "Empty Response Recovery Retries (0=no retry)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={asNumber(
+                          draft.maxEmptyResponseRetries ?? effective.maxEmptyResponseRetries,
+                          1,
+                        )}
+                        onChange={(e) =>
+                          setTopField(
+                            "maxEmptyResponseRetries",
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "单轮总超时 ms (turnTimeoutMs, 0=不限)"
+                          : "Turn Timeout ms (turnTimeoutMs, 0=disabled)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={asNumber(draft.turnTimeoutMs ?? effective.turnTimeoutMs, 1_200_000)}
+                        onChange={(e) =>
+                          setTopField("turnTimeoutMs", Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "LLM 流空闲超时 ms (llmIdleTimeoutMs, 0=不限)"
+                          : "LLM Stream Idle Timeout ms (0=disabled)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={asNumber(
+                          draft.llmIdleTimeoutMs ?? effective.llmIdleTimeoutMs,
+                          60_000,
+                        )}
+                        onChange={(e) =>
+                          setTopField("llmIdleTimeoutMs", Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </label>
+
+                    <label className="settings-field">
+                      <span>
+                        {isZh
+                          ? "单次工具超时 ms (toolExecutionTimeoutMs, 0=不限)"
+                          : "Tool Execution Timeout ms (0=disabled)"}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={asNumber(
+                          draft.toolExecutionTimeoutMs ?? effective.toolExecutionTimeoutMs,
+                          300_000,
+                        )}
+                        onChange={(e) =>
+                          setTopField(
+                            "toolExecutionTimeoutMs",
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
                         }
                       />
                     </label>

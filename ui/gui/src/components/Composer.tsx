@@ -22,7 +22,6 @@ import {
 import {
   CheckIcon,
   CompassIcon,
-  CornerDownRightIcon,
   EyeIcon,
   ImageIcon,
   RefreshIcon,
@@ -635,58 +634,42 @@ export function Composer({
                     </div>
                   );
                 })()}
-              {isRunning ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn icon-only-btn"
-                    title={t.steer}
-                    aria-label={t.steer}
-                    disabled={!value.trim()}
-                    onClick={() => {
-                      const trimmed = value.trim();
-                      if (!trimmed) return;
-                      onSteer(trimmed);
-                      onChange("");
-                    }}
-                  >
-                    <CompassIcon size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn icon-only-btn"
-                    title={t.followUp}
-                    aria-label={t.followUp}
-                    disabled={!value.trim()}
-                    onClick={() => {
-                      const trimmed = value.trim();
-                      if (!trimmed) return;
-                      onFollowUp(trimmed);
-                      onChange("");
-                    }}
-                  >
-                    <CornerDownRightIcon size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger icon-only-btn"
-                    title={t.stop}
-                    aria-label={t.stop}
-                    onClick={onAbort}
-                  >
-                    <StopIcon size={14} />
-                  </button>
-                </>
-              ) : (
+              {isRunning && (
                 <button
                   type="button"
-                  className="btn btn-primary icon-only-btn"
-                  title={t.send}
-                  aria-label={t.send}
-                  disabled={!value.trim() && attachedImages.length === 0}
-                  onClick={() => handleSubmit()}
+                  className="btn icon-only-btn"
+                  title={t.steer}
+                  aria-label={t.steer}
+                  disabled={!value.trim()}
+                  onClick={() => {
+                    const trimmed = value.trim();
+                    if (!trimmed) return;
+                    onSteer(trimmed);
+                    onChange("");
+                  }}
                 >
-                  <SendIcon size={15} />
+                  <CompassIcon size={14} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary icon-only-btn"
+                title={isRunning ? `${t.send} (${t.followUp})` : t.send}
+                aria-label={isRunning ? `${t.send} (${t.followUp})` : t.send}
+                disabled={!value.trim() && attachedImages.length === 0}
+                onClick={() => handleSubmit()}
+              >
+                <SendIcon size={15} />
+              </button>
+              {isRunning && (
+                <button
+                  type="button"
+                  className="btn btn-danger icon-only-btn"
+                  title={t.stop}
+                  aria-label={t.stop}
+                  onClick={onAbort}
+                >
+                  <StopIcon size={14} />
                 </button>
               )}
             </div>

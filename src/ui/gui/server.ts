@@ -2495,21 +2495,27 @@ export class GuiServer {
         return;
       }
 
-      const porcelain = this.tryGit(root, ["status", "--porcelain=v1"]) ?? "";
+      const porcelain = this.tryGit(root, ["status", "--porcelain=v1", "-z", "-uall"]) ?? "";
       const files: Array<{ path: string; status: string }> = [];
-      for (const rawLine of porcelain.split(/\r?\n/)) {
-        if (!rawLine.trim()) continue;
-        const status = rawLine.slice(0, 2).trim() || "M";
-        let filePath = rawLine.slice(3).trim();
-        if (filePath.includes(" -> ")) {
-          filePath = filePath.split(" -> ").pop()?.trim() ?? filePath;
+      const tokens = porcelain.split("\0");
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (!token || token.length < 4) continue;
+        const xy = token.slice(0, 2);
+        const status = xy.trim() || "M";
+        const filePath = token.slice(3);
+        // Rename/copy entries in `-z` format carry an extra NUL-terminated original path token.
+        if (xy.includes("R") || xy.includes("C")) {
+          i++;
         }
-        if (filePath.startsWith('"') && filePath.endsWith('"')) {
-          filePath = filePath.slice(1, -1);
+        if (!filePath || filePath.endsWith("/")) continue;
+        try {
+          const abs = resolveScopedPath(filePath, root);
+          if (existsSync(abs) && statSync(abs).isDirectory()) continue;
+        } catch {
+          // Deleted or outside-scope path: keep if non-directory
         }
-        if (filePath) {
-          files.push({ path: filePath, status });
-        }
+        files.push({ path: filePath, status });
       }
 
       const selectedPath = targetPath ?? files[0]?.path ?? null;
@@ -3475,6 +3481,26 @@ export class GuiServer {
       } catch (err) {
         throw new HttpError(400, err instanceof Error ? err.message : String(err));
       }
+      return;
+    }
+
+    if (pathname === "/api/checkpoints/clear" && method === "POST") {
+      const body = await readJsonBody(req);
+      const checkpointId =
+        typeof body.checkpointId === "string" && body.checkpointId.trim()
+          ? body.checkpointId.trim()
+          : undefined;
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      slot.controller.clearCheckpoints?.(checkpointId);
+      this.broadcastSse("state_changed", {
+        reason: "checkpoints_cleared",
+        sessionId: slot.sessionId,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        checkpoints: slot.controller.listCheckpoints(),
+      });
       return;
     }
 

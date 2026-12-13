@@ -378,6 +378,10 @@ export const AgentConfigSchema = z.object({
   maxConsecutiveToolErrors: z.number().int().min(0).default(5),
   /** Stop an unchanged read-only call + result after this many executions (0 = disabled) */
   maxRepeatedToolResults: z.number().int().min(0).default(2),
+  /** Stop turn after N consecutive length-truncated model responses (0 = disabled) */
+  maxConsecutiveLengthResponses: z.number().int().min(0).default(2),
+  /** Automatic recovery retries when the model returns an empty response (0 = stop immediately) */
+  maxEmptyResponseRetries: z.number().int().min(0).default(1),
   /** Maximum wall-clock time for one inner turn (0 = disabled) */
   turnTimeoutMs: z.number().int().min(0).default(1_200_000),
   /** Abort an LLM stream after this long without a provider event (0 = disabled) */

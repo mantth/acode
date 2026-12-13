@@ -12,7 +12,11 @@ import {
   SunIcon,
 } from "./components/Icons";
 import { Inspector } from "./components/Inspector";
-import { MessageList } from "./components/MessageList";
+import {
+  MessageList,
+  type PendingBreakerItem,
+  type PendingSteerItem,
+} from "./components/MessageList";
 import { PluginPanelView } from "./components/PluginPanelView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
@@ -81,8 +85,31 @@ function clearLegacyHiddenSessions(): void {
   }
 }
 
+const DISMISSED_BREAKERS_KEY = "acode-gui-dismissed-breakers";
+
+function readDismissedBreakers(): string[] {
+  try {
+    const raw = window.sessionStorage.getItem(DISMISSED_BREAKERS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function saveDismissedBreakers(ids: string[]): void {
+  try {
+    window.sessionStorage.setItem(DISMISSED_BREAKERS_KEY, JSON.stringify(ids.slice(-100)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(readInitialTheme);
+  const [dismissedBreakerIds, setDismissedBreakerIds] = useState<string[]>(readDismissedBreakers);
   const legacyTrashMigratedRef = useRef(false);
   const initialStoredLocaleRef = useRef<Locale | null>(readStoredLocale());
   const initialLocaleSyncedRef = useRef(false);
@@ -118,6 +145,9 @@ export function App() {
   );
   const [liveSubAgentsBySession, setLiveSubAgentsBySession] = useState<
     Record<string, LiveSubAgentActivity[]>
+  >({});
+  const [pendingSteersBySession, setPendingSteersBySession] = useState<
+    Record<string, PendingSteerItem[]>
   >({});
   const [runningSessionIds, setRunningSessionIds] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
@@ -609,6 +639,24 @@ export function App() {
           }
           break;
 
+        case "steering_injected":
+          setPendingSteersBySession((prev) => {
+            if (!(sid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[sid];
+            return copy;
+          });
+          if (activeSessionIdRef.current === sid) {
+            void refreshState();
+          }
+          break;
+
+        case "progress_checkpoint":
+          if (activeSessionIdRef.current === sid) {
+            void refreshState();
+          }
+          break;
+
         case "todo_updated":
           setSnapshot((prev) =>
             prev?.session?.sessionId === sid ? { ...prev, todos: event.items } : prev,
@@ -619,6 +667,12 @@ export function App() {
           draftBuffers.delete(sid);
           dirtyDraftSessions.delete(sid);
           setRunningSessionIds((prev) => prev.filter((id) => id !== sid));
+          setPendingSteersBySession((prev) => {
+            if (!(sid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[sid];
+            return copy;
+          });
           setDraftsBySession((prev) => {
             if (!(sid in prev)) return prev;
             const copy = { ...prev };
@@ -714,6 +768,9 @@ export function App() {
   const activeLiveSubAgents = activeSessionId
     ? (liveSubAgentsBySession[activeSessionId] ?? [])
     : [];
+  const activePendingSteers = activeSessionId
+    ? (pendingSteersBySession[activeSessionId] ?? [])
+    : [];
   const activeIsRunning = Boolean(
     snapshot?.isRunning || (activeSessionId && runningSessionIds.includes(activeSessionId)),
   );
@@ -723,6 +780,38 @@ export function App() {
   const activePendingQuestions = pendingQuestions.filter(
     (item) => !activeSessionId || item.request.sessionId === activeSessionId,
   );
+  const activePendingBreaker = useMemo<PendingBreakerItem | null>(() => {
+    if (!snapshot?.session || activeIsRunning) return null;
+    const msgs = snapshot.messages;
+    if (msgs.length === 0) return null;
+    const lastMsg = msgs[msgs.length - 1];
+    if (lastMsg?.metadata?.kind !== "progress_checkpoint") return null;
+    if (dismissedBreakerIds.includes(lastMsg.id)) return null;
+    const meta = lastMsg.metadata;
+    const summaryText = lastMsg.content
+      .filter((b): b is { type: "text"; text: string } => b.type === "text")
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
+    return {
+      id: lastMsg.id,
+      reason: typeof meta.reason === "string" ? meta.reason : "unknown",
+      limit: typeof meta.limit === "number" ? meta.limit : 0,
+      steps: typeof meta.steps === "number" ? meta.steps : 0,
+      toolCalls: typeof meta.toolCalls === "number" ? meta.toolCalls : 0,
+      toolErrors: typeof meta.toolErrors === "number" ? meta.toolErrors : 0,
+      summaryText,
+    };
+  }, [snapshot, activeIsRunning, dismissedBreakerIds]);
+
+  const dismissBreaker = useCallback((checkpointId: string) => {
+    setDismissedBreakerIds((prev) => {
+      if (prev.includes(checkpointId)) return prev;
+      const next = [...prev, checkpointId];
+      saveDismissedBreakers(next);
+      return next;
+    });
+  }, []);
 
   const handleOpenPluginPanel = useCallback(
     (panelId: string) => {
@@ -832,7 +921,19 @@ export function App() {
 
   const handleSteer = async (text: string) => {
     try {
-      await guiApi.steer(text, activeSessionId || undefined);
+      const sid = activeSessionId || undefined;
+      await guiApi.steer(text, sid);
+      if (sid) {
+        const item: PendingSteerItem = {
+          id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        setPendingSteersBySession((prev) => ({
+          ...prev,
+          [sid]: [...(prev[sid] ?? []), item],
+        }));
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -1446,7 +1547,19 @@ export function App() {
               liveSubAgents={activeLiveSubAgents}
               pendingApprovals={activePendingApprovals}
               pendingQuestions={activePendingQuestions}
+              pendingSteers={activePendingSteers}
+              pendingBreaker={activePendingBreaker}
               onAnswerQuestion={(id, response) => void handleAnswerQuestion(id, response)}
+              onContinueBreaker={(id) => {
+                dismissBreaker(id);
+                void handleSend(uiMessages.messageList.breakerContinuePrompt);
+              }}
+              onTerminateBreaker={(id) => {
+                dismissBreaker(id);
+                if (activeIsRunning) {
+                  void handleAbort();
+                }
+              }}
               notices={notices}
               isRunning={activeIsRunning}
               hasMoreHistory={Boolean(snapshot?.hasMoreHistory)}
@@ -1574,6 +1687,14 @@ export function App() {
               onUndoCheckpoint={async (checkpointId) => {
                 try {
                   await guiApi.undoCheckpoint(checkpointId, snapshot.session?.sessionId);
+                  await refreshState();
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onClearCheckpoints={async (checkpointId) => {
+                try {
+                  await guiApi.clearCheckpoints(checkpointId, snapshot.session?.sessionId);
                   await refreshState();
                 } catch (err) {
                   setErrorBanner(err instanceof Error ? err.message : String(err));

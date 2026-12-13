@@ -114,6 +114,7 @@ interface InspectorProps {
   compacting: boolean;
   onCompact: () => void;
   onUndoCheckpoint: (checkpointId?: string) => Promise<void>;
+  onClearCheckpoints: (checkpointId?: string) => Promise<void>;
   onSwitchSession: (sessionId: string) => void;
   onMergeWorktree: (sessionId: string, removeAfterMerge: boolean) => Promise<void>;
   onRemoveWorktree: (sessionId: string) => Promise<void>;
@@ -151,6 +152,7 @@ export function Inspector({
   compacting,
   onCompact,
   onUndoCheckpoint,
+  onClearCheckpoints,
   onSwitchSession,
   onMergeWorktree,
   onRemoveWorktree,
@@ -865,17 +867,34 @@ export function Inspector({
                 <span>{t.checkpoints(checkpoints.length)}</span>
               </span>
               {checkpoints.length > 0 && (
-                <button
-                  type="button"
-                  className="icon-text-btn"
-                  disabled={isRunning || undoingCheckpointId !== null}
-                  onClick={() => {
-                    setUndoingCheckpointId("__latest__");
-                    void onUndoCheckpoint(undefined).finally(() => setUndoingCheckpointId(null));
-                  }}
-                >
-                  {t.undoLatest}
-                </button>
+                <div className="sidebar-toolbar-actions">
+                  <button
+                    type="button"
+                    className="icon-text-btn"
+                    disabled={isRunning || undoingCheckpointId !== null}
+                    onClick={() => {
+                      setUndoingCheckpointId("__latest__");
+                      void onUndoCheckpoint(undefined).finally(() => setUndoingCheckpointId(null));
+                    }}
+                  >
+                    {t.undoLatest}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-text-btn trash-empty-btn"
+                    title={t.clearCheckpoints}
+                    disabled={undoingCheckpointId !== null}
+                    onClick={() => {
+                      setUndoingCheckpointId("__clear__");
+                      void onClearCheckpoints(undefined).finally(() =>
+                        setUndoingCheckpointId(null),
+                      );
+                    }}
+                  >
+                    <TrashIcon size={12} />
+                    <span>{t.clearCheckpoints}</span>
+                  </button>
+                </div>
               )}
             </div>
             {checkpoints.length === 0 ? (
@@ -890,19 +909,36 @@ export function Inspector({
                         {cp.id} · {t.checkpointFilesCount(cp.files.length)}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="icon-btn compact-icon-btn"
-                      title={t.rollbackToHere}
-                      aria-label={t.rollbackToHere}
-                      disabled={isRunning || undoingCheckpointId !== null}
-                      onClick={() => {
-                        setUndoingCheckpointId(cp.id);
-                        void onUndoCheckpoint(cp.id).finally(() => setUndoingCheckpointId(null));
-                      }}
-                    >
-                      <ArrowLeftIcon size={12} />
-                    </button>
+                    <div className="sidebar-toolbar-actions">
+                      <button
+                        type="button"
+                        className="icon-btn compact-icon-btn"
+                        title={t.rollbackToHere}
+                        aria-label={t.rollbackToHere}
+                        disabled={isRunning || undoingCheckpointId !== null}
+                        onClick={() => {
+                          setUndoingCheckpointId(cp.id);
+                          void onUndoCheckpoint(cp.id).finally(() => setUndoingCheckpointId(null));
+                        }}
+                      >
+                        <ArrowLeftIcon size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn compact-icon-btn trash-empty-btn"
+                        title={t.clearCheckpointTitle}
+                        aria-label={t.clearCheckpointTitle}
+                        disabled={undoingCheckpointId !== null}
+                        onClick={() => {
+                          setUndoingCheckpointId(cp.id);
+                          void onClearCheckpoints(cp.id).finally(() =>
+                            setUndoingCheckpointId(null),
+                          );
+                        }}
+                      >
+                        <TrashIcon size={12} />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

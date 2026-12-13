@@ -646,12 +646,22 @@ export class SessionRuntime implements AgentController {
   }
 
   listCheckpoints(): CheckpointSummary[] {
+    this.checkpoints.pruneCommitted(this.activeSession.sessionId, this.getEffectiveWorkspaceRoot());
     return this.checkpoints.list(this.activeSession.sessionId);
   }
 
   undoCheckpoint(checkpointId?: string): UndoResult {
     this.assertNotRunning("undo file checkpoints");
     return this.checkpoints.undo(this.activeSession.sessionId, checkpointId);
+  }
+
+  clearCheckpoints(checkpointId?: string): void {
+    const sid = this.activeSession.sessionId;
+    if (checkpointId) {
+      this.checkpoints.remove(sid, checkpointId);
+    } else {
+      this.checkpoints.clear(sid);
+    }
   }
 
   getTodos(): TodoItem[] {
@@ -896,6 +906,8 @@ export class SessionRuntime implements AgentController {
       maxToolCallsPerTurn: this.config.maxToolCallsPerTurn,
       maxConsecutiveToolErrors: this.config.maxConsecutiveToolErrors,
       maxRepeatedToolResults: this.config.maxRepeatedToolResults,
+      maxConsecutiveLengthResponses: this.config.maxConsecutiveLengthResponses,
+      maxEmptyResponseRetries: this.config.maxEmptyResponseRetries,
       turnTimeoutMs: this.config.turnTimeoutMs,
       llmIdleTimeoutMs: this.config.llmIdleTimeoutMs,
       toolExecutionTimeoutMs: this.config.toolExecutionTimeoutMs,
@@ -956,7 +968,16 @@ export class SessionRuntime implements AgentController {
         }
         return auth;
       },
-      onAfterToolCall: (req, result) => this.pluginHost.runAfterToolCall(req, result),
+      onAfterToolCall: async (req, result) => {
+        if (
+          !result.isError &&
+          req.toolName === "bash" &&
+          /\bgit\b[\s\S]*\bcommit\b/.test(String(req.args.command ?? ""))
+        ) {
+          this.checkpoints.pruneCommitted(sessionId, effectiveRoot, { forceCheck: true });
+        }
+        return await this.pluginHost.runAfterToolCall(req, result);
+      },
       // Resolved lazily so a frontend that attaches after runtime creation still
       // receives questions; `null` tells the tool no interactive UI is available.
       requestUserQuestion: (question) => {

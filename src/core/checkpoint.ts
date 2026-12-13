@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -40,6 +41,8 @@ interface InternalCheckpoint {
   sessionId: string;
   label: string;
   createdAt: string;
+  /** Git HEAD commit hash at the time this checkpoint was created (if inside a git repo) */
+  gitHead?: string;
   /** First captured pre-modification state per absolute file path within this checkpoint */
   files: Map<string, FileCheckpointSnapshot>;
 }
@@ -52,11 +55,59 @@ interface PersistedCheckpointFile {
     sessionId: string;
     label: string;
     createdAt: string;
+    gitHead?: string;
     files: FileCheckpointSnapshot[];
   }>;
 }
 
 const MAX_CHECKPOINTS_PER_SESSION = 50;
+const GIT_PROBE_TIMEOUT_MS = 2_000;
+
+function normalizeRelPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function getGitHead(workspaceRoot: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      timeout: GIT_PROBE_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getGitDirtyRelativePaths(workspaceRoot: string): Set<string> | null {
+  try {
+    const out = execFileSync("git", ["status", "--porcelain", "-z", "-uall"], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      timeout: GIT_PROBE_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const dirty = new Set<string>();
+    const tokens = out.split("\0");
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (!token || token.length < 4) continue;
+      const status = token.slice(0, 2);
+      const pathPart = normalizeRelPath(token.slice(3));
+      if (pathPart) dirty.add(pathPart);
+      // Rename/copy entries carry an extra NUL-terminated original path token.
+      if (status.includes("R") || status.includes("C")) {
+        const orig = tokens[++i];
+        if (orig) dirty.add(normalizeRelPath(orig));
+      }
+    }
+    return dirty;
+  } catch {
+    return null;
+  }
+}
 
 function safeSessionFilename(sessionId: string): string {
   return `${sessionId.replace(/[^a-zA-Z0-9._-]/g, "_")}.json`;
@@ -120,6 +171,9 @@ export class CheckpointManager {
             label: typeof entry.label === "string" ? entry.label : entry.id,
             createdAt:
               typeof entry.createdAt === "string" ? entry.createdAt : new Date().toISOString(),
+            ...(typeof entry.gitHead === "string" && entry.gitHead
+              ? { gitHead: entry.gitHead }
+              : {}),
             files: fileMap,
           });
         }
@@ -151,6 +205,7 @@ export class CheckpointManager {
           sessionId: cp.sessionId,
           label: cp.label,
           createdAt: cp.createdAt,
+          ...(cp.gitHead ? { gitHead: cp.gitHead } : {}),
           files: [...cp.files.values()],
         })),
       };
@@ -201,11 +256,13 @@ export class CheckpointManager {
     if (!cp) {
       const label =
         this.pendingLabels.get(params.sessionId) || `${params.toolName} ${relativePath}`;
+      const gitHead = getGitHead(params.workspaceRoot);
       cp = {
         id: `cp_${randomBytes(4).toString("hex")}`,
         sessionId: params.sessionId,
         label,
         createdAt: new Date().toISOString(),
+        ...(gitHead ? { gitHead } : {}),
         files: new Map(),
       };
       this.activeTurnCheckpoint.set(params.sessionId, cp);
@@ -290,6 +347,78 @@ export class CheckpointManager {
       restoredFiles: [...restoredSet],
       deletedFiles: [...deletedSet],
     };
+  }
+
+  remove(sessionId: string, checkpointId: string): boolean {
+    const list = this.ensureLoaded(sessionId);
+    const idx = list.findIndex((cp) => cp.id === checkpointId);
+    if (idx === -1) return false;
+    const [removed] = list.splice(idx, 1);
+    if (removed && this.activeTurnCheckpoint.get(sessionId)?.id === removed.id) {
+      this.activeTurnCheckpoint.delete(sessionId);
+    }
+    this.persist(sessionId);
+    return true;
+  }
+
+  /**
+   * Automatically removes files (and empty checkpoints) that have been committed in git.
+   *
+   * When `forceCheck` is false (default), only checkpoints whose recorded `gitHead` differs
+   * from the current `HEAD` are checked — meaning a commit happened after the checkpoint was
+   * captured. When `forceCheck` is true (e.g. immediately after `git commit` via bash), legacy
+   * checkpoints without `gitHead` are also checked.
+   */
+  pruneCommitted(
+    sessionId: string,
+    workspaceRoot: string,
+    options?: { forceCheck?: boolean },
+  ): number {
+    const list = this.ensureLoaded(sessionId);
+    if (list.length === 0) return 0;
+
+    const currentHead = getGitHead(workspaceRoot);
+    if (!currentHead) return 0;
+
+    const forceCheck = Boolean(options?.forceCheck);
+    const hasCandidate = list.some(
+      (cp) => forceCheck || (cp.gitHead !== undefined && cp.gitHead !== currentHead),
+    );
+    if (!hasCandidate) return 0;
+
+    const dirtyPaths = getGitDirtyRelativePaths(workspaceRoot);
+    if (!dirtyPaths) return 0;
+
+    let changed = false;
+    let removedCheckpoints = 0;
+
+    for (let i = list.length - 1; i >= 0; i--) {
+      const cp = list[i];
+      if (!cp) continue;
+      if (!forceCheck && (!cp.gitHead || cp.gitHead === currentHead)) continue;
+
+      for (const [absPath, snap] of cp.files.entries()) {
+        const rel = normalizeRelPath(snap.relativePath);
+        if (!dirtyPaths.has(rel)) {
+          cp.files.delete(absPath);
+          changed = true;
+        }
+      }
+
+      if (cp.files.size === 0) {
+        list.splice(i, 1);
+        if (this.activeTurnCheckpoint.get(sessionId)?.id === cp.id) {
+          this.activeTurnCheckpoint.delete(sessionId);
+        }
+        removedCheckpoints++;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.persist(sessionId);
+    }
+    return removedCheckpoints;
   }
 
   clear(sessionId: string): void {

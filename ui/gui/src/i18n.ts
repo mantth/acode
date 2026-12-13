@@ -181,10 +181,20 @@ export interface GuiMessages {
     allowSession: string;
     allowAndWhitelistDir: string;
     deny: string;
+    breakerTitle: string;
+    breakerContinue: string;
+    breakerTerminate: string;
+    breakerDetails: string;
+    breakerContinuePrompt: string;
+    breakerStats: (steps: number, toolCalls: number, toolErrors: number) => string;
+    breakerReason: (reason: string, limit: number) => { badge: string; description: string };
     questionTitle: string;
     questionFreeformPlaceholder: string;
     questionSubmit: string;
     questionSkip: string;
+    steerPendingBadge: string;
+    steerAppliedBadge: string;
+    steerPendingHint: string;
     questionHintFreeform: string;
     questionHintOptions: string;
     commandOutput: string;
@@ -288,6 +298,8 @@ export interface GuiMessages {
     checkpoints: (n: number) => string;
     noCheckpoints: string;
     undoLatest: string;
+    clearCheckpoints: string;
+    clearCheckpointTitle: string;
     rollbackToHere: string;
     checkpointFilesCount: (n: number) => string;
     jumpRailAria: string;
@@ -510,10 +522,70 @@ const EN_MESSAGES: GuiMessages = {
     allowSession: "Allow for Session",
     allowAndWhitelistDir: "Allow & add external path to temporary whitelist",
     deny: "Deny",
+    breakerTitle: "Turn Paused (Circuit Breaker)",
+    breakerContinue: "Continue",
+    breakerTerminate: "Terminate",
+    breakerDetails: "Checkpoint details",
+    breakerContinuePrompt: "Continue from the progress checkpoint and finish the remaining work.",
+    breakerStats: (steps, toolCalls, toolErrors) =>
+      `${steps} step${steps === 1 ? "" : "s"} · ${toolCalls} tool call${toolCalls === 1 ? "" : "s"}${toolErrors > 0 ? ` · ${toolErrors} error${toolErrors === 1 ? "" : "s"}` : ""}`,
+    breakerReason: (reason, limit) => {
+      const secs = Math.max(1, Math.round(limit / 1000));
+      switch (reason) {
+        case "max-inner-steps":
+          return {
+            badge: "Max Steps",
+            description: `Reached the configured limit of ${limit} reasoning step(s) in a single turn.`,
+          };
+        case "max-tool-calls":
+          return {
+            badge: "Max Tool Calls",
+            description: `Reached the configured limit of ${limit} tool call(s) in a single turn.`,
+          };
+        case "tool-error-circuit-breaker":
+          return {
+            badge: "Tool Errors",
+            description: `Stopped after ${limit} consecutive tool execution failure(s).`,
+          };
+        case "repeated-tool-results":
+          return {
+            badge: "Repeated Tool",
+            description: `Stopped after repeating the same read-only tool call with an unchanged result ${limit} time(s).`,
+          };
+        case "turn-timeout":
+          return {
+            badge: "Turn Timeout",
+            description: `Turn exceeded the ${secs}s wall-clock timeout.`,
+          };
+        case "llm-idle-timeout":
+          return {
+            badge: "LLM Idle Timeout",
+            description: `Model stream stopped producing events for ${secs}s.`,
+          };
+        case "output-truncated":
+          return {
+            badge: "Output Truncated",
+            description: `Model output hit the length limit ${limit} consecutive time(s).`,
+          };
+        case "empty-model-response":
+          return {
+            badge: "Empty Response",
+            description: `Model returned an empty response${limit > 0 ? ` after ${limit} recovery retry attempt(s)` : ""}.`,
+          };
+        default:
+          return {
+            badge: reason || "Paused",
+            description: `Turn was automatically paused (${reason || "circuit breaker"}).`,
+          };
+      }
+    },
     questionTitle: "Question from the agent",
     questionFreeformPlaceholder: "Type a custom answer...",
     questionSubmit: "Send answer",
     questionSkip: "Skip",
+    steerPendingBadge: "Steer · Queued",
+    steerAppliedBadge: "Steer · Applied",
+    steerPendingHint: "Waiting for current step to finish",
     questionHintFreeform: "Pick an option or type your own answer",
     questionHintOptions: "Pick one of the options to continue",
     commandOutput: "command output",
@@ -633,6 +705,8 @@ const EN_MESSAGES: GuiMessages = {
     checkpoints: (n) => `Checkpoints (${n})`,
     noCheckpoints: "No file checkpoints in this session yet.",
     undoLatest: "Undo latest",
+    clearCheckpoints: "Clear",
+    clearCheckpointTitle: "Remove checkpoint (keep files)",
     rollbackToHere: "Rollback to before this change",
     checkpointFilesCount: (n) => `${n} ${n === 1 ? "file" : "files"}`,
     jumpRailAria: "Quick jump between turns",
@@ -854,10 +928,70 @@ const ZH_MESSAGES: GuiMessages = {
     allowSession: "本会话允许",
     allowAndWhitelistDir: "允许并将该外部路径加入临时白名单",
     deny: "拒绝",
+    breakerTitle: "任务已自动熔断",
+    breakerContinue: "继续执行",
+    breakerTerminate: "终止",
+    breakerDetails: "查看断点详情",
+    breakerContinuePrompt: "请根据上方进度断点继续执行剩余任务。",
+    breakerStats: (steps, toolCalls, toolErrors) =>
+      `已执行 ${steps} 步 · ${toolCalls} 次工具调用${toolErrors > 0 ? ` · ${toolErrors} 次失败` : ""}`,
+    breakerReason: (reason, limit) => {
+      const secs = Math.max(1, Math.round(limit / 1000));
+      switch (reason) {
+        case "max-inner-steps":
+          return {
+            badge: "达到步数上限",
+            description: `已达到单轮最大步数限制（${limit} 步）。`,
+          };
+        case "max-tool-calls":
+          return {
+            badge: "达到工具上限",
+            description: `已达到单轮最大工具调用次数限制（${limit} 次）。`,
+          };
+        case "tool-error-circuit-breaker":
+          return {
+            badge: "连续工具失败",
+            description: `连续 ${limit} 次工具执行失败，已触发自动熔断。`,
+          };
+        case "repeated-tool-results":
+          return {
+            badge: "重复只读调用",
+            description: `同一只读工具连续 ${limit} 次返回相同结果，已暂停以防死循环。`,
+          };
+        case "turn-timeout":
+          return {
+            badge: "单轮超时",
+            description: `单轮执行已超过 ${secs} 秒总超时限制。`,
+          };
+        case "llm-idle-timeout":
+          return {
+            badge: "模型响应超时",
+            description: `模型流式输出超过 ${secs} 秒无新事件，已中断等待。`,
+          };
+        case "output-truncated":
+          return {
+            badge: "连续输出截断",
+            description: `模型输出连续 ${limit} 次因长度限制被截断。`,
+          };
+        case "empty-model-response":
+          return {
+            badge: "模型空响应",
+            description: `模型返回空响应${limit > 0 ? `（自动重试 ${limit} 次后仍为空）` : ""}。`,
+          };
+        default:
+          return {
+            badge: reason || "已暂停",
+            description: `当前轮次已自动熔断（${reason || "circuit breaker"}）。`,
+          };
+      }
+    },
     questionTitle: "智能体提问",
     questionFreeformPlaceholder: "输入自定义回答...",
     questionSubmit: "发送回答",
     questionSkip: "跳过",
+    steerPendingBadge: "纠偏 · 待生效",
+    steerAppliedBadge: "纠偏 · 已生效",
+    steerPendingHint: "等待当前步骤完成后生效",
     questionHintFreeform: "选择推荐选项，或直接输入回答",
     questionHintOptions: "选择一个选项以继续",
     commandOutput: "命令输出",
@@ -987,6 +1121,8 @@ const ZH_MESSAGES: GuiMessages = {
     checkpoints: (n) => `检查点 (${n})`,
     noCheckpoints: "当前会话暂无文件变更检查点。",
     undoLatest: "撤销最近一轮",
+    clearCheckpoints: "清空",
+    clearCheckpointTitle: "清除此检查点（不改动文件）",
     rollbackToHere: "回滚到此变更前",
     checkpointFilesCount: (n) => `${n} 个文件`,
     jumpRailAria: "快速跳转到对话轮次",
