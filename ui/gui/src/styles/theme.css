@@ -685,6 +685,39 @@ pre,
   gap: 8px;
 }
 
+.sidebar-card-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-card-toggle:hover .sidebar-card-title,
+.sidebar-card-toggle:hover .sidebar-card-chevron {
+  color: var(--text-primary);
+}
+
+.sidebar-card-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.sidebar-skill-card {
+  padding: 7px 10px;
+}
+
+.sidebar-skill-card.expanded {
+  padding: 9px 10px;
+}
+
 .sidebar-card-title {
   font-size: 13px;
   font-weight: 600;
@@ -798,9 +831,12 @@ pre,
   flex-wrap: wrap;
 }
 
-/* Push the save button to the right regardless of how many selects precede it. */
+/* Push the save button to the right and match the 26px height of the selects/filter controls. */
 .memory-form-row .icon-only-btn {
   margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
 }
 
 .mini-select {

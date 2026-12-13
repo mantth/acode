@@ -210,6 +210,7 @@ export function Sidebar({
   const [resizing, setResizing] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>(readCollapsedProjects);
+  const [expandedSkillNames, setExpandedSkillNames] = useState<string[]>([]);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [pendingDeleteSession, setPendingDeleteSession] = useState<SessionRecord | null>(null);
   const [pendingEmptyTrash, setPendingEmptyTrash] = useState(false);
@@ -292,6 +293,13 @@ export function Sidebar({
   const hiddenSet = new Set(hiddenSessionIds);
   const runningSet = new Set(runningSessionIds);
   const collapsedSet = new Set(collapsedProjectIds);
+  const expandedSkillSet = new Set(expandedSkillNames);
+
+  const toggleSkillExpanded = (name: string) => {
+    setExpandedSkillNames((prev) =>
+      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name],
+    );
+  };
 
   const approvalsBySession = new Map<string, number>();
   for (const item of pendingApprovals) {
@@ -870,29 +878,54 @@ export function Sidebar({
             {skills.length === 0 ? (
               <div className="empty-hint">{t.noSkills}</div>
             ) : (
-              skills.map((skill) => (
-                <div key={skill.name} className="sidebar-card">
-                  <div className="sidebar-card-head">
-                    <span className="sidebar-card-title">{skill.name}</span>
-                    <button
-                      type="button"
-                      className={`icon-btn compact-icon-btn${skill.active ? " active" : ""}`}
-                      title={skill.active ? t.pinned : t.pin}
-                      aria-label={skill.active ? t.pinned : t.pin}
-                      onClick={() => onToggleSkill(skill.name, !skill.active)}
-                    >
-                      <PinIcon size={13} />
-                    </button>
-                  </div>
-                  <div className="sidebar-card-desc">{skill.description}</div>
-                  <div className="sidebar-row-meta">
-                    <span className="pill">{skill.scope}</span>
-                    {skill.resourceFiles.length > 0 && (
-                      <span className="pill">{t.filesCount(skill.resourceFiles.length)}</span>
+              skills.map((skill) => {
+                const isExpanded = expandedSkillSet.has(skill.name);
+                return (
+                  <div
+                    key={skill.name}
+                    className={`sidebar-card sidebar-skill-card${isExpanded ? " expanded" : ""}`}
+                  >
+                    <div className="sidebar-card-head">
+                      <button
+                        type="button"
+                        className="sidebar-card-toggle"
+                        aria-expanded={isExpanded}
+                        title={skill.name}
+                        onClick={() => toggleSkillExpanded(skill.name)}
+                      >
+                        {isExpanded ? (
+                          <ChevronDownIcon size={13} className="sidebar-card-chevron" />
+                        ) : (
+                          <ChevronRightIcon size={13} className="sidebar-card-chevron" />
+                        )}
+                        <span className="sidebar-card-title">{skill.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn compact-icon-btn${skill.active ? " active" : ""}`}
+                        title={skill.active ? t.pinned : t.pin}
+                        aria-label={skill.active ? t.pinned : t.pin}
+                        onClick={() => onToggleSkill(skill.name, !skill.active)}
+                      >
+                        <PinIcon size={13} />
+                      </button>
+                    </div>
+                    {isExpanded && (
+                      <>
+                        {skill.description && (
+                          <div className="sidebar-card-desc">{skill.description}</div>
+                        )}
+                        <div className="sidebar-row-meta">
+                          <span className="pill">{skill.scope}</span>
+                          {skill.resourceFiles.length > 0 && (
+                            <span className="pill">{t.filesCount(skill.resourceFiles.length)}</span>
+                          )}
+                        </div>
+                      </>
                     )}
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </>
         )}
@@ -1053,7 +1086,7 @@ export function Sidebar({
                       disabled={!newMemContent.trim() || savingMem}
                       onClick={() => void handleSaveMemory()}
                     >
-                      <SaveIcon size={14} />
+                      <SaveIcon size={13} />
                     </button>
                   </div>
                 </div>
