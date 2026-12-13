@@ -13,8 +13,10 @@ import type { SandboxConfig } from "../../config/types.js";
 import {
   cleanPowerShellClixml,
   closeFdSafely,
+  detectMxcSandboxBlock,
   mergeSandboxReadOnlyPaths,
   openSeccompFilterFd,
+  type SandboxedSpawnSpec,
   wrapCommandWithSandbox,
 } from "../../core/sandbox.js";
 import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
@@ -256,143 +258,204 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof BashParams>;
       const timeoutMs = args.timeoutMs ?? 30_000;
+      const effectiveSandbox = mergeSandboxReadOnlyPaths(
+        options.sandbox,
+        ctx.allowedExternalPaths,
+      );
 
-      return await new Promise((resolvePromise) => {
-        let spec: ReturnType<typeof wrapCommandWithSandbox>;
-        try {
-          const effectiveSandbox = mergeSandboxReadOnlyPaths(
-            options.sandbox,
-            ctx.allowedExternalPaths,
-          );
-          spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, effectiveSandbox);
-        } catch (err) {
-          resolvePromise({
-            content: err instanceof Error ? err.message : String(err),
-            isError: true,
-          });
-          return;
-        }
-        const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
-        let child: ReturnType<typeof spawn>;
-        try {
-          child = spawn(spec.file, spec.args, {
-            cwd: ctx.workspaceRoot,
-            env: spec.env ?? { ...process.env, PAGER: "cat" },
-            stdio:
-              seccompFd !== undefined
-                ? ["ignore", "pipe", "pipe", seccompFd]
-                : ["ignore", "pipe", "pipe"],
-            windowsHide: true,
-          });
-        } finally {
-          closeFdSafely(seccompFd);
-        }
-
-        const MAX_CAPTURED_OUTPUT_CHARS = 2 * 1024 * 1024;
-        const MAX_STREAMED_UPDATE_CHARS = 64 * 1024;
-        let output = "";
-        let outputTruncated = false;
-        let streamedChars = 0;
-        let timedOut = false;
-        let settled = false;
-        let killing = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let killTimer: ReturnType<typeof setTimeout> | undefined;
-        let hardStopTimer: ReturnType<typeof setTimeout> | undefined;
-
-        const cleanup = () => {
-          if (timer) clearTimeout(timer);
-          if (killTimer) clearTimeout(killTimer);
-          if (hardStopTimer) clearTimeout(hardStopTimer);
-          ctx.signal.removeEventListener("abort", onAbort);
-        };
-
-        const killChild = () => {
-          if (settled || killing) return;
-          killing = true;
+      const runSpec = (
+        spec: SandboxedSpawnSpec,
+      ): Promise<{
+        content: string;
+        isError: boolean;
+        exitCode: number | null;
+        timedOut: boolean;
+        signal: NodeJS.Signals | null;
+      }> =>
+        new Promise((resolvePromise) => {
+          const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
+          let child: ReturnType<typeof spawn>;
           try {
-            child.kill("SIGTERM");
-          } catch {
-            // Already exited.
+            child = spawn(spec.file, spec.args, {
+              cwd: spec.cwd ?? ctx.workspaceRoot,
+              env: spec.env ?? { ...process.env, PAGER: "cat" },
+              stdio:
+                seccompFd !== undefined
+                  ? ["ignore", "pipe", "pipe", seccompFd]
+                  : ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            });
+          } catch (err) {
+            closeFdSafely(seccompFd);
+            spec.cleanup?.();
+            resolvePromise({
+              content: err instanceof Error ? err.message : String(err),
+              isError: true,
+              exitCode: 1,
+              timedOut: false,
+              signal: null,
+            });
+            return;
+          } finally {
+            closeFdSafely(seccompFd);
           }
-          killTimer = setTimeout(() => {
+
+          const MAX_CAPTURED_OUTPUT_CHARS = 2 * 1024 * 1024;
+          const MAX_STREAMED_UPDATE_CHARS = 64 * 1024;
+          let output = "";
+          let outputTruncated = false;
+          let streamedChars = 0;
+          let timedOut = false;
+          let settled = false;
+          let killing = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let killTimer: ReturnType<typeof setTimeout> | undefined;
+          let hardStopTimer: ReturnType<typeof setTimeout> | undefined;
+
+          const cleanup = () => {
+            if (timer) clearTimeout(timer);
+            if (killTimer) clearTimeout(killTimer);
+            if (hardStopTimer) clearTimeout(hardStopTimer);
+            ctx.signal.removeEventListener("abort", onAbort);
+            spec.cleanup?.();
+          };
+
+          const killChild = () => {
+            if (settled || killing) return;
+            killing = true;
             try {
-              child.kill("SIGKILL");
+              child.kill("SIGTERM");
             } catch {
               // Already exited.
             }
-          }, 2_000);
-          killTimer.unref?.();
-          // A surviving grandchild may retain the pipes indefinitely. The generic
-          // AgentLoop watchdog also returns after its grace period in that case.
-          hardStopTimer = setTimeout(() => finish(null, "SIGKILL"), 2_250);
-          hardStopTimer.unref?.();
-        };
+            killTimer = setTimeout(() => {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // Already exited.
+              }
+            }, 2_000);
+            killTimer.unref?.();
+            // A surviving grandchild may retain the pipes indefinitely. The generic
+            // AgentLoop watchdog also returns after its grace period in that case.
+            hardStopTimer = setTimeout(() => finish(null, "SIGKILL"), 2_250);
+            hardStopTimer.unref?.();
+          };
 
-        function finish(code: number | null, signal?: NodeJS.Signals | null): void {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          const truncNote = outputTruncated
-            ? "\n[Output truncated after exceeding 2MB capture limit]"
-            : "";
-          const suffix = timedOut
-            ? `\n[Timed out after ${timeoutMs}ms]`
-            : signal
-              ? `\n[Terminated by signal ${signal}]`
+          function finish(code: number | null, signal?: NodeJS.Signals | null): void {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            const truncNote = outputTruncated
+              ? "\n[Output truncated after exceeding 2MB capture limit]"
               : "";
-          const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
-          const cleanedOutput = cleanPowerShellClixml(output).trimEnd();
-          resolvePromise({
-            content: `${cleanedOutput}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
-            isError: timedOut || (code !== null && code !== 0) || Boolean(signal),
-          });
-        }
+            const suffix = timedOut
+              ? `\n[Timed out after ${timeoutMs}ms]`
+              : signal
+                ? `\n[Terminated by signal ${signal}]`
+                : "";
+            const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
+            const cleanedOutput = cleanPowerShellClixml(output).trimEnd();
+            resolvePromise({
+              content: `${cleanedOutput}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
+              isError: timedOut || (code !== null && code !== 0) || Boolean(signal),
+              exitCode: code,
+              timedOut,
+              signal: signal ?? null,
+            });
+          }
 
-        const onAbort = () => killChild();
-        timer = setTimeout(() => {
-          timedOut = true;
-          killChild();
-        }, timeoutMs);
-        timer.unref?.();
-        if (ctx.signal.aborted) {
-          killChild();
-        } else {
-          ctx.signal.addEventListener("abort", onAbort, { once: true });
-        }
+          const onAbort = () => killChild();
+          timer = setTimeout(() => {
+            timedOut = true;
+            killChild();
+          }, timeoutMs);
+          timer.unref?.();
+          if (ctx.signal.aborted) {
+            killChild();
+          } else {
+            ctx.signal.addEventListener("abort", onAbort, { once: true });
+          }
 
-        const handleData = (chunk: Buffer) => {
-          const text = chunk.toString("utf8");
-          if (output.length < MAX_CAPTURED_OUTPUT_CHARS) {
-            const remaining = MAX_CAPTURED_OUTPUT_CHARS - output.length;
-            if (text.length <= remaining) {
-              output += text;
+          const handleData = (chunk: Buffer) => {
+            const text = chunk.toString("utf8");
+            if (output.length < MAX_CAPTURED_OUTPUT_CHARS) {
+              const remaining = MAX_CAPTURED_OUTPUT_CHARS - output.length;
+              if (text.length <= remaining) {
+                output += text;
+              } else {
+                output += text.slice(0, remaining);
+                outputTruncated = true;
+              }
             } else {
-              output += text.slice(0, remaining);
               outputTruncated = true;
             }
-          } else {
-            outputTruncated = true;
-          }
 
-          if (ctx.emitUpdate && streamedChars < MAX_STREAMED_UPDATE_CHARS) {
-            const remaining = MAX_STREAMED_UPDATE_CHARS - streamedChars;
-            const piece = text.length <= remaining ? text : text.slice(0, remaining);
-            streamedChars += piece.length;
-            ctx.emitUpdate(cleanPowerShellClixml(piece));
-          }
-        };
+            if (ctx.emitUpdate && streamedChars < MAX_STREAMED_UPDATE_CHARS) {
+              const remaining = MAX_STREAMED_UPDATE_CHARS - streamedChars;
+              const piece = text.length <= remaining ? text : text.slice(0, remaining);
+              streamedChars += piece.length;
+              ctx.emitUpdate(cleanPowerShellClixml(piece));
+            }
+          };
 
-        child.stdout?.on("data", handleData);
-        child.stderr?.on("data", handleData);
+          child.stdout?.on("data", handleData);
+          child.stderr?.on("data", handleData);
 
-        child.on("close", (code, signal) => finish(code, signal));
+          child.on("close", (code, signal) => finish(code, signal));
 
-        child.on("error", (err) => {
-          output += `\nFailed to start shell command: ${err.message}`;
-          finish(null);
+          child.on("error", (err) => {
+            output += `\nFailed to start shell command: ${err.message}`;
+            finish(null);
+          });
         });
-      });
+
+      let spec: SandboxedSpawnSpec;
+      try {
+        spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, effectiveSandbox);
+      } catch (err) {
+        return {
+          content: err instanceof Error ? err.message : String(err),
+          isError: true,
+        };
+      }
+
+      const firstRun = await runSpec(spec);
+      if (
+        spec.backend === "mxc" &&
+        firstRun.isError &&
+        !firstRun.timedOut &&
+        !ctx.signal.aborted
+      ) {
+        const detection = detectMxcSandboxBlock(
+          firstRun.content,
+          firstRun.exitCode,
+          ctx.workspaceRoot,
+        );
+        if (detection.blocked) {
+          if (effectiveSandbox?.mxcAutoFallback) {
+            const fallbackSpec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, {
+              ...effectiveSandbox,
+              mode: "off",
+            });
+            const fallbackRun = await runSpec(fallbackSpec);
+            const notice = `[MXC sandbox blocked (${detection.reason}) — temporarily downgraded to host shell]`;
+            return {
+              content: `${notice}\n${fallbackRun.content}`,
+              isError: fallbackRun.isError,
+            };
+          }
+          return {
+            content: `${firstRun.content}\n[MXC sandbox hint: ${detection.reason}. Enable sandbox.mxcVirtualDrive or sandbox.mxcAutoFallback in settings to handle ancestor/runtime blocks automatically.]`,
+            isError: true,
+          };
+        }
+      }
+
+      return {
+        content: firstRun.content,
+        isError: firstRun.isError,
+      };
     },
   };
 

@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type SandboxConfig, SandboxConfigSchema } from "../src/config/types.js";
 import {
+  acquireMxcVirtualDrive,
   buildMxcEnv,
   buildMxcPolicy,
   cleanPowerShellClixml,
+  detectMxcSandboxBlock,
   encodePowerShellCommand,
   MXC_EXEC_FILENAME,
   mergeSandboxReadOnlyPaths,
@@ -456,5 +458,71 @@ describe("MXC optional-install discovery", () => {
     expect(pkg.dependencies?.["@microsoft/mxc-sdk"]).toBeUndefined();
     expect(pkg.peerDependencies?.["@microsoft/mxc-sdk"]).toBeUndefined();
     expect(pkg.optionalDependencies?.["@microsoft/mxc-sdk"]).toBeUndefined();
+  });
+
+  describe("drive-root protection (env, subst virtual drive, and block detection)", () => {
+    it("injects NODE_PRESERVE_SYMLINKS and GIT_CEILING_DIRECTORIES for non-root workspaces", () => {
+      const env = buildMxcEnv({ PATH: "C:\\Windows\\System32" }, { workspaceRoot: "F:\\dev" });
+      expect(env.NODE_PRESERVE_SYMLINKS).toBe("1");
+      expect(env.NODE_PRESERVE_SYMLINKS_MAIN).toBe("1");
+      expect(env.GIT_CEILING_DIRECTORIES).toBe("F:\\");
+
+      const rootEnv = buildMxcEnv({ PATH: "C:\\Windows\\System32" }, { workspaceRoot: "Z:\\" });
+      expect(rootEnv.GIT_CEILING_DIRECTORIES).toBeUndefined();
+    });
+
+    it("maps non-root Windows workspaces via subst virtual drive and cleans up on release", () => {
+      const mounted: Array<[string, string]> = [];
+      const unmounted: string[] = [];
+      const exe = "C:\\fake\\wxc-exec.exe";
+
+      const spec = wrapCommandWithSandbox("node -v", "F:\\dev", mxcConfig(exe), {
+        platform: "win32",
+        env: { PATH: "C:\\Windows\\System32" },
+        fileExists: (p) => p === exe || p === "Z:\\",
+        substDrive: (letter, target) => {
+          mounted.push([letter, target]);
+          return true;
+        },
+        unsubstDrive: (letter) => {
+          unmounted.push(letter);
+        },
+      });
+
+      // Z:\ already existed, so it picks Y:\
+      expect(mounted).toEqual([["Y", "F:\\dev"]]);
+      expect(spec.cwd).toBe("Y:\\");
+      expect(spec.cleanup).toBeTypeOf("function");
+
+      const policyIdx = spec.args.indexOf("--config-base64");
+      const policy = JSON.parse(
+        Buffer.from(spec.args[policyIdx + 1] ?? "", "base64").toString("utf8"),
+      ) as { filesystem: { readwritePaths: string[] } };
+      expect(policy.filesystem.readwritePaths).toContain("Y:\\");
+      expect(policy.filesystem.readwritePaths).toContain("F:\\dev");
+
+      spec.cleanup?.();
+      spec.cleanup?.(); // idempotent
+      expect(unmounted).toEqual(["Y"]);
+    });
+
+    it("skips virtual drive when workspace is already a drive root or on non-Windows", () => {
+      expect(acquireMxcVirtualDrive("F:\\", { platform: "win32" })).toBeNull();
+      expect(acquireMxcVirtualDrive("/home/user/dev", { platform: "linux" })).toBeNull();
+    });
+
+    it("detects MXC drive-root and DLL-init blocks while ignoring normal command failures", () => {
+      expect(
+        detectMxcSandboxBlock("Error: EPERM: operation not permitted, scandir 'F:\\'", 1, "F:\\dev"),
+      ).toMatchObject({ blocked: true });
+      expect(
+        detectMxcSandboxBlock("Access is denied: F:\\", 1, "F:\\dev"),
+      ).toMatchObject({ blocked: true });
+      expect(detectMxcSandboxBlock("", -1073741502, "F:\\dev")).toMatchObject({ blocked: true });
+      expect(
+        detectMxcSandboxBlock("AssertionError: expected 1 to be 2", 1, "F:\\dev"),
+      ).toEqual({ blocked: false });
+      expect(detectMxcSandboxBlock("EPERM: F:\\", 0, "F:\\dev")).toEqual({ blocked: false });
+    });
   });
 });

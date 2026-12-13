@@ -1274,6 +1274,36 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         </span>
                       </label>
 
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(sandboxMerged.mxcVirtualDrive, true)}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "mxcVirtualDrive", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "MXC 自动映射虚拟盘隔离父目录 (mxcVirtualDrive, 防盘符根拦截)"
+                            : "MXC virtual drive mapping via subst (prevents drive-root blocks)"}
+                        </span>
+                      </label>
+
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(sandboxMerged.mxcAutoFallback, false)}
+                          onChange={(e) =>
+                            setSectionField("sandbox", "mxcAutoFallback", e.target.checked)
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "MXC 拦截时自动临时降级到宿主执行 (mxcAutoFallback)"
+                            : "MXC auto-downgrade to host shell on sandbox block"}
+                        </span>
+                      </label>
+
                       <label className="settings-field">
                         <span>
                           {isZh

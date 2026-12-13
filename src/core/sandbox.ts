@@ -57,10 +57,14 @@ export interface SandboxedSpawnSpec {
   file: string;
   args: string[];
   backend: ResolvedSandboxBackend;
+  /** Optional overridden working directory for spawn() (e.g. Windows subst virtual drive root) */
+  cwd?: string;
   /** Sanitized environment variables to pass to spawn() when sandboxed */
   env?: Record<string, string>;
   /** Compiled Linux cBPF seccomp filter to pass on FD 3 when using bwrap --seccomp 3 */
   seccompBpf?: Buffer;
+  /** Optional cleanup callback invoked after the spawned command finishes (e.g. unsubst drive) */
+  cleanup?: () => void;
 }
 
 export interface SandboxProbeEnv {
@@ -73,6 +77,10 @@ export interface SandboxProbeEnv {
   env?: NodeJS.ProcessEnv;
   /** Resolves the Windows `wxc-exec.exe` shipped by @microsoft/mxc-sdk (MXC backend) */
   resolveMxcExec?: () => string | undefined;
+  /** Test hook for Windows `subst <drive>: <target>` virtual drive creation */
+  substDrive?: (driveLetter: string, targetPath: string) => boolean;
+  /** Test hook for Windows `subst <drive>: /D` virtual drive cleanup */
+  unsubstDrive?: (driveLetter: string) => void;
 }
 
 export type HostShellKind = "bash" | "git-bash" | "powershell" | "cmd";
@@ -312,7 +320,21 @@ export function closeFdSafely(fd: number | undefined): void {
  * let bundled tooling resolve its caches. Secrets are still filtered by the shared deny patterns,
  * and MXC itself denies everything outside the workspace regardless of what the env says.
  */
-export function buildMxcEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+function inferWindowsParentDir(winPath: string): string | undefined {
+  const cleaned = winPath.replace(/\//g, "\\").replace(/\\+$/, "");
+  // Already a drive root like "F:"
+  if (cleaned.length <= 2) return undefined;
+  const idx = cleaned.lastIndexOf("\\");
+  if (idx <= 2) {
+    return `${cleaned.slice(0, 2)}\\`;
+  }
+  return cleaned.slice(0, idx);
+}
+
+export function buildMxcEnv(
+  env: NodeJS.ProcessEnv,
+  options?: { workspaceRoot?: string },
+): Record<string, string> {
   const allowed = [
     "PATH",
     "PATHEXT",
@@ -338,6 +360,9 @@ export function buildMxcEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     "CI",
     "NO_COLOR",
     "TERM",
+    "NODE_PRESERVE_SYMLINKS",
+    "NODE_PRESERVE_SYMLINKS_MAIN",
+    "GIT_CEILING_DIRECTORIES",
   ];
 
   const out: Record<string, string> = {};
@@ -346,7 +371,194 @@ export function buildMxcEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     if (typeof value === "string") out[key] = value;
   }
 
+  // Prevent Node.js module resolution from calling realpath() on ancestor directories
+  // (e.g. F:\ when workspace is F:\dev), which triggers MXC access violations.
+  if (!out.NODE_PRESERVE_SYMLINKS) {
+    out.NODE_PRESERVE_SYMLINKS = "1";
+  }
+  if (!out.NODE_PRESERVE_SYMLINKS_MAIN) {
+    out.NODE_PRESERVE_SYMLINKS_MAIN = "1";
+  }
+
+  // Stop `git` from walking upward above the workspace into the drive root.
+  if (options?.workspaceRoot) {
+    const mxcWs = toMxcPath(options.workspaceRoot);
+    const parent = inferWindowsParentDir(mxcWs);
+    if (parent) {
+      out.GIT_CEILING_DIRECTORIES = out.GIT_CEILING_DIRECTORIES
+        ? `${out.GIT_CEILING_DIRECTORIES};${parent}`
+        : parent;
+    }
+  }
+
   return out;
+}
+
+const VIRTUAL_DRIVE_CANDIDATES = [
+  "Z",
+  "Y",
+  "X",
+  "W",
+  "V",
+  "U",
+  "T",
+  "S",
+  "R",
+  "Q",
+  "P",
+  "O",
+  "N",
+] as const;
+
+const activeSubstDrives = new Set<string>();
+let substExitHookRegistered = false;
+
+function defaultSubstDrive(driveLetter: string, targetPath: string): boolean {
+  const res = spawnSync("subst", [`${driveLetter}:`, targetPath], {
+    stdio: "ignore",
+    windowsHide: true,
+    timeout: 3_000,
+  });
+  return res.status === 0;
+}
+
+function defaultUnsubstDrive(driveLetter: string): void {
+  try {
+    spawnSync("subst", [`${driveLetter}:`, "/D"], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 3_000,
+    });
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function registerSubstExitCleanup(): void {
+  if (substExitHookRegistered) return;
+  substExitHookRegistered = true;
+  process.once("exit", () => {
+    for (const letter of activeSubstDrives) {
+      defaultUnsubstDrive(letter);
+    }
+    activeSubstDrives.clear();
+  });
+}
+
+function isWindowsDriveRoot(winPath: string): boolean {
+  return /^[a-zA-Z]:\\?$/.test(winPath.replace(/\//g, "\\").trim());
+}
+
+/**
+ * Maps a non-root Windows workspace (e.g. `F:\dev`) to a temporary unused virtual drive
+ * (`Z:\`, `Y:\`, ...) via `subst` so tools like Node.js / git / tsc treat the workspace
+ * itself as a drive root and never probe the parent drive root (`F:\`).
+ */
+export function acquireMxcVirtualDrive(
+  workspaceRoot: string,
+  probe: SandboxProbeEnv = {},
+): { driveLetter: string; driveRoot: string; cleanup: () => void } | null {
+  if ((probe.platform ?? process.platform) !== "win32") return null;
+  const normalizedTarget = toMxcPath(workspaceRoot).replace(/\\+$/, "");
+  if (!/^[a-zA-Z]:\\/.test(normalizedTarget) || isWindowsDriveRoot(normalizedTarget)) {
+    return null;
+  }
+
+  const fileExists = probe.fileExists ?? existsSync;
+  const substDrive = probe.substDrive ?? defaultSubstDrive;
+  const unsubstDrive = probe.unsubstDrive ?? defaultUnsubstDrive;
+  const useDefaultCleanup = !probe.unsubstDrive;
+
+  for (const letter of VIRTUAL_DRIVE_CANDIDATES) {
+    if (activeSubstDrives.has(letter)) continue;
+    const driveRoot = `${letter}:\\`;
+    if (fileExists(driveRoot)) continue;
+    if (!substDrive(letter, normalizedTarget)) continue;
+
+    if (useDefaultCleanup) {
+      activeSubstDrives.add(letter);
+      registerSubstExitCleanup();
+    }
+    let released = false;
+    return {
+      driveLetter: letter,
+      driveRoot,
+      cleanup: () => {
+        if (released) return;
+        released = true;
+        activeSubstDrives.delete(letter);
+        unsubstDrive(letter);
+      },
+    };
+  }
+
+  return null;
+}
+
+export interface MxcSandboxBlockDetection {
+  blocked: boolean;
+  reason?: string;
+}
+
+/**
+ * Detects whether a failed MXC-sandboxed command hit a Windows MXC containment /
+ * ancestor-directory access restriction (such as Node.js probing `F:\` when the
+ * workspace is `F:\dev`, or `STATUS_DLL_INIT_FAILED`), so callers can surface a
+ * clear hint or perform an opt-in temporary downgrade.
+ */
+export function detectMxcSandboxBlock(
+  output: string,
+  exitCode: number | null,
+  workspaceRoot: string,
+): MxcSandboxBlockDetection {
+  if (exitCode === 0) return { blocked: false };
+  const text = output || "";
+
+  if (
+    exitCode === -1073741502 ||
+    exitCode === 3221225794 ||
+    /STATUS_DLL_INIT_FAILED|0xc0000142/i.test(text)
+  ) {
+    return {
+      blocked: true,
+      reason: "Windows DLL initialization blocked inside MXC (STATUS_DLL_INIT_FAILED)",
+    };
+  }
+
+  if (/\bwxc-exec\b.*(?:error|denied|failed|policy|containment)/i.test(text)) {
+    return {
+      blocked: true,
+      reason: "MXC executor containment or policy error",
+    };
+  }
+
+  const normalizedWs = workspaceRoot.replace(/\//g, "\\");
+  const driveMatch = normalizedWs.match(/^([a-zA-Z]):\\/);
+  const driveLetter = driveMatch?.[1];
+  const hasAccessDenied =
+    /\b(?:EPERM|EACCES)\b|Access is denied|UnauthorizedAccessException|PermissionDenied|拒绝访问/i.test(
+      text,
+    );
+
+  if (hasAccessDenied && driveLetter) {
+    // Check if the error specifically mentions the drive root (e.g. `F:\`, `F:/`, `'F:\'`)
+    const driveRootRe = new RegExp(`(?:^|['"\\s(])${driveLetter}:[\\\\/](?:['"\\s,):]|$)`, "i");
+    if (driveRootRe.test(text)) {
+      return {
+        blocked: true,
+        reason: `MXC blocked ancestor drive root access (${driveLetter}:\\)`,
+      };
+    }
+    const parent = inferWindowsParentDir(normalizedWs);
+    if (parent && text.toLowerCase().includes(parent.toLowerCase())) {
+      return {
+        blocked: true,
+        reason: `MXC blocked parent directory access (${parent})`,
+      };
+    }
+  }
+
+  return { blocked: false };
 }
 
 /**
@@ -432,6 +644,8 @@ export function toMxcPath(target: string): string {
 export interface MxcPolicyInput {
   command: string;
   workspaceRoot: string;
+  /** Optional Windows `subst` virtual drive root (e.g. `Z:\`) aliasing `workspaceRoot` */
+  virtualDriveRoot?: string;
   config?: SandboxConfig;
   limits?: SandboxLimitsConfig;
   probe?: SandboxProbeEnv;
@@ -632,6 +846,7 @@ export function buildMxcPolicy(input: MxcPolicyInput): Record<string, unknown> {
     /^[a-zA-Z]:[\\/]/.test(p) ? toMxcPath(p) : toMxcPath(resolve(input.workspaceRoot, p));
 
   const writable = [
+    ...(input.virtualDriveRoot ? [toMxcPath(input.virtualDriveRoot)] : []),
     workspaceRoot,
     ...(input.config?.extraWritablePaths ?? []).map(resolveMxcEntry),
   ];
@@ -965,7 +1180,9 @@ export function wrapCommandWithSandbox(
   probe: SandboxProbeEnv = {},
 ): SandboxedSpawnSpec {
   const backend = resolveSandboxBackend(config, probe);
-  const absWorkspace = resolve(workspaceRoot);
+  const absWorkspace = /^[a-zA-Z]:[\\/]/.test(workspaceRoot)
+    ? toMxcPath(workspaceRoot)
+    : resolve(workspaceRoot);
 
   if (backend === "none") {
     const shell = resolveHostShell(command, probe);
@@ -1096,10 +1313,20 @@ export function wrapCommandWithSandbox(
       // resolveSandboxBackend already validated this; guard anyway for direct callers.
       throw new Error("MXC sandbox selected but wxc-exec.exe could not be located.");
     }
-    const policy = buildMxcPolicy({ command, workspaceRoot: absWorkspace, config, limits, probe });
+    const virtualDrive =
+      config?.mxcVirtualDrive !== false ? acquireMxcVirtualDrive(absWorkspace, probe) : null;
+    const effectiveCwd = virtualDrive?.driveRoot ?? absWorkspace;
+    const policy = buildMxcPolicy({
+      command,
+      workspaceRoot: absWorkspace,
+      virtualDriveRoot: virtualDrive?.driveRoot,
+      config,
+      limits,
+      probe,
+    });
     // Pass the policy inline so no temp file has to be created, secured, or cleaned up.
     const encoded = Buffer.from(JSON.stringify(policy), "utf8").toString("base64");
-    const mxcEnv = buildMxcEnv(probe.env ?? process.env);
+    const mxcEnv = buildMxcEnv(probe.env ?? process.env, { workspaceRoot: effectiveCwd });
     if (config?.mxcShell === "git-bash") {
       mxcEnv.CHERE_INVOKING = "1";
     }
@@ -1109,6 +1336,7 @@ export function wrapCommandWithSandbox(
       // start / exec / stop) are a separate path and are not used here.
       args: ["--config-base64", encoded],
       backend: "mxc",
+      ...(virtualDrive ? { cwd: virtualDrive.driveRoot, cleanup: virtualDrive.cleanup } : {}),
       env: mxcEnv,
     };
   }

@@ -1910,7 +1910,7 @@ export class GuiServer {
       let child: ReturnType<typeof spawn>;
       try {
         child = spawn(spec.file, spec.args, {
-          cwd: params.cwd,
+          cwd: spec.cwd ?? params.cwd,
           env: spec.env ?? { ...process.env, PAGER: "cat" },
           stdio:
             seccompFd !== undefined
@@ -1918,6 +1918,9 @@ export class GuiServer {
               : ["ignore", "pipe", "pipe"],
           windowsHide: true,
         });
+      } catch (err) {
+        spec.cleanup?.();
+        throw err;
       } finally {
         closeFdSafely(seccompFd);
       }
@@ -1948,6 +1951,7 @@ export class GuiServer {
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        spec.cleanup?.();
         resolvePromise({
           command: params.command,
           cwd: params.cwd,
@@ -2630,7 +2634,7 @@ export class GuiServer {
       let child: ReturnType<typeof spawn>;
       try {
         child = spawn(spec.file, spec.args, {
-          cwd,
+          cwd: spec.cwd ?? cwd,
           env: spec.env ?? { ...process.env, PAGER: "cat" },
           stdio:
             seccompFd !== undefined
@@ -2640,6 +2644,7 @@ export class GuiServer {
         });
       } catch (err) {
         closeFdSafely(seccompFd);
+        spec.cleanup?.();
         writeEvent("exit", {
           runId,
           exitCode: 1,
@@ -2712,6 +2717,7 @@ export class GuiServer {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
+        spec.cleanup?.();
         this.activeTerminalRuns.delete(runId);
         writeEvent("exit", {
           runId,

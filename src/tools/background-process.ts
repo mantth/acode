@@ -181,13 +181,16 @@ export class BackgroundProcessManager {
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(spec.file, spec.args, {
-        cwd: params.cwd,
+        cwd: spec.cwd ?? params.cwd,
         env: spec.env ?? { ...process.env, PAGER: "cat" },
         stdio:
           seccompFd !== undefined ? ["pipe", "pipe", "pipe", seccompFd] : ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
       }) as ChildProcessWithoutNullStreams;
+    } catch (err) {
+      spec.cleanup?.();
+      throw err;
     } finally {
       closeFdSafely(seccompFd);
     }
@@ -222,6 +225,7 @@ export class BackgroundProcessManager {
     child.stderr.on("data", appendOutput);
 
     child.on("close", (code, signal) => {
+      spec.cleanup?.();
       entry.status = "exited";
       entry.exitCode = code;
       entry.exitSignal = signal;

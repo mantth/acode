@@ -247,6 +247,10 @@ export const SandboxConfigSchema = z.object({
   mxcShell: z.enum(["pwsh", "powershell", "git-bash", "cmd"]).default("pwsh"),
   /** Automatically mount existing PATH tool directories read-only inside Windows MXC (default: true) */
   mxcAllowPathReadOnly: z.boolean().default(true),
+  /** Map non-root Windows workspaces (e.g. F:\dev) to a temporary subst virtual drive inside MXC so node/git stop at the drive root (default: true) */
+  mxcVirtualDrive: z.boolean().default(true),
+  /** Automatically detect MXC containment/drive-root blocks and temporarily downgrade the command to host shell with a visible warning (default: false) */
+  mxcAutoFallback: z.boolean().default(false),
   /** OS-level CPU, memory, PID, file size, FD, and tmpfs limits */
   limits: SandboxLimitsSchema.default({
     memoryMb: 2048,
@@ -486,6 +490,8 @@ export const AgentConfigSchema = z.object({
     mxcContainment: "process",
     mxcShell: "pwsh",
     mxcAllowPathReadOnly: true,
+    mxcVirtualDrive: true,
+    mxcAutoFallback: false,
     limits: {
       memoryMb: 2048,
       cpuSeconds: 120,
