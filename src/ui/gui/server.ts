@@ -2316,14 +2316,88 @@ export class GuiServer {
       mkdirSync(dirname(targetPath), { recursive: true });
       writeFileSync(targetPath, `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8");
 
-      // Reload merged config and apply live updates to the active workspace
+      // Reload merged config and apply live updates to active (or all) loaded workspaces
       const reloaded = loadConfig({ workspaceRoot: workspaceRoot || homedir(), homeDir });
       this.baseConfig = reloaded;
+
+      const targets: WorkspaceHostEntry[] = [];
+      if (scope === "global") {
+        for (const entry of this.workspaceEntries.values()) {
+          targets.push(entry);
+        }
+      } else {
+        const activeEntry = this.workspaceEntries.get(this.activeWorkspaceId);
+        if (activeEntry) targets.push(activeEntry);
+      }
+
+      const prevActiveProvidersJson = controller
+        ? JSON.stringify(controller.config.providers)
+        : null;
+      const prevActiveMcpJson = controller ? JSON.stringify(controller.config.mcpServers) : null;
+
+      for (const entry of targets) {
+        const nextForEntry =
+          entry.workspaceId === this.activeWorkspaceId
+            ? reloaded
+            : loadConfig({ workspaceRoot: entry.workspaceRoot, homeDir });
+        if (entry.container) {
+          const prevEntryProviders =
+            entry.workspaceId === this.activeWorkspaceId && prevActiveProvidersJson !== null
+              ? prevActiveProvidersJson
+              : JSON.stringify(entry.container.config.providers);
+          const prevEntryMcp =
+            entry.workspaceId === this.activeWorkspaceId && prevActiveMcpJson !== null
+              ? prevActiveMcpJson
+              : JSON.stringify(entry.container.config.mcpServers);
+          Object.assign(entry.container.config, nextForEntry);
+
+          if (prevEntryProviders !== JSON.stringify(nextForEntry.providers)) {
+            entry.container.providerRegistry.invalidateRemoteCache();
+          }
+
+          if (prevEntryMcp !== JSON.stringify(nextForEntry.mcpServers)) {
+            const nextMcp = nextForEntry.mcpServers;
+            const currentStatuses = entry.container.mcpManager.listStatus();
+            const prevNames = new Set(currentStatuses.map((s) => s.name));
+            // Disconnect servers removed or disabled in the updated config (leave ACP-prefixed servers untouched)
+            for (const name of prevNames) {
+              if (name.startsWith("acp-mcp-")) continue;
+              const nextCfg = nextMcp[name];
+              if (!nextCfg || !nextCfg.enabled) {
+                await entry.container.mcpManager.disconnectServer(name).catch(() => {});
+              }
+            }
+            // Connect or reconnect enabled servers
+            const toConnect: Record<string, (typeof nextMcp)[string]> = {};
+            for (const [name, cfg] of Object.entries(nextMcp)) {
+              if (cfg.enabled) {
+                toConnect[name] = cfg;
+              }
+            }
+            if (Object.keys(toConnect).length > 0) {
+              await entry.container.mcpManager.connectAll(toConnect).catch(() => {});
+              entry.container.mcpManager.startHealthCheck();
+            }
+          }
+        }
+      }
+
       if (controller) {
         Object.assign(controller.config, reloaded);
-        const activeEntry = this.workspaceEntries.get(this.activeWorkspaceId);
-        if (activeEntry?.container) {
-          Object.assign(activeEntry.container.config, reloaded);
+        // Standalone fallback runtime (not in workspaceEntries)
+        if (
+          targets.length === 0 &&
+          isSessionRuntime(controller) &&
+          prevActiveProvidersJson !== JSON.stringify(reloaded.providers)
+        ) {
+          controller.providerRegistry.invalidateRemoteCache();
+        }
+      }
+
+      // Sync AgentLoop limits/timeouts/retries into every loaded SessionRuntime slot immediately
+      for (const slot of this.sessionSlots.values()) {
+        if (isSessionRuntime(slot.controller)) {
+          slot.controller.syncConfigFromContainer();
         }
       }
 

@@ -181,6 +181,8 @@ function resolveToolPath(
 
 export interface BuiltinToolsOptions {
   sandbox?: SandboxConfig;
+  /** Dynamic getter for live sandbox config updates (takes precedence over static `sandbox`) */
+  getSandbox?: () => SandboxConfig | undefined;
 }
 
 export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefinition[] {
@@ -259,7 +261,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
       const args = rawArgs as z.infer<typeof BashParams>;
       const timeoutMs = args.timeoutMs ?? 30_000;
       const effectiveSandbox = mergeSandboxReadOnlyPaths(
-        options.sandbox,
+        options.getSandbox ? options.getSandbox() : options.sandbox,
         ctx.allowedExternalPaths,
       );
 

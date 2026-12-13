@@ -125,7 +125,11 @@ function killProcessTree(
 export class BackgroundProcessManager {
   private readonly processes = new Map<string, ManagedBackgroundProcess>();
 
-  constructor(private readonly sandbox?: SandboxConfig) {}
+  private readonly getSandbox: () => SandboxConfig | undefined;
+
+  constructor(sandbox?: SandboxConfig | (() => SandboxConfig | undefined)) {
+    this.getSandbox = typeof sandbox === "function" ? sandbox : () => sandbox;
+  }
 
   private notifyWaiters(entry: ManagedBackgroundProcess): void {
     for (const wake of entry.waiters) {
@@ -175,7 +179,10 @@ export class BackgroundProcessManager {
     this.pruneOldExited();
 
     const id = `bg_${randomBytes(4).toString("hex")}`;
-    const effectiveSandbox = mergeSandboxReadOnlyPaths(this.sandbox, params.extraReadOnlyPaths);
+    const effectiveSandbox = mergeSandboxReadOnlyPaths(
+      this.getSandbox(),
+      params.extraReadOnlyPaths,
+    );
     const spec = wrapCommandWithSandbox(params.command, params.cwd, effectiveSandbox);
     const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
     let child: ChildProcessWithoutNullStreams;

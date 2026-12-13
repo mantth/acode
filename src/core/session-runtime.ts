@@ -831,6 +831,29 @@ export class SessionRuntime implements AgentController {
     }
   }
 
+  /** Pushes updated container.config limits/timeouts/retries into the active AgentLoop immediately. */
+  syncConfigFromContainer(): void {
+    this.activeLoop.updateConfig({
+      maxInnerSteps: this.config.maxInnerSteps,
+      maxToolCallsPerTurn: this.config.maxToolCallsPerTurn,
+      maxConsecutiveToolErrors: this.config.maxConsecutiveToolErrors,
+      maxRepeatedToolResults: this.config.maxRepeatedToolResults,
+      maxConsecutiveLengthResponses: this.config.maxConsecutiveLengthResponses,
+      maxEmptyResponseRetries: this.config.maxEmptyResponseRetries,
+      turnTimeoutMs: this.config.turnTimeoutMs,
+      llmIdleTimeoutMs: this.config.llmIdleTimeoutMs,
+      toolExecutionTimeoutMs: this.config.toolExecutionTimeoutMs,
+      toolTimeoutGraceMs: this.config.toolTimeoutGraceMs,
+      maxParallelTools: this.config.maxParallelTools,
+      llmMaxRetries: this.config.llmRetry.maxRetries,
+      llmRetryBaseDelayMs: this.config.llmRetry.baseDelayMs,
+      llmRetryMaxDelayMs: this.config.llmRetry.maxDelayMs,
+      toolOutputMaxBytes: this.config.context.toolOutputMaxBytes,
+      toolOutputMaxLines: this.config.context.toolOutputMaxLines,
+      progressCheckpoint: this.config.context.progressCheckpoint,
+    });
+  }
+
   getFrontend(name?: string): FrontendAdapter | undefined {
     return this.pluginHost.getFrontend(name ?? this.config.frontend);
   }

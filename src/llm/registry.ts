@@ -46,6 +46,22 @@ export class LLMProviderRegistry {
     this.customFactories.set(protocol, factory);
   }
 
+  /** Clears cached remote /models metadata so updated provider settings take effect immediately. */
+  invalidateRemoteCache(providerName?: string): void {
+    if (!providerName) {
+      this.remoteOverrides.clear();
+      this.remoteModelCache.clear();
+      return;
+    }
+    this.remoteOverrides.delete(providerName);
+    const prefix = `${providerName}/`;
+    for (const key of [...this.remoteModelCache.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.remoteModelCache.delete(key);
+      }
+    }
+  }
+
   listConfiguredProviders(): string[] {
     const names = new Set<string>([
       ...Object.keys(this.config.providers),

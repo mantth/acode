@@ -104,6 +104,34 @@ export class AgentLoop {
 
   constructor(private readonly deps: AgentLoopDependencies) {}
 
+  /** Updates mutable runtime limits/timeouts/retries in place so Settings changes take effect immediately. */
+  updateConfig(
+    updates: Partial<
+      Pick<
+        AgentLoopDependencies,
+        | "maxInnerSteps"
+        | "maxToolCallsPerTurn"
+        | "maxConsecutiveToolErrors"
+        | "maxRepeatedToolResults"
+        | "maxConsecutiveLengthResponses"
+        | "maxEmptyResponseRetries"
+        | "turnTimeoutMs"
+        | "llmIdleTimeoutMs"
+        | "toolExecutionTimeoutMs"
+        | "toolTimeoutGraceMs"
+        | "maxParallelTools"
+        | "llmMaxRetries"
+        | "llmRetryBaseDelayMs"
+        | "llmRetryMaxDelayMs"
+        | "toolOutputMaxBytes"
+        | "toolOutputMaxLines"
+        | "progressCheckpoint"
+      >
+    >,
+  ): void {
+    Object.assign(this.deps, updates);
+  }
+
   isRunning(): boolean {
     return this.running;
   }
