@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { guiApi } from "../api/client";
 import type { GuiSettingsResponse, GuiSettingsScope, Locale } from "../types";
 import { resolveDefaultModelForProvider } from "../utils/provider-default-model";
+import { FlatSelect } from "./FlatSelect";
 import { CloseIcon, EyeIcon, PlusIcon, SaveIcon, TrashIcon } from "./Icons";
 
 type SettingsTab = "general" | "providers" | "security" | "context" | "subagents" | "json";
@@ -497,19 +498,15 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                   <div className="settings-grid">
                     <label className="settings-field">
                       <span>{isZh ? "默认提供商 (defaultProvider)" : "Default Provider"}</span>
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={asString(
                           draft.defaultProvider ?? effective.defaultProvider,
                           "openai",
                         )}
-                        onChange={(e) => handleDefaultProviderChange(e.target.value)}
-                      >
-                        {allProviderNames.map((name) => (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
+                        options={allProviderNames.map((name) => ({ value: name, label: name }))}
+                        onChange={handleDefaultProviderChange}
+                      />
                     </label>
 
                     <label className="settings-field">
@@ -524,55 +521,51 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
 
                     <label className="settings-field">
                       <span>{isZh ? "界面语言 (locale)" : "Language (locale)"}</span>
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={asString(draft.locale ?? effective.locale, "en")}
-                        onChange={(e) => setTopField("locale", e.target.value)}
-                      >
-                        <option value="en">English (en)</option>
-                        <option value="zh">简体中文 (zh)</option>
-                      </select>
+                        options={[
+                          { value: "en", label: "English (en)" },
+                          { value: "zh", label: "简体中文 (zh)" },
+                        ]}
+                        onChange={(val) => setTopField("locale", val)}
+                      />
                     </label>
 
                     <label className="settings-field">
                       <span>{isZh ? "权限模式 (permissionMode)" : "Permission Mode"}</span>
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={asString(
                           draft.permissionMode ?? effective.permissionMode,
                           "default",
                         )}
-                        onChange={(e) => setTopField("permissionMode", e.target.value)}
-                      >
-                        {PERMISSION_MODES.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
+                        options={PERMISSION_MODES.map((m) => ({ value: m, label: m }))}
+                        onChange={(val) => setTopField("permissionMode", val)}
+                      />
                     </label>
 
                     <label className="settings-field">
                       <span>{isZh ? "默认思考强度 (thinkingLevel)" : "Thinking Level"}</span>
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={asString(draft.thinkingLevel ?? effective.thinkingLevel, "off")}
-                        onChange={(e) => setTopField("thinkingLevel", e.target.value)}
-                      >
-                        {THINKING_LEVELS.map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {lvl}
-                          </option>
-                        ))}
-                      </select>
+                        options={THINKING_LEVELS.map((lvl) => ({ value: lvl, label: lvl }))}
+                        onChange={(val) => setTopField("thinkingLevel", val)}
+                      />
                     </label>
 
                     <label className="settings-field">
                       <span>{isZh ? "默认前端 (frontend)" : "Default Frontend"}</span>
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={asString(draft.frontend ?? effective.frontend, "tui")}
-                        onChange={(e) => setTopField("frontend", e.target.value)}
-                      >
-                        <option value="tui">tui</option>
-                        <option value="gui">gui</option>
-                      </select>
+                        options={[
+                          { value: "tui", label: "tui" },
+                          { value: "gui", label: "gui" },
+                        ]}
+                        onChange={(val) => setTopField("frontend", val)}
+                      />
                     </label>
 
                     <label className="settings-field">
@@ -767,19 +760,15 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                 {tab === "providers" && (
                   <div className="settings-providers">
                     <div className="settings-provider-bar">
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={selectedProvider}
-                        onChange={(e) => {
-                          setSelectedProvider(e.target.value);
+                        options={allProviderNames.map((name) => ({ value: name, label: name }))}
+                        onChange={(val) => {
+                          setSelectedProvider(val);
                           setShowApiKey(false);
                         }}
-                      >
-                        {allProviderNames.map((name) => (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
+                      />
                       <input
                         type="text"
                         value={newProviderName}
@@ -818,18 +807,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                     <div className="settings-grid">
                       <label className="settings-field">
                         <span>{isZh ? "协议类型 (protocol)" : "Protocol"}</span>
-                        <select
+                        <FlatSelect
+                          size="lg"
                           value={asString(activeProviderMerged.protocol, "openai-compat")}
-                          onChange={(e) =>
-                            setProviderField(selectedProvider, "protocol", e.target.value)
-                          }
-                        >
-                          {PROVIDER_PROTOCOLS.map((p) => (
-                            <option key={p} value={p}>
-                              {p}
-                            </option>
-                          ))}
-                        </select>
+                          options={PROVIDER_PROTOCOLS.map((p) => ({ value: p, label: p }))}
+                          onChange={(val) => setProviderField(selectedProvider, "protocol", val)}
+                        />
                       </label>
 
                       <label className="settings-field">
@@ -1117,16 +1100,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       {permissionFields.map((pf) => (
                         <label key={pf.key} className="settings-field">
                           <span>{pf.label}</span>
-                          <select
+                          <FlatSelect
+                            size="lg"
                             value={asString(permissionsMerged[pf.key], "ask")}
-                            onChange={(e) => setSectionField("permissions", pf.key, e.target.value)}
-                          >
-                            {PERMISSION_POLICIES.map((pol) => (
-                              <option key={pol} value={pol}>
-                                {pol}
-                              </option>
-                            ))}
-                          </select>
+                            options={PERMISSION_POLICIES.map((pol) => ({ value: pol, label: pol }))}
+                            onChange={(val) => setSectionField("permissions", pf.key, val)}
+                          />
                         </label>
                       ))}
                     </div>
@@ -1210,16 +1189,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                     <div className="settings-grid">
                       <label className="settings-field">
                         <span>{isZh ? "沙箱模式 (mode)" : "Sandbox Mode"}</span>
-                        <select
+                        <FlatSelect
+                          size="lg"
                           value={asString(sandboxMerged.mode, "off")}
-                          onChange={(e) => setSectionField("sandbox", "mode", e.target.value)}
-                        >
-                          {SANDBOX_MODES.map((m) => (
-                            <option key={m} value={m}>
-                              {m}
-                            </option>
-                          ))}
-                        </select>
+                          options={SANDBOX_MODES.map((m) => ({ value: m, label: m }))}
+                          onChange={(val) => setSectionField("sandbox", "mode", val)}
+                        />
                       </label>
 
                       <label className="settings-field">
@@ -1310,37 +1285,34 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                             ? "Windows 隔离层级 (mxcContainment)"
                             : "Windows Containment (mxcContainment)"}
                         </span>
-                        <select
+                        <FlatSelect
+                          size="lg"
                           value={asString(sandboxMerged.mxcContainment, "process")}
-                          onChange={(e) =>
-                            setSectionField("sandbox", "mxcContainment", e.target.value)
-                          }
-                        >
-                          {MXC_CONTAINMENTS.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
-                            </option>
-                          ))}
-                        </select>
+                          options={MXC_CONTAINMENTS.map((c) => ({ value: c, label: c }))}
+                          onChange={(val) => setSectionField("sandbox", "mxcContainment", val)}
+                        />
                       </label>
 
                       <label className="settings-field">
                         <span>
                           {isZh ? "MXC 内部 Shell (mxcShell)" : "MXC Inner Shell (mxcShell)"}
                         </span>
-                        <select
+                        <FlatSelect
+                          size="lg"
                           value={asString(sandboxMerged.mxcShell, "pwsh")}
-                          onChange={(e) => setSectionField("sandbox", "mxcShell", e.target.value)}
-                        >
-                          <option value="pwsh">
-                            {isZh
-                              ? "pwsh（优先 PowerShell 7，无则回退）"
-                              : "pwsh (default, auto-fallback)"}
-                          </option>
-                          <option value="powershell">powershell (Windows PowerShell)</option>
-                          <option value="git-bash">git-bash</option>
-                          <option value="cmd">cmd</option>
-                        </select>
+                          options={[
+                            {
+                              value: "pwsh",
+                              label: isZh
+                                ? "pwsh（优先 PowerShell 7，无则回退）"
+                                : "pwsh (default, auto-fallback)",
+                            },
+                            { value: "powershell", label: "powershell (Windows PowerShell)" },
+                            { value: "git-bash", label: "git-bash" },
+                            { value: "cmd", label: "cmd" },
+                          ]}
+                          onChange={(val) => setSectionField("sandbox", "mxcShell", val)}
+                        />
                       </label>
 
                       <label className="settings-field">
@@ -1678,19 +1650,15 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       <span>
                         {isZh ? "默认思考强度 (defaultThinkingLevel)" : "Default Thinking"}
                       </span>
-                      <select
+                      <FlatSelect
+                        size="lg"
                         value={asString(subAgentsMerged.defaultThinkingLevel, "")}
-                        onChange={(e) =>
-                          setSectionField("subAgents", "defaultThinkingLevel", e.target.value)
-                        }
-                      >
-                        <option value="">{isZh ? "继承主会话" : "Inherit"}</option>
-                        {THINKING_LEVELS.map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {lvl}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: "", label: isZh ? "继承主会话" : "Inherit" },
+                          ...THINKING_LEVELS.map((lvl) => ({ value: lvl, label: lvl })),
+                        ]}
+                        onChange={(val) => setSectionField("subAgents", "defaultThinkingLevel", val)}
+                      />
                     </label>
                   </div>
                 )}

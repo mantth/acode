@@ -19,6 +19,7 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "../types";
+import { FlatSelect } from "./FlatSelect";
 import {
   CheckIcon,
   CompassIcon,
@@ -456,25 +457,25 @@ export function Composer({
                 <ImageIcon size={14} />
               </button>
 
-              <select
+              <FlatSelect
+                size="md"
+                placement="top"
                 className="control-select mono"
-                aria-label={t.activeModelAria}
+                menuClassName="mono"
+                ariaLabel={t.activeModelAria}
                 value={currentValue}
-                onChange={(e) => {
-                  const [nextProvider, ...rest] = e.target.value.split("::");
+                options={modelOptions.map((m) => ({
+                  value: `${m.provider}::${m.id}`,
+                  label: `${m.id}${m.source === "remote" ? t.remoteTag : ""}`,
+                }))}
+                onChange={(val) => {
+                  const [nextProvider, ...rest] = val.split("::");
                   const nextModel = rest.join("::");
                   if (nextProvider && nextModel) {
                     onSelectModel(nextProvider, nextModel);
                   }
                 }}
-              >
-                {modelOptions.map((m) => (
-                  <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
-                    {m.id}
-                    {m.source === "remote" ? t.remoteTag : ""}
-                  </option>
-                ))}
-              </select>
+              />
 
               <button
                 type="button"

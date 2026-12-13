@@ -14,6 +14,7 @@ import type {
 } from "../types";
 import { MEMORY_CATEGORIES, memoryCategoryLabel } from "../utils/memory";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { FlatSelect } from "./FlatSelect";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
@@ -979,32 +980,33 @@ export function Sidebar({
                 </div>
 
                 <div className="memory-filter-row">
-                  <select
-                    className="mini-select"
+                  <FlatSelect
+                    size="sm"
                     title={t.memoryFilterScopeAria}
-                    aria-label={t.memoryFilterScopeAria}
+                    ariaLabel={t.memoryFilterScopeAria}
                     value={memScopeFilter}
-                    onChange={(e) => setMemScopeFilter(e.target.value as "all" | MemoryScope)}
-                  >
-                    <option value="all">{t.memoryFilterAllScopes}</option>
-                    <option value="session">{t.memoryScopeLabels.session}</option>
-                    <option value="workspace">{t.memoryScopeLabels.workspace}</option>
-                    <option value="global">{t.memoryScopeLabels.global}</option>
-                  </select>
-                  <select
-                    className="mini-select"
+                    options={[
+                      { value: "all", label: t.memoryFilterAllScopes },
+                      { value: "session", label: t.memoryScopeLabels.session },
+                      { value: "workspace", label: t.memoryScopeLabels.workspace },
+                      { value: "global", label: t.memoryScopeLabels.global },
+                    ]}
+                    onChange={(val) => setMemScopeFilter(val as "all" | MemoryScope)}
+                  />
+                  <FlatSelect
+                    size="sm"
                     title={t.memoryFilterCategoryAria}
-                    aria-label={t.memoryFilterCategoryAria}
+                    ariaLabel={t.memoryFilterCategoryAria}
                     value={memCategoryFilter}
-                    onChange={(e) => setMemCategoryFilter(e.target.value)}
-                  >
-                    <option value="all">{t.memoryFilterAllCategories}</option>
-                    {filterCategories.map((category) => (
-                      <option key={category} value={category}>
-                        {memoryCategoryLabel(category, t.memoryCategoryLabels)}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "all", label: t.memoryFilterAllCategories },
+                      ...filterCategories.map((category) => ({
+                        value: category,
+                        label: memoryCategoryLabel(category, t.memoryCategoryLabels),
+                      })),
+                    ]}
+                    onChange={setMemCategoryFilter}
+                  />
                   {hasActiveFilter && (
                     <button
                       type="button"
@@ -1054,30 +1056,29 @@ export function Sidebar({
                     }}
                   />
                   <div className="memory-form-row">
-                    <select
-                      className="mini-select"
+                    <FlatSelect
+                      size="sm"
                       title={t.memoryScopeFieldLabel}
-                      aria-label={t.memoryScopeFieldLabel}
+                      ariaLabel={t.memoryScopeFieldLabel}
                       value={newMemScope}
-                      onChange={(e) => setNewMemScope(e.target.value as MemoryScope)}
-                    >
-                      <option value="session">{t.memoryScopeLabels.session}</option>
-                      <option value="workspace">{t.memoryScopeLabels.workspace}</option>
-                      <option value="global">{t.memoryScopeLabels.global}</option>
-                    </select>
-                    <select
-                      className="mini-select"
+                      options={[
+                        { value: "session", label: t.memoryScopeLabels.session },
+                        { value: "workspace", label: t.memoryScopeLabels.workspace },
+                        { value: "global", label: t.memoryScopeLabels.global },
+                      ]}
+                      onChange={(val) => setNewMemScope(val as MemoryScope)}
+                    />
+                    <FlatSelect
+                      size="sm"
                       title={t.memoryCategoryFieldLabel}
-                      aria-label={t.memoryCategoryFieldLabel}
+                      ariaLabel={t.memoryCategoryFieldLabel}
                       value={newMemCategory}
-                      onChange={(e) => setNewMemCategory(e.target.value)}
-                    >
-                      {MEMORY_CATEGORIES.map((category) => (
-                        <option key={category} value={category}>
-                          {memoryCategoryLabel(category, t.memoryCategoryLabels)}
-                        </option>
-                      ))}
-                    </select>
+                      options={MEMORY_CATEGORIES.map((category) => ({
+                        value: category,
+                        label: memoryCategoryLabel(category, t.memoryCategoryLabels),
+                      }))}
+                      onChange={setNewMemCategory}
+                    />
                     <button
                       type="button"
                       className="btn btn-primary icon-only-btn"
