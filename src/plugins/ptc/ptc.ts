@@ -13,6 +13,7 @@ import type {
   ToolCallAuthorizer,
   ToolCategory,
   ToolDefinition,
+  ToolExecutionContext,
   ToolExecutionResult,
 } from "../../core/types.js";
 import type { AgentPlugin, PluginAPI } from "../types.js";
@@ -85,6 +86,12 @@ const MAX_MEMORY_LIMIT_MB = 512;
 const MAX_SLEEP_MS = 2_000;
 /** Pump iterations in a row with no progress at all before declaring a stall. */
 const MAX_STALLED_ITERATIONS = 64;
+/** Host-side caps on captured console/tool logs so guest loops cannot OOM the host. */
+const MAX_LOG_ENTRIES = 200;
+const MAX_LOG_CHARS = 32_768;
+const MAX_SINGLE_LOG_CHARS = 4_096;
+/** Tool name of PTC itself — always excluded from bridging to prevent recursion. */
+const PTC_TOOL_NAME = "ptc_execute";
 
 const PtcExecuteParams = z.object({
   program: z
@@ -255,9 +262,12 @@ type SettledOutcome = { kind: "fulfilled"; value: unknown } | { kind: "rejected"
 class PtcExecution {
   private disposed = false;
   private readonly inflight = new Set<PendingSettlement>();
+  private readonly deferredCleanup = new Set<QuickJSDeferredPromise>();
   private wake: (() => void) | null = null;
   private callsIssued = 0;
   private readonly log: string[] = [];
+  private logChars = 0;
+  private logTruncated = false;
   private readonly abort = new AbortController();
   private readonly deadline: number;
   private interrupted = false;
@@ -270,11 +280,27 @@ class PtcExecution {
     private readonly maxToolCalls: number,
     private readonly timeoutMs: number,
     private readonly authorizeToolCall: ToolCallAuthorizer,
-    outerSignal: AbortSignal,
+    private readonly outerCtx: ToolExecutionContext,
   ) {
     this.deadline = Date.now() + timeoutMs;
+    const outerSignal = outerCtx.signal;
     if (outerSignal.aborted) this.abortAll();
     else outerSignal.addEventListener("abort", () => this.abortAll(), { once: true });
+  }
+
+  private appendLog(line: string): void {
+    if (this.logTruncated) return;
+    if (this.log.length >= MAX_LOG_ENTRIES || this.logChars >= MAX_LOG_CHARS) {
+      this.logTruncated = true;
+      this.log.push("... (log truncated)");
+      return;
+    }
+    const clipped =
+      line.length > MAX_SINGLE_LOG_CHARS ? `${line.slice(0, MAX_SINGLE_LOG_CHARS)}…` : line;
+    const remaining = MAX_LOG_CHARS - this.logChars;
+    const finalLine = clipped.length > remaining ? `${clipped.slice(0, remaining)}…` : clipped;
+    this.log.push(finalLine);
+    this.logChars += finalLine.length;
   }
 
   /** Installs the three host gateways on the guest global object. */
@@ -293,7 +319,7 @@ class PtcExecution {
       const level = vm.getString(levelHandle);
       const text = vm.getString(textHandle);
       const prefix = level === "log" ? "" : `[${level}] `;
-      this.log.push(`${prefix}${text}`);
+      this.appendLog(`${prefix}${text}`);
     });
     vm.setProp(vm.global, BRIDGE_LOG, logHandle);
     logHandle.dispose();
@@ -344,7 +370,7 @@ class PtcExecution {
       const outcome = await this.pumpUntilSettled(promiseHandle);
       if (outcome.kind === "rejected") return this.failureResult(outcome.message);
 
-      const output = stringifySafe(outcome.value);
+      const output = outcome.value === undefined ? "(no return value)" : stringifySafe(outcome.value);
       const callLines = this.log.filter((line) => line.startsWith("→"));
       const logLine =
         this.log.length > 0 ? `\nTool calls (${callLines.length}):\n${this.log.join("\n")}` : "";
@@ -354,9 +380,10 @@ class PtcExecution {
     }
   }
 
-  /** Aborts every outstanding host call (propagated to bridged tools). */
+  /** Aborts every outstanding host call (propagated to bridged tools) and wakes the pump loop. */
   abortAll(): void {
     if (!this.abort.signal.aborted) this.abort.abort();
+    this.notify();
   }
 
   /** Tears down host state. Safe to call more than once. */
@@ -368,6 +395,10 @@ class PtcExecution {
       if (entry.deferred.alive) entry.deferred.dispose();
     }
     this.inflight.clear();
+    for (const deferred of [...this.deferredCleanup]) {
+      if (deferred.alive) deferred.dispose();
+    }
+    this.deferredCleanup.clear();
     this.notify();
     try {
       this.runtime.removeInterruptHandler();
@@ -398,7 +429,11 @@ class PtcExecution {
     let args: Record<string, unknown>;
     try {
       const parsed: unknown = payload ? JSON.parse(payload) : {};
-      args = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        this.rejectImmediately(deferred, `${name}: arguments must be a JSON object`);
+        return deferred;
+      }
+      args = parsed as Record<string, unknown>;
     } catch {
       this.rejectImmediately(deferred, `${name}: arguments were not valid JSON`);
       return deferred;
@@ -407,18 +442,18 @@ class PtcExecution {
     this.callsIssued++;
     const entry: PendingSettlement = { deferred };
     this.inflight.add(entry);
-    this.log.push(`→ ${name}`);
+    this.appendLog(`→ ${name}`);
 
     // Every bridged call goes through ToolAuthorizer first — the same gate a
     // top-level tool call passes. PTC must not become a permission bypass.
     void this.runAuthorized(name, args)
       .then((res) => {
-        this.log.push(res.isError ? `✗ ${name}` : `✓ ${name}`);
+        this.appendLog(res.isError ? `✗ ${name}` : `✓ ${name}`);
         if (res.isError) this.settleReject(entry, `${name} failed: ${res.content}`);
         else this.settleResolve(entry, JSON.stringify({ ok: true, content: res.content }));
       })
       .catch((err: unknown) => {
-        this.log.push(`✗ ${name}`);
+        this.appendLog(`✗ ${name}`);
         this.settleReject(entry, `${name} failed: ${errorMessage(err)}`);
       });
 
@@ -451,12 +486,36 @@ class PtcExecution {
         isError: true,
       };
     }
-    // Honour arg rewrites/scope widening the authorizer granted for this call.
-    return await this.api.executeTool(name, decision.modifiedArgs ?? args, this.abort.signal);
+    // Honour arg rewrites, session/worktree context, and external-path grants from the authorizer.
+    return await this.api.executeTool(name, decision.modifiedArgs ?? args, this.abort.signal, {
+      sessionId: this.outerCtx.sessionId,
+      workspaceId: this.outerCtx.workspaceId,
+      workspaceRoot: this.outerCtx.workspaceRoot,
+      scratchDir: this.outerCtx.scratchDir,
+      allowOutsideWorkspace: Boolean(
+        decision.allowOutsideWorkspace || this.outerCtx.allowOutsideWorkspace,
+      ),
+      ...(this.outerCtx.allowedExternalPaths
+        ? { allowedExternalPaths: this.outerCtx.allowedExternalPaths }
+        : {}),
+    });
   }
 
   private rejectImmediately(deferred: QuickJSDeferredPromise, message: string): void {
-    this.settleReject({ deferred }, message);
+    if (!deferred.alive || this.disposed) return;
+    const handle = this.vm.newError(message);
+    try {
+      deferred.reject(handle);
+    } finally {
+      handle.dispose();
+    }
+    // Keep `deferred` alive until `BRIDGE_CALL` returns `deferred.handle` to QuickJS,
+    // then dispose on the next microtask (or during execution.dispose()).
+    this.deferredCleanup.add(deferred);
+    queueMicrotask(() => {
+      this.deferredCleanup.delete(deferred);
+      if (deferred.alive) deferred.dispose();
+    });
   }
 
   private settleResolve(entry: PendingSettlement, payload: string): void {
@@ -541,15 +600,9 @@ class PtcExecution {
         return { kind: "rejected", message };
       }
 
-      if (this.inflight.size > 0) {
-        // A bridged tool call or sleep is outstanding — let the host progress.
-        await new Promise<void>((resolve) => {
-          this.wake = resolve;
-        });
-        continue;
-      }
-
-      // Nothing outstanding on the host: drain guest microtasks.
+      // Always drain ready guest microtasks BEFORE sleeping on remaining host calls,
+      // so `Promise.race([fast, slow])` and pipelined `await`s advance as soon as any
+      // bridged call resolves rather than waiting for all inflight calls to finish.
       const pumped = runtime.executePendingJobs();
       if (pumped.error) {
         const message = this.describeError(pumped.error);
@@ -572,6 +625,26 @@ class PtcExecution {
         const message = this.describeError(after.error);
         if (after.error.alive) after.error.dispose();
         return { kind: "rejected", message };
+      }
+
+      if (this.inflight.size > 0) {
+        stalledIterations = 0;
+        const remainingMs = this.deadline - Date.now();
+        if (remainingMs <= 0) continue;
+        // Wake on the next host settlement, external abort, or wall-clock deadline.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (this.wake === onWake) this.wake = null;
+            resolve();
+          }, remainingMs);
+          timer.unref?.();
+          const onWake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          this.wake = onWake;
+        });
+        continue;
       }
 
       stalledIterations = executed > 0 ? 0 : stalledIterations + 1;
@@ -668,17 +741,13 @@ async function createIsolatedModule(): Promise<QuickJSWASMModule> {
  */
 export function createPtcExecuteTool(
   api: PluginAPI,
-  options: PtcPluginOptions = {},
+  optionsOrGetter: PtcPluginOptions | (() => PtcPluginOptions) = {},
 ): ToolDefinition {
-  const explicitTools = [...new Set(options.allowedTools ?? [])].filter((name) => name.length > 0);
-  const allowedCategories = new Set(options.allowedCategories ?? DEFAULT_ALLOWED_CATEGORIES);
-  const maxToolCalls = options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
-  const timeoutMs = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
-  const memoryLimitBytes =
-    Math.min(options.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB) * 1024 * 1024;
+  const resolveOptions =
+    typeof optionsOrGetter === "function" ? optionsOrGetter : () => optionsOrGetter;
 
   const tool: ToolDefinition<typeof PtcExecuteParams> = {
-    name: "ptc_execute",
+    name: PTC_TOOL_NAME,
     description:
       "Run a JavaScript program that composes multiple allowlisted tool calls (loops, batching, " +
       "filtering, retries) in a single step. Tools are callable via `await tools.<name>(args)`; " +
@@ -688,8 +757,9 @@ export function createPtcExecuteTool(
       "returns the unparsed string. Prefer this over issuing many sequential tool calls when the " +
       "workflow has clear code-shaped structure (fan-out over a list, fetch-then-filter, retry " +
       "with backoff). The program runs in an isolated QuickJS interpreter: there is no `process`, " +
-      "no `require`, no filesystem and no network beyond the tools listed above. Only tools " +
-      "configured for PTC are bridged; call any other tool directly instead.",
+      "no `require`, no filesystem and no network beyond the configured allowlisted tools (inspect " +
+      "`Object.keys(tools)` to see bridged tool names). Only tools configured for PTC are bridged; " +
+      "call any other tool directly instead.",
     // Composing allowlisted calls is not a network capability per se; the tools it
     // bridges carry their own categories. "custom" has its own permission policy
     // (permissions.custom) instead of silently riding on network access.
@@ -699,9 +769,22 @@ export function createPtcExecuteTool(
       const program = String((rawArgs as { program?: unknown }).program ?? "").trim();
       if (!program) return { content: "Missing `program` source.", isError: true };
 
+      const options = resolveOptions();
+      const explicitTools = [...new Set(options.allowedTools ?? [])].filter(
+        (name) => name.length > 0 && name !== PTC_TOOL_NAME,
+      );
+      const allowedCategories = new Set(options.allowedCategories ?? DEFAULT_ALLOWED_CATEGORIES);
+      const maxToolCalls = options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
+      const timeoutMs = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
+      const memoryLimitBytes =
+        Math.min(options.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB) *
+        1024 *
+        1024;
+
       // Snapshot allowlisted tool names from the live registry so dynamically
-      // registered / MCP tools discovered later are picked up.
-      const registry = api.listTools();
+      // registered / MCP tools discovered later are picked up. Always exclude
+      // `ptc_execute` itself to prevent recursive QuickJS nesting.
+      const registry = api.listTools().filter((t) => t.name !== PTC_TOOL_NAME);
       let toolNames: string[];
       let unknownNames: string[] = [];
       if (explicitTools.length > 0) {
@@ -756,7 +839,7 @@ export function createPtcExecuteTool(
           maxToolCalls,
           timeoutMs,
           authorizeToolCall,
-          ctx.signal,
+          ctx,
         );
         execution.installBridge();
         const result = await execution.execute(program);
@@ -791,7 +874,9 @@ export function createPtcExecuteTool(
 /**
  * Optional PTC plugin — enable via `plugins: ["ptc"]` in config.json or `--plugin ptc`.
  */
-export function createPtcPlugin(options: PtcPluginOptions = {}): AgentPlugin {
+export function createPtcPlugin(
+  options: PtcPluginOptions | (() => PtcPluginOptions) = {},
+): AgentPlugin {
   return {
     name: "ptc",
     version: "0.2.0",

@@ -260,15 +260,63 @@ export class PluginHost {
         return true;
       },
       listTools: () => this.toolRegistry.list(),
-      executeTool: async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+      executeTool: async (
+        name: string,
+        args: Record<string, unknown>,
+        signal?: AbortSignal,
+        contextOverrides?: Partial<
+          Pick<
+            ToolExecutionContext,
+            | "sessionId"
+            | "workspaceId"
+            | "workspaceRoot"
+            | "scratchDir"
+            | "allowOutsideWorkspace"
+            | "allowedExternalPaths"
+          >
+        >,
+      ) => {
         const ctx: ToolExecutionContext = {
-          sessionId: `plugin:${pluginName}`,
-          workspaceId: this.runtimeCtx.workspaceId ?? "default",
-          workspaceRoot: this.runtimeCtx.workspaceRoot ?? process.cwd(),
-          scratchDir: this.runtimeCtx.scratchDir ?? process.cwd(),
+          sessionId: contextOverrides?.sessionId ?? `plugin:${pluginName}`,
+          workspaceId: contextOverrides?.workspaceId ?? this.runtimeCtx.workspaceId ?? "default",
+          workspaceRoot: contextOverrides?.workspaceRoot ?? this.runtimeCtx.workspaceRoot ?? process.cwd(),
+          scratchDir: contextOverrides?.scratchDir ?? this.runtimeCtx.scratchDir ?? process.cwd(),
           signal: signal ?? AbortSignal.timeout(15_000),
+          ...(contextOverrides?.allowOutsideWorkspace !== undefined
+            ? { allowOutsideWorkspace: contextOverrides.allowOutsideWorkspace }
+            : {}),
+          ...(contextOverrides?.allowedExternalPaths
+            ? { allowedExternalPaths: contextOverrides.allowedExternalPaths }
+            : {}),
         };
-        return await this.toolRegistry.execute(name, args, ctx);
+        const rawResult = await this.toolRegistry.execute(name, args, ctx);
+        if (!contextOverrides?.sessionId) {
+          return rawResult;
+        }
+        const toolDef = this.toolRegistry.get(name);
+        const toolCallId = `${contextOverrides.sessionId}:${name}:${Date.now()}`;
+        const afterBlock = await this.runAfterToolCall(
+          {
+            sessionId: ctx.sessionId,
+            workspaceId: ctx.workspaceId,
+            toolCallId,
+            toolName: name,
+            category: toolDef?.category ?? "custom",
+            args,
+          },
+          {
+            type: "tool_result",
+            toolCallId,
+            toolName: name,
+            content: rawResult.content,
+            isError: rawResult.isError,
+          },
+        );
+        return {
+          ...rawResult,
+          content: afterBlock.content,
+          isError: afterBlock.isError,
+        };
       },
       listMcpStatus: () => this.runtimeCtx.mcpManager?.listStatus() ?? [],
       checkMcpConnection: async (

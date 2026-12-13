@@ -672,4 +672,119 @@ describe("PTC plugin (programmatic tool calling)", () => {
     // The allowlist gate rejects it before the authorizer is ever consulted.
     expect(seen).toEqual([]);
   });
+
+  it("enforces timeoutMs even when a bridged host tool hangs forever", async () => {
+    const hangTool: ToolDefinition = {
+      name: "hang",
+      description: "Never resolves",
+      category: "read",
+      async execute() {
+        return await new Promise(() => {});
+      },
+    };
+    const tool = setupPtc([hangTool], { timeoutMs: 120 });
+    const started = Date.now();
+    const res = await tool.execute({ program: `return await tools.hang({});` }, makeExecCtx());
+    const elapsed = Date.now() - started;
+    expect(res.isError).toBe(true);
+    expect(res.content).toMatch(/wall-clock limit/i);
+    expect(elapsed).toBeLessThan(2_000);
+  });
+
+  it("aborts immediately when outer signal fires during a hanging bridged tool", async () => {
+    const hangTool: ToolDefinition = {
+      name: "hang",
+      description: "Ignores abort signal",
+      category: "read",
+      async execute() {
+        return await new Promise(() => {});
+      },
+    };
+    const tool = setupPtc([hangTool], { timeoutMs: 10_000 });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 60);
+    const started = Date.now();
+    const res = await tool.execute(
+      { program: `return await tools.hang({});` },
+      { ...makeExecCtx(), signal: ac.signal },
+    );
+    const elapsed = Date.now() - started;
+    expect(res.isError).toBe(true);
+    expect(res.content).toMatch(/aborted/i);
+    expect(elapsed).toBeLessThan(2_000);
+  });
+
+  it("advances Promise.race as soon as the faster bridged tool resolves without waiting for slow calls", async () => {
+    const fastTool: ToolDefinition = {
+      name: "fast",
+      description: "Resolves quickly",
+      category: "read",
+      async execute() {
+        await new Promise((r) => setTimeout(r, 15));
+        return { content: "fast-winner" };
+      },
+    };
+    const slowTool: ToolDefinition = {
+      name: "slow",
+      description: "Resolves very slowly",
+      category: "read",
+      async execute() {
+        await new Promise((r) => setTimeout(r, 5_000));
+        return { content: "slow-loser" };
+      },
+    };
+    const tool = setupPtc([fastTool, slowTool], { timeoutMs: 3_000 });
+    const started = Date.now();
+    const res = await tool.execute(
+      { program: `return await Promise.race([tools.fast({}), tools.slow({})]);` },
+      makeExecCtx(),
+    );
+    const elapsed = Date.now() - started;
+    expect(res.isError).toBeFalsy();
+    expect(res.content).toContain("fast-winner");
+    expect(elapsed).toBeLessThan(1_500);
+  });
+
+  it("never bridges ptc_execute into itself even when custom category is allowed", async () => {
+    const fakeSelf: ToolDefinition = {
+      name: "ptc_execute",
+      description: "Self",
+      category: "custom",
+      async execute() {
+        return { content: "should-not-run" };
+      },
+    };
+    const tool = setupPtc([echoTool, fakeSelf], {
+      allowedCategories: ["read", "custom"],
+    });
+    const res = await tool.execute(
+      { program: `return [typeof tools.echo, typeof tools.ptc_execute].join(",");` },
+      makeExecCtx(),
+    );
+    expect(res.isError).toBeFalsy();
+    expect(res.content).toContain("function,undefined");
+  });
+
+  it("bounds host console.log capture and rejects JSON array tool arguments", async () => {
+    const tool = setupPtc([echoTool]);
+    const logRes = await tool.execute(
+      {
+        program: `
+          for (let i = 0; i < 500; i++) console.log("line-" + i + "-" + "x".repeat(200));
+          return "ok";
+        `,
+      },
+      makeExecCtx(),
+    );
+    expect(logRes.isError).toBeFalsy();
+    expect(logRes.content).toContain("(log truncated)");
+    expect(logRes.content.length).toBeLessThan(40_000);
+
+    const arrRes = await tool.execute(
+      { program: `return await tools.echo([1, 2, 3]);` },
+      makeExecCtx(),
+    );
+    expect(arrRes.isError).toBe(true);
+    expect(arrRes.content).toMatch(/must be a JSON object/i);
+  });
 });

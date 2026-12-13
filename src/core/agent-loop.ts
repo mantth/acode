@@ -1181,13 +1181,14 @@ export class AgentLoop {
 
         // Nested calls (e.g. PTC-bridged tools) must re-enter the same authorizer,
         // otherwise a tool that composes other tools becomes a permission bypass.
+        let nestedCallSeq = 0;
         const authorizeToolCall = this.deps.onBeforeToolCall
           ? async (nestedName: string, nestedArgs: Record<string, unknown>) => {
               const nestedDef = toolRegistry.get(nestedName);
               const nestedReq: ToolApprovalRequest = {
                 sessionId,
                 workspaceId,
-                toolCallId: `${tc.id}:${nestedName}`,
+                toolCallId: `${tc.id}:${nestedName}:${++nestedCallSeq}`,
                 toolName: nestedName,
                 category: nestedDef?.category ?? "custom",
                 args: nestedArgs,

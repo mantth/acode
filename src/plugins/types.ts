@@ -386,6 +386,17 @@ export interface PluginAPI {
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    contextOverrides?: Partial<
+      Pick<
+        import("../core/types.js").ToolExecutionContext,
+        | "sessionId"
+        | "workspaceId"
+        | "workspaceRoot"
+        | "scratchDir"
+        | "allowOutsideWorkspace"
+        | "allowedExternalPaths"
+      >
+    >,
   ): Promise<ToolExecutionResult>;
   /** Return current MCP server connection statuses */
   listMcpStatus(): MCPServerStatus[];
