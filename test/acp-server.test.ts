@@ -162,6 +162,9 @@ describe("ACP (Agent Client Protocol) server via official @agentclientprotocol/s
       });
       expect(initRes.protocolVersion).toBe(PROTOCOL_VERSION);
       expect(initRes.agentCapabilities?.loadSession).toBe(true);
+      expect(initRes.agentCapabilities?.mcpCapabilities).toEqual(
+        expect.objectContaining({ http: true, sse: true }),
+      );
       expect(initRes.agentInfo?.name).toBe("acode");
 
       // 2. session/new
@@ -239,7 +242,7 @@ describe("ACP (Agent Client Protocol) server via official @agentclientprotocol/s
     }
   });
 
-  it("normalizes go-acp style mcpServers entries missing env/headers collections and bridges their tools", async () => {
+  it("strictly validates mcpServers via ACP schema and bridges conforming stdio MCP tools", async () => {
     const homeDir = makeTempDir("acode-acp-mcp-home-");
     const wsRoot = makeTempDir("acode-acp-mcp-ws-");
     const marker = join(wsRoot, "mcp-marker.json");
@@ -308,8 +311,19 @@ describe("ACP (Agent Client Protocol) server via official @agentclientprotocol/s
         clientInfo: { name: "mcp-test-client", version: "1.0.0" },
       });
 
-      // go-acp NewStdioMCPServer shape: no `type`, `env` dropped by omitempty.
-      // Before the fix this returned -32602 Invalid params.
+      // Strictly reject missing mcpServers or stdio entries missing required args/env with -32602.
+      await expect(
+        conn.agent.request("session/new", { cwd: wsRoot } as never),
+      ).rejects.toMatchObject({ code: -32602 });
+
+      await expect(
+        conn.agent.request("session/new", {
+          cwd: wsRoot,
+          mcpServers: [{ name: "broken-stdio", command: process.execPath }],
+        } as never),
+      ).rejects.toMatchObject({ code: -32602 });
+
+      // Conforming ACP v1 stdio entry connects and bridges its tools.
       const newRes = await conn.agent.request("session/new", {
         cwd: wsRoot,
         mcpServers: [
@@ -341,13 +355,50 @@ describe("ACP (Agent Client Protocol) server via official @agentclientprotocol/s
           .filter((n) => n.startsWith("mcp__")) ?? [];
       expect(bridged).toContain("mcp__acp-mcp-probe__probe_tool");
 
+      // session/resume without mcpServers keeps the already-connected ACP MCP server intact.
+      await conn.agent.request("session/resume", {
+        sessionId,
+        cwd: wsRoot,
+      });
+      expect(
+        runtimeRef?.toolRegistry.list().some((t) => t.name === "mcp__acp-mcp-probe__probe_tool"),
+      ).toBe(true);
+
+      // session/load on the same session with a new mcpServers list reconciles servers.
+      const marker2 = join(wsRoot, "mcp-marker-2.json");
+      await conn.agent.request("session/load", {
+        sessionId,
+        cwd: wsRoot,
+        mcpServers: [
+          {
+            name: "probe2",
+            command: process.execPath,
+            args: [join(import.meta.dirname, "helpers", "acp-probe-mcp-server.mjs"), marker2],
+            env: [{ name: "PROBE_ENV", value: "from-load" }],
+          },
+        ],
+      });
+      await vi.waitFor(() => {
+        expect(existsSync(marker2)).toBe(true);
+      });
+      expect((JSON.parse(readFileSync(marker2, "utf8")) as { env: string | null }).env).toBe(
+        "from-load",
+      );
+      const bridgedAfterLoad =
+        runtimeRef?.toolRegistry
+          .list()
+          .map((t) => t.name)
+          .filter((n) => n.startsWith("mcp__")) ?? [];
+      expect(bridgedAfterLoad).not.toContain("mcp__acp-mcp-probe__probe_tool");
+      expect(bridgedAfterLoad).toContain("mcp__acp-mcp-probe2__probe_tool");
+
       // session/close tears the injected server down.
       await conn.agent.request("session/close", { sessionId });
       await vi.waitFor(() => {
         const stillListed =
           runtimeRef?.toolRegistry
             .list()
-            .some((t) => t.name === "mcp__acp-mcp-probe__probe_tool") ?? true;
+            .some((t) => t.name === "mcp__acp-mcp-probe2__probe_tool") ?? true;
         expect(stillListed).toBe(false);
       });
     } finally {

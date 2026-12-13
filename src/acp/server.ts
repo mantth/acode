@@ -70,11 +70,8 @@ interface AcpSessionEntry {
 const ACP_MCP_NAME_PREFIX = "acp-mcp-";
 
 /**
- * Normalizes a raw `session/new` / `session/load` `mcpServers` entry into
- * acode's MCPServerConfig shape. ACP clients omit empty collections (the
- * reference go-acp client serializes with `omitempty`, dropping empty
- * `args` / `env` / `headers`), so those keys must be normalized before the
- * strict SDK schema validation sees the request.
+ * Converts a validated ACP `session/new` / `session/load` / `session/resume`
+ * `mcpServers` entry into acode's `AcpMcpServerSpec` shape.
  */
 export function normalizeAcpMcpServer(raw: unknown): AcpMcpServerSpec | null {
   if (!raw || typeof raw !== "object") return null;
@@ -192,49 +189,6 @@ function buildModesPayload(currentMode: PermissionMode): SessionModeState {
       description: descriptions[id].description,
     })),
   };
-}
-
-/**
- * Lenient params parser for `session/new` / `session/load` / `session/resume`.
- *
- * The ACP v1 schema marks stdio `args`/`env` (and http `headers`) as
- * required, but real-world clients built on go-acp serialize those fields
- * with `omitempty`, so empty collections are dropped from the wire payload
- * and the stock strict parser would reject the request with -32602. Here we
- * restore the missing collections before validation, so any conforming or
- * lenient client can set up a session.
- */
-function rawSessionSetupParams(raw: unknown): {
-  cwd: string;
-  sessionId?: string;
-  mcpServers?: unknown[];
-} {
-  const params = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const restored: Record<string, unknown> = { ...params };
-  if (Array.isArray(params.mcpServers)) {
-    restored.mcpServers = params.mcpServers.map((entry) =>
-      entry && typeof entry === "object"
-        ? restoreAcpMcpServerCollections(entry as Record<string, unknown>)
-        : entry,
-    );
-  }
-  return restored as { cwd: string; sessionId?: string; mcpServers?: unknown[] };
-}
-
-/** Re-adds `args`/`env`/`headers` collections dropped by client-side omitempty. */
-function restoreAcpMcpServerCollections(entry: Record<string, unknown>): Record<string, unknown> {
-  const restored: Record<string, unknown> = { ...entry };
-  const type = typeof entry.type === "string" ? entry.type.toLowerCase() : "";
-  if (type === "http" || type === "sse") {
-    if (!Array.isArray(restored.headers)) restored.headers = [];
-  } else {
-    // Default to stdio when `type` is absent: ACP v1 stdio entries carry no
-    // discriminant, and go-acp's NewStdioMCPServer sends exactly that shape.
-    restored.type = "stdio";
-    if (!Array.isArray(restored.args)) restored.args = [];
-    if (!Array.isArray(restored.env)) restored.env = [];
-  }
-  return restored;
 }
 
 export function extractAcpPromptInput(blocks: AcpContentBlock[]): {
@@ -381,8 +335,48 @@ export class AcpServer {
         };
       }
     }
-    if (Object.keys(configs).length === 0) return;
-    await runtime.mcpManager.connectAll(configs);
+    const entries = Object.entries(configs);
+    if (entries.length === 0) return;
+
+    // Connect each ACP-injected server individually so we do not clobber
+    // `MCPManager.serverConfigs` loaded from `.acode/config.json`.
+    const results = await Promise.allSettled(
+      entries.map(async ([name, cfg]) => {
+        await runtime.mcpManager.connectServer(name, cfg);
+      }),
+    );
+    for (let i = 0; i < results.length; i++) {
+      const outcome = results[i];
+      const entry = entries[i];
+      if (outcome?.status === "rejected" && entry) {
+        const [name] = entry;
+        const errMsg =
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+        console.warn(`[acode-acp] Failed to connect MCP server "${name}": ${errMsg}`);
+      }
+    }
+
+    runtime.mcpManager.startHealthCheck();
+
+    // Mirror runtime-container auto-enable: if an ACP-injected MCP server
+    // exposes `poll_inbox`, activate the bundled `ateam-inbox` plugin.
+    const alreadyLoaded = runtime.pluginHost
+      .listPlugins()
+      .some((plugin) => plugin.name === "ateam-inbox");
+    const disabledByEnv = process.env.ACODE_ATEAM_PLUGIN === "0";
+    if (!alreadyLoaded && !disabledByEnv) {
+      const hasPollInboxTool = runtime.toolRegistry
+        .list()
+        .some((t) => t.category === "mcp" && /^mcp__.+__poll_inbox$/.test(t.name));
+      if (hasPollInboxTool) {
+        await runtime.pluginHost
+          .loadExternalPlugin("ateam-inbox", runtime.workspace.workspaceRoot)
+          .catch((err) => {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.warn(`[acode-acp] Failed to auto-load ateam-inbox plugin: ${errMsg}`);
+          });
+      }
+    }
   }
 
   /** Tears down only the MCP servers this server injected for the session. */
@@ -404,6 +398,14 @@ export class AcpServer {
       const existing = this.sessions.get(sessionId);
       if (existing) {
         this.wireSessionApproval(sessionId, existing.runtime, client);
+        if (
+          mcpServers.length > 0 &&
+          JSON.stringify(existing.mcpServers) !== JSON.stringify(mcpServers)
+        ) {
+          await this.disconnectAcpMcpServers(existing);
+          existing.mcpServers = mcpServers;
+          await this.connectAcpMcpServers(existing.runtime, mcpServers);
+        }
         return existing;
       }
     }
@@ -428,6 +430,10 @@ export class AcpServer {
         protocolVersion: Math.min(params.protocolVersion, PROTOCOL_VERSION),
         agentCapabilities: {
           loadSession: true,
+          mcpCapabilities: {
+            http: true,
+            sse: true,
+          },
           promptCapabilities: {
             image: true,
             embeddedContext: true,
@@ -445,21 +451,15 @@ export class AcpServer {
         authMethods: [],
       }))
       .onRequest("authenticate", () => ({}))
-      .onRequest(
-        "session/new",
-        // Custom parser: normalize client-injected MCP servers (go-acp's omitempty
-        // drops empty args/env/headers collections) before strict schema validation.
-        rawSessionSetupParams,
-        async ({ params, client }) => {
-          const mcpServers = normalizeAcpMcpServers(params.mcpServers);
-          const entry = await this.ensureSession(params.cwd, client, undefined, mcpServers);
-          return {
-            sessionId: entry.sessionId,
-            modes: buildModesPayload(entry.runtime.getPermissionMode()),
-          };
-        },
-      )
-      .onRequest("session/load", rawSessionSetupParams, async ({ params, client }) => {
+      .onRequest("session/new", async ({ params, client }) => {
+        const mcpServers = normalizeAcpMcpServers(params.mcpServers);
+        const entry = await this.ensureSession(params.cwd, client, undefined, mcpServers);
+        return {
+          sessionId: entry.sessionId,
+          modes: buildModesPayload(entry.runtime.getPermissionMode()),
+        };
+      })
+      .onRequest("session/load", async ({ params, client }) => {
         const mcpServers = normalizeAcpMcpServers(params.mcpServers);
         const entry = await this.ensureSession(params.cwd, client, params.sessionId, mcpServers);
         for (const msg of entry.runtime.getActiveMessages()) {
@@ -487,7 +487,7 @@ export class AcpServer {
           modes: buildModesPayload(entry.runtime.getPermissionMode()),
         };
       })
-      .onRequest("session/resume", rawSessionSetupParams, async ({ params, client }) => {
+      .onRequest("session/resume", async ({ params, client }) => {
         const mcpServers = normalizeAcpMcpServers(params.mcpServers);
         const entry = await this.ensureSession(params.cwd, client, params.sessionId, mcpServers);
         return {
