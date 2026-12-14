@@ -234,8 +234,7 @@ function renderContextChartSvg(series: ContextGrowthPoint[], mode: TraceChartMod
     bodySvg = bars.join("");
   } else {
     const n = series.length;
-    const xAt = (i: number) =>
-      n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
+    const xAt = (i: number) => (n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
 
     const promptCoords = series.map((pt, i) => ({ x: xAt(i), y: yAt(pt.promptTokens) }));
     const hasCache = series.some((pt) => pt.cacheReadTokens > 0);
@@ -279,7 +278,7 @@ function renderContextChartSvg(series: ContextGrowthPoint[], mode: TraceChartMod
       ${markers.join("")}`;
   }
 
-  return `<svg viewBox="0 0 ${W} ${H}" class="ctx-svg" role="img" aria-label="Context growth chart">
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="ctx-svg" role="img" aria-label="Context growth chart">
     ${yTicks.join("")}
     ${bodySvg}
     ${xLabels.join("")}
@@ -678,10 +677,10 @@ function renderTracePanelHtml(
   .ctx-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 10.5px; margin-bottom: 5px; }
   .ctx-meta b { color: var(--text-primary); font-weight: 600; }
   .ctx-compact-tag { color: var(--warning, #d97706); font-weight: 600; }
-  .ctx-chart-wrap { width: 100%; border-radius: 6px; background: var(--bg-canvas); border: 1px solid var(--border-hairline); padding: 4px 2px 2px; box-sizing: border-box; }
-  .ctx-svg { display: block; width: 100%; height: auto; }
+  .ctx-chart-wrap { width: 100%; overflow: hidden; border-radius: 6px; background: var(--bg-canvas); border: 1px solid var(--border-hairline); padding: 4px 2px 2px; box-sizing: border-box; }
+  .ctx-svg { display: block; width: 100%; height: 124px; }
   .ctx-grid { stroke: var(--border-hairline); stroke-width: 1; stroke-dasharray: 2 2; }
-  .ctx-axis { fill: var(--text-muted); font-size: 9px; font-family: var(--font-mono, ui-monospace, monospace); }
+  .ctx-axis { fill: var(--text-muted); font-size: 10px; font-family: var(--font-mono, ui-monospace, monospace); }
   .ctx-area { fill: var(--accent); fill-opacity: 0.14; }
   .ctx-line-prompt { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
   .ctx-line-cache { fill: none; stroke: var(--success, #16a34a); stroke-width: 1.3; stroke-dasharray: 3 2; stroke-linejoin: round; }
@@ -975,10 +974,15 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
       " · out " + fmtNum(pt.outputTokens) + compactText;
   }
 
-  function renderContextChart() {
+  let lastChartWidth = 0;
+
+  function renderContextChart(force) {
     const wrap = document.getElementById("ctx-chart-wrap");
     if (!wrap || !CONTEXT_SERIES.length) return;
-    const W = 320, H = 124, padL = 36, padR = 8, padT = 10, padB = 20;
+    const measured = wrap.clientWidth > 0 ? Math.max(200, Math.floor(wrap.clientWidth - 4)) : 320;
+    if (!force && measured === lastChartWidth) return;
+    lastChartWidth = measured;
+    const W = measured, H = 124, padL = 40, padR = 10, padT = 10, padB = 20;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const maxVal = Math.max(1, ...CONTEXT_SERIES.map((p) => p.promptTokens));
@@ -988,12 +992,17 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
       const val = Math.round(maxVal * r);
       const y = yAt(val);
       return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" class="ctx-grid" />' +
-        '<text x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" class="ctx-axis">' + escHtml(fmtNum(val)) + '</text>';
+        '<text x="' + (padL - 5) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" class="ctx-axis">' + escHtml(fmtNum(val)) + '</text>';
     });
 
     const n = CONTEXT_SERIES.length;
     const xLabelIndexes = new Set([0, n - 1]);
-    if (n >= 5) xLabelIndexes.add(Math.floor((n - 1) / 2));
+    const maxTicks = Math.max(2, Math.min(n, Math.floor(plotW / 72) + 1));
+    if (n > 2 && maxTicks > 2) {
+      for (let t = 1; t < maxTicks - 1; t++) {
+        xLabelIndexes.add(Math.round((t * (n - 1)) / (maxTicks - 1)));
+      }
+    }
 
     let bodySvg = "";
     const xLabels = [];
@@ -1057,7 +1066,7 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
         cacheLine + markers;
     }
 
-    wrap.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="ctx-svg" role="img" aria-label="Context growth chart">' +
+    wrap.innerHTML = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" class="ctx-svg" role="img" aria-label="Context growth chart">' +
       yTicks.join("") + bodySvg + xLabels.join("") + '</svg>';
   }
 
@@ -1067,7 +1076,7 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
       chartMode = next;
       document.querySelectorAll(".ctx-mode-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      renderContextChart();
+      renderContextChart(true);
       window.acodePanel?.invoke("set_chart_mode", { mode: next }).catch(() => {});
     });
   });
@@ -1085,6 +1094,27 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
     const idx = Number(hit.getAttribute("data-ctx-idx") || "-1");
     if (idx >= 0) updateContextReadout(idx);
   });
+
+  if (CONTEXT_SERIES.length) {
+    renderContextChart(true);
+    const chartWrap = document.getElementById("ctx-chart-wrap");
+    if (chartWrap) {
+      let resizeRaf = 0;
+      const scheduleChartResize = () => {
+        if (resizeRaf) cancelAnimationFrame(resizeRaf);
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          renderContextChart(false);
+        });
+      };
+      if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(scheduleChartResize);
+        ro.observe(chartWrap);
+      } else {
+        window.addEventListener("resize", scheduleChartResize);
+      }
+    }
+  }
 
   if (currentTab === "replay") {
     renderReplay();
