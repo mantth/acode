@@ -15,6 +15,7 @@ export type BackgroundProcessStatus = "running" | "exited";
 
 export interface BackgroundProcessSnapshot {
   id: string;
+  sessionId?: string;
   command: string;
   cwd: string;
   pid?: number;
@@ -24,10 +25,25 @@ export interface BackgroundProcessSnapshot {
   startedAt: string;
   endedAt?: string;
   outputBytes: number;
+  notifyOnExit: boolean;
 }
+
+export interface BackgroundProcessEvent {
+  type: "started" | "exited";
+  snapshot: BackgroundProcessSnapshot;
+  /** Tail of buffered output captured at exit for callback notifications */
+  outputTail?: string;
+  /** True when stopped explicitly via stop() / stopAll() rather than exiting naturally */
+  stoppedManually?: boolean;
+  /** True when the process already exited before start() returned */
+  exitedDuringStart?: boolean;
+}
+
+export type BackgroundProcessListener = (event: BackgroundProcessEvent) => void;
 
 interface ManagedBackgroundProcess {
   id: string;
+  sessionId?: string;
   command: string;
   cwd: string;
   child: ChildProcessWithoutNullStreams;
@@ -41,6 +57,10 @@ interface ManagedBackgroundProcess {
   readCursor: number;
   /** Number of leading chars dropped when buffer exceeded maxBufferChars */
   droppedChars: number;
+  notifyOnExit: boolean;
+  stoppedManually: boolean;
+  startReturned: boolean;
+  exitNotified: boolean;
   waiters: Set<() => void>;
 }
 
@@ -124,11 +144,29 @@ function killProcessTree(
  */
 export class BackgroundProcessManager {
   private readonly processes = new Map<string, ManagedBackgroundProcess>();
+  private readonly listeners = new Set<BackgroundProcessListener>();
 
   private readonly getSandbox: () => SandboxConfig | undefined;
 
   constructor(sandbox?: SandboxConfig | (() => SandboxConfig | undefined)) {
     this.getSandbox = typeof sandbox === "function" ? sandbox : () => sandbox;
+  }
+
+  subscribe(listener: BackgroundProcessListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: BackgroundProcessEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate listener errors so process management never crashes
+      }
+    }
   }
 
   private notifyWaiters(entry: ManagedBackgroundProcess): void {
@@ -151,6 +189,7 @@ export class BackgroundProcessManager {
   private toSnapshot(entry: ManagedBackgroundProcess): BackgroundProcessSnapshot {
     return {
       id: entry.id,
+      sessionId: entry.sessionId,
       command: entry.command,
       cwd: entry.cwd,
       pid: entry.child.pid,
@@ -160,13 +199,31 @@ export class BackgroundProcessManager {
       startedAt: entry.startedAt,
       endedAt: entry.endedAt,
       outputBytes: Buffer.byteLength(entry.output, "utf8"),
+      notifyOnExit: entry.notifyOnExit,
     };
+  }
+
+  private emitExitOnce(entry: ManagedBackgroundProcess): void {
+    if (entry.exitNotified) return;
+    entry.exitNotified = true;
+    const tailLimit = 4_000;
+    const outputTail =
+      entry.output.length > tailLimit ? entry.output.slice(-tailLimit) : entry.output;
+    this.emit({
+      type: "exited",
+      snapshot: this.toSnapshot(entry),
+      outputTail,
+      stoppedManually: entry.stoppedManually,
+      exitedDuringStart: !entry.startReturned,
+    });
   }
 
   async start(params: {
     command: string;
     cwd: string;
+    sessionId?: string;
     waitMs?: number;
+    notifyOnExit?: boolean;
     extraReadOnlyPaths?: string[];
   }): Promise<{ snapshot: BackgroundProcessSnapshot; initialOutput: string }> {
     const runningCount = [...this.processes.values()].filter((p) => p.status === "running").length;
@@ -204,6 +261,7 @@ export class BackgroundProcessManager {
 
     const entry: ManagedBackgroundProcess = {
       id,
+      sessionId: params.sessionId,
       command: params.command,
       cwd: params.cwd,
       child,
@@ -214,6 +272,10 @@ export class BackgroundProcessManager {
       output: "",
       readCursor: 0,
       droppedChars: 0,
+      notifyOnExit: params.notifyOnExit ?? true,
+      stoppedManually: false,
+      startReturned: false,
+      exitNotified: false,
       waiters: new Set(),
     };
 
@@ -238,6 +300,7 @@ export class BackgroundProcessManager {
       entry.exitSignal = signal;
       entry.endedAt = new Date().toISOString();
       this.notifyWaiters(entry);
+      this.emitExitOnce(entry);
     });
 
     child.on("error", (err) => {
@@ -246,9 +309,11 @@ export class BackgroundProcessManager {
       entry.exitCode = -1;
       entry.endedAt = new Date().toISOString();
       this.notifyWaiters(entry);
+      this.emitExitOnce(entry);
     });
 
     this.processes.set(id, entry);
+    this.emit({ type: "started", snapshot: this.toSnapshot(entry) });
 
     const waitMs = Math.min(5_000, Math.max(0, params.waitMs ?? 300));
     if (waitMs > 0) {
@@ -273,6 +338,7 @@ export class BackgroundProcessManager {
       });
     }
 
+    entry.startReturned = true;
     const initialOutput = entry.output;
     entry.readCursor = entry.droppedChars + entry.output.length;
 
@@ -347,6 +413,7 @@ export class BackgroundProcessManager {
     }
 
     if (entry.status === "running") {
+      entry.stoppedManually = true;
       await killProcessTree(entry.child, signal);
       await new Promise<void>((resolve) => {
         if (entry.status === "exited") {
@@ -376,8 +443,10 @@ export class BackgroundProcessManager {
     return this.toSnapshot(entry);
   }
 
-  list(): BackgroundProcessSnapshot[] {
-    return [...this.processes.values()].map((e) => this.toSnapshot(e));
+  list(sessionId?: string): BackgroundProcessSnapshot[] {
+    const all = [...this.processes.values()];
+    const filtered = sessionId ? all.filter((e) => !e.sessionId || e.sessionId === sessionId) : all;
+    return filtered.map((e) => this.toSnapshot(e));
   }
 
   async stopAll(): Promise<number> {
@@ -396,6 +465,12 @@ const StartBgParams = z.object({
     .max(5_000)
     .optional()
     .describe("Optional initial wait in ms to capture startup output (default: 300)"),
+  notifyOnExit: z
+    .boolean()
+    .optional()
+    .describe(
+      "Automatically notify you via callback when this process completes or fails (default: true). Set to false for long-lived daemons you do not need exit notifications for.",
+    ),
 });
 
 const OutputBgParams = z.object({
@@ -437,11 +512,29 @@ function formatSnapshotHeader(s: BackgroundProcessSnapshot): string {
   return `[${s.id}] status=${s.status}${exitPart} pid=${s.pid ?? "n/a"} cmd=${s.command}`;
 }
 
+export function formatBackgroundExitNotification(event: BackgroundProcessEvent): string {
+  const s = event.snapshot;
+  const succeeded = s.exitCode === 0 && !s.exitSignal;
+  const heading = succeeded ? "[Background Task Completed]" : "[Background Task Failed]";
+  const exitDetail = `exitCode=${s.exitCode ?? "null"}${s.exitSignal ? `, signal=${s.exitSignal}` : ""}`;
+
+  let durationLine = "";
+  if (s.startedAt && s.endedAt) {
+    const ms = Math.max(0, new Date(s.endedAt).getTime() - new Date(s.startedAt).getTime());
+    const sec = (ms / 1000).toFixed(ms < 10_000 ? 1 : 0);
+    durationLine = `\nDuration: ${sec}s`;
+  }
+
+  const tail = event.outputTail?.trimEnd() ?? "";
+  const outputSection = tail ? `\n\nRecent output:\n${tail}` : "\n\nRecent output: (no output)";
+  return `${heading}\nTask ID: ${s.id}\nCommand: ${s.command}\nStatus: exited (${exitDetail})${durationLine}${outputSection}\n\n(Use \`bash_bg_output\` with id="${s.id}" and fromStart=true if you need the full buffered log.)`;
+}
+
 export function createBackgroundProcessTools(manager: BackgroundProcessManager): ToolDefinition[] {
   const startTool: ToolDefinition<typeof StartBgParams> = {
     name: "bash_bg_start",
     description:
-      "Start a long-running shell command in the background (e.g. dev server, file watcher, build daemon) and return its task ID.",
+      "Start a shell command in the background (e.g. build, test run, dev server, file watcher) and return its task ID. By default (notifyOnExit: true), you will be automatically notified via callback when the process completes or fails — do NOT poll bash_bg_output in a loop to wait for completion.",
     category: "execute",
     parameters: StartBgParams,
     async execute(rawArgs, ctx) {
@@ -449,14 +542,20 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
       const { snapshot, initialOutput } = await manager.start({
         command: args.command,
         cwd: ctx.workspaceRoot,
+        sessionId: ctx.sessionId,
         waitMs: args.waitMs,
+        notifyOnExit: args.notifyOnExit,
         extraReadOnlyPaths: ctx.allowedExternalPaths,
       });
       const body = initialOutput.trimEnd();
+      const callbackHint =
+        snapshot.status === "running" && snapshot.notifyOnExit
+          ? "\n(running in background — you will be automatically notified when it completes or fails; no need to poll)"
+          : "";
       return {
         content: body
-          ? `${formatSnapshotHeader(snapshot)}\n\n${body}`
-          : `${formatSnapshotHeader(snapshot)}\n(no initial output yet)`,
+          ? `${formatSnapshotHeader(snapshot)}${callbackHint}\n\n${body}`
+          : `${formatSnapshotHeader(snapshot)}${callbackHint}\n(no initial output yet)`,
         isError: snapshot.status === "exited" && snapshot.exitCode !== 0,
       };
     },
@@ -465,7 +564,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
   const outputTool: ToolDefinition<typeof OutputBgParams> = {
     name: "bash_bg_output",
     description:
-      "Inspect status and read incremental or full buffered output of a background task.",
+      "Inspect status and read incremental or full buffered output of a background task on demand. Do NOT call this in a polling loop to wait for completion — background tasks with notifyOnExit=true automatically notify you when they finish or fail.",
     category: "read",
     parameters: OutputBgParams,
     async execute(rawArgs) {
@@ -519,8 +618,8 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     description: "List all managed background processes and their current status.",
     category: "read",
     parameters: ListBgParams,
-    async execute() {
-      const items = manager.list();
+    async execute(_rawArgs, ctx) {
+      const items = manager.list(ctx.sessionId);
       if (items.length === 0) {
         return { content: "No background processes." };
       }

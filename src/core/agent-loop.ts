@@ -98,7 +98,7 @@ export interface AgentLoopDependencies {
  */
 export class AgentLoop {
   private readonly steeringQueue: string[] = [];
-  private readonly followUpQueue: string[] = [];
+  private readonly followUpQueue: Array<{ text: string; metadata?: Record<string, unknown> }> = [];
   private running = false;
   private abortController: AbortController | null = null;
 
@@ -148,19 +148,23 @@ export class AgentLoop {
   /**
    * Queue a follow-up prompt to be executed by the Outer Loop once the current turn finishes.
    */
-  followUp(text: string): void {
+  followUp(text: string, metadata?: Record<string, unknown>): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.followUpQueue.push(trimmed);
+    this.followUpQueue.push({ text: trimmed, metadata });
   }
 
   abort(): void {
     this.abortController?.abort();
   }
 
-  async run(initialPrompt: string, images?: ImageContentBlock[]): Promise<void> {
+  async run(
+    initialPrompt: string,
+    images?: ImageContentBlock[],
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
     if (this.running) {
-      this.followUp(initialPrompt);
+      this.followUp(initialPrompt, metadata);
       return;
     }
 
@@ -182,12 +186,14 @@ export class AgentLoop {
     try {
       let nextUserText: string | undefined = initialPrompt;
       let nextImages: ImageContentBlock[] | undefined = images;
+      let nextMetadata: Record<string, unknown> | undefined = metadata;
 
       // === OUTER LOOP: drives turns and drains queued follow-up inputs ===
       while (nextUserText !== undefined && !signal.aborted) {
         totalTurns++;
-        const userMessage = createUserMessage(randomUUID(), nextUserText, undefined, nextImages);
+        const userMessage = createUserMessage(randomUUID(), nextUserText, nextMetadata, nextImages);
         nextImages = undefined;
+        nextMetadata = undefined;
         await this.deps.onPersistMessage(userMessage);
 
         eventBus.emit({
@@ -222,7 +228,9 @@ export class AgentLoop {
         }
 
         // Check Outer Loop follow-up queue
-        nextUserText = this.followUpQueue.shift();
+        const queued = this.followUpQueue.shift();
+        nextUserText = queued?.text;
+        nextMetadata = queued?.metadata;
       }
     } catch (err) {
       lastStopReason = signal.aborted ? "aborted" : "error";

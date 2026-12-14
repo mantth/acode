@@ -10,6 +10,7 @@ import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import type {
   AgentMessage,
+  BackgroundProcessSummary,
   CheckpointSummary,
   GitDiffResponse,
   GuiToolSummary,
@@ -27,11 +28,13 @@ import { parseSplitDiff } from "../utils/split-diff";
 import { computeSessionCacheStats } from "../utils/usage";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
+  ActivityIcon,
   ArrowLeftIcon,
   ArrowUpIcon,
   BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
   ColumnsIcon,
   CompressIcon,
@@ -49,6 +52,7 @@ import {
   PuzzleIcon,
   RefreshIcon,
   ShieldIcon,
+  StopIcon,
   TerminalIcon,
   TrashIcon,
   WrenchIcon,
@@ -99,6 +103,7 @@ interface InspectorProps {
   workspaceRoot: string;
   providerDisplayName: string;
   todos: TodoItem[];
+  backgroundProcesses?: BackgroundProcessSummary[];
   checkpoints: CheckpointSummary[];
   subagents: SessionRecord[];
   tools: GuiToolSummary[];
@@ -113,6 +118,7 @@ interface InspectorProps {
   isRunning: boolean;
   compacting: boolean;
   onCompact: () => void;
+  onStopBackgroundProcess?: (id: string) => Promise<void>;
   onUndoCheckpoint: (checkpointId?: string) => Promise<void>;
   onClearCheckpoints: (checkpointId?: string) => Promise<void>;
   onSwitchSession: (sessionId: string) => void;
@@ -129,6 +135,17 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}M`;
 }
 
+function formatElapsed(startedAt: string, endedAt: string | undefined, nowMs: number): string {
+  const startMs = Date.parse(startedAt);
+  if (!Number.isFinite(startMs)) return "";
+  const endMs = endedAt ? Date.parse(endedAt) : nowMs;
+  const sec = Math.max(0, Math.floor((endMs - startMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${min}m${rem > 0 ? `${rem}s` : ""}`;
+}
+
 export function Inspector({
   locale,
   messages,
@@ -137,6 +154,7 @@ export function Inspector({
   workspaceRoot,
   providerDisplayName,
   todos,
+  backgroundProcesses = [],
   checkpoints,
   subagents,
   tools,
@@ -151,6 +169,7 @@ export function Inspector({
   isRunning,
   compacting,
   onCompact,
+  onStopBackgroundProcess,
   onUndoCheckpoint,
   onClearCheckpoints,
   onSwitchSession,
@@ -168,6 +187,13 @@ export function Inspector({
   const [extPathInput, setExtPathInput] = useState("");
   const [extPathBusy, setExtPathBusy] = useState(false);
 
+  // Background tasks state
+  const [expandedBgId, setExpandedBgId] = useState<string | null>(null);
+  const [bgLogs, setBgLogs] = useState<Record<string, string>>({});
+  const [bgLogLoading, setBgLogLoading] = useState<string | null>(null);
+  const [stoppingBgId, setStoppingBgId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   // Files tab state
   const [fileTree, setFileTree] = useState<WorkspaceFileTreeResponse | null>(null);
   const [filePreview, setFilePreview] = useState<WorkspaceFileContentResponse | null>(null);
@@ -183,6 +209,56 @@ export function Inspector({
   // Terminal tab state (mounted lazily on first open and kept alive across tab switches)
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [undoingCheckpointId, setUndoingCheckpointId] = useState<string | null>(null);
+
+  const runningBgCount = useMemo(
+    () => backgroundProcesses.filter((p) => p.status === "running").length,
+    [backgroundProcesses],
+  );
+
+  const sortedBackgroundProcesses = useMemo(() => {
+    return [...backgroundProcesses].sort((a, b) => {
+      if (a.status !== b.status) return a.status === "running" ? -1 : 1;
+      return Date.parse(b.startedAt) - Date.parse(a.startedAt);
+    });
+  }, [backgroundProcesses]);
+
+  const loadBgOutput = useCallback(
+    async (id: string) => {
+      setBgLogLoading(id);
+      try {
+        const res = await guiApi.getBackgroundProcessOutput(id, session.sessionId);
+        setBgLogs((prev) => ({ ...prev, [id]: res.output }));
+      } catch {
+        // ignore if process was pruned
+      } finally {
+        setBgLogLoading((prev) => (prev === id ? null : prev));
+      }
+    },
+    [session.sessionId],
+  );
+
+  useEffect(() => {
+    if (runningBgCount === 0) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [runningBgCount]);
+
+  useEffect(() => {
+    if (!expandedBgId) return;
+    const proc = backgroundProcesses.find((p) => p.id === expandedBgId);
+    if (!proc) {
+      setExpandedBgId(null);
+      return;
+    }
+    void loadBgOutput(expandedBgId);
+    if (proc.status !== "running") return;
+    const timer = window.setInterval(() => {
+      void loadBgOutput(expandedBgId);
+    }, 2_000);
+    return () => window.clearInterval(timer);
+  }, [expandedBgId, backgroundProcesses, loadBgOutput]);
 
   const cacheSummary = useMemo(
     () => computeSessionCacheStats(conversationMessages),
@@ -434,13 +510,14 @@ export function Inspector({
             aria-selected={tab === "overview"}
             title={t.tabOverview}
             aria-label={t.tabOverview}
-            className={`segmented-tab-btn${tab === "overview" ? " active" : ""}`}
+            className={`segmented-tab-btn${runningBgCount > 0 ? " plugin-tab-btn" : ""}${tab === "overview" ? " active" : ""}`}
             onClick={() => {
               setPluginMenuOpen(false);
               setTab("overview");
             }}
           >
             <LayersIcon size={14} />
+            {runningBgCount > 0 && <span className="plugin-tab-badge">{runningBgCount}</span>}
           </button>
           <button
             type="button"
@@ -822,6 +899,109 @@ export function Inspector({
                   ))}
                 </ul>
               </>
+            )}
+          </div>
+
+          <div className="inspector-section">
+            <div className="inspector-heading">
+              <span className="worktree-heading-label">
+                <ActivityIcon size={13} />
+                <span>{t.backgroundTasks(runningBgCount, backgroundProcesses.length)}</span>
+              </span>
+              {runningBgCount > 0 && <span className="bg-running-dot" aria-hidden="true" />}
+            </div>
+            {sortedBackgroundProcesses.length === 0 ? (
+              <div className="sidebar-card-desc">{t.noBackgroundTasks}</div>
+            ) : (
+              <ul className="bg-task-list">
+                {sortedBackgroundProcesses.map((proc) => {
+                  const isProcRunning = proc.status === "running";
+                  const succeeded = !isProcRunning && proc.exitCode === 0 && !proc.exitSignal;
+                  const isExpanded = expandedBgId === proc.id;
+                  const elapsed = formatElapsed(proc.startedAt, proc.endedAt, nowMs);
+                  return (
+                    <li
+                      key={proc.id}
+                      className={`bg-task-item${isProcRunning ? " is-running" : succeeded ? " is-done" : " is-failed"}`}
+                    >
+                      <div className="bg-task-row">
+                        <button
+                          type="button"
+                          className="bg-task-toggle"
+                          title={t.bgLogsToggleTitle}
+                          aria-expanded={isExpanded}
+                          onClick={() => setExpandedBgId(isExpanded ? null : proc.id)}
+                        >
+                          {isExpanded ? (
+                            <ChevronDownIcon size={12} />
+                          ) : (
+                            <ChevronRightIcon size={12} />
+                          )}
+                          <span className="bg-task-cmd mono" title={proc.command}>
+                            {proc.command}
+                          </span>
+                        </button>
+                        <div className="bg-task-actions">
+                          <span
+                            className={`pill ${isProcRunning ? "accent" : succeeded ? "success" : "danger"}`}
+                          >
+                            {isProcRunning
+                              ? t.bgStatusRunning
+                              : succeeded
+                                ? t.bgStatusCompleted
+                                : t.bgStatusFailed(proc.exitCode, proc.exitSignal)}
+                          </span>
+                          {isProcRunning && onStopBackgroundProcess && (
+                            <button
+                              type="button"
+                              className="icon-btn compact-icon-btn bg-task-stop-btn"
+                              title={t.bgStopTitle}
+                              aria-label={t.bgStopTitle}
+                              disabled={stoppingBgId === proc.id}
+                              onClick={() => {
+                                setStoppingBgId(proc.id);
+                                void onStopBackgroundProcess(proc.id).finally(() =>
+                                  setStoppingBgId((prev) => (prev === proc.id ? null : prev)),
+                                );
+                              }}
+                            >
+                              <StopIcon size={11} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="bg-task-meta mono">
+                        <span>{proc.id}</span>
+                        {proc.pid ? <span>pid {proc.pid}</span> : null}
+                        {elapsed ? <span>{elapsed}</span> : null}
+                        {proc.outputBytes > 0 ? (
+                          <span>{formatFileSize(proc.outputBytes)}</span>
+                        ) : null}
+                      </div>
+                      {isExpanded && (
+                        <div className="bg-task-log-wrap">
+                          <div className="bg-task-log-toolbar">
+                            <span className="mono">{proc.cwd}</span>
+                            <button
+                              type="button"
+                              className="icon-btn compact-icon-btn"
+                              title={t.bgLogsRefreshTitle}
+                              aria-label={t.bgLogsRefreshTitle}
+                              disabled={bgLogLoading === proc.id}
+                              onClick={() => void loadBgOutput(proc.id)}
+                            >
+                              <RefreshIcon size={11} />
+                            </button>
+                          </div>
+                          <pre className="bg-task-log mono">
+                            {bgLogs[proc.id]?.trimEnd() || t.bgNoOutput}
+                          </pre>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
 

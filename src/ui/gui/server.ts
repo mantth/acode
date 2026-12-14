@@ -40,6 +40,7 @@ import { SessionRuntime } from "../../core/session-runtime.js";
 import {
   type AgentEvent,
   type AgentMessage,
+  type BackgroundProcessSummary,
   type ImageContentBlock,
   normalizePermissionMode,
   PERMISSION_MODES,
@@ -185,6 +186,7 @@ export interface GuiStateSnapshot {
   mcpServers: MCPServerStatus[];
   tools: GuiToolSummary[];
   todos: TodoItem[];
+  backgroundProcesses: BackgroundProcessSummary[];
   checkpoints: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
   pendingQuestions: PendingQuestionItem[];
@@ -1603,6 +1605,7 @@ export class GuiServer {
         mcpServers: [],
         tools: [],
         todos: [],
+        backgroundProcesses: [],
         checkpoints: [],
         pendingApprovals: [],
         pendingQuestions: [],
@@ -1693,6 +1696,7 @@ export class GuiServer {
       mcpServers: controller.listMcpServers(),
       tools,
       todos: controller.getTodos(),
+      backgroundProcesses: controller.listBackgroundProcesses?.() ?? [],
       checkpoints: controller.listCheckpoints(),
       pendingApprovals: [...this.pendingApprovals.values()].map((e) => e.item),
       pendingQuestions: [...this.pendingQuestions.values()].map((e) => e.item),
@@ -3581,6 +3585,49 @@ export class GuiServer {
         ok: true,
         checkpoints: slot.controller.listCheckpoints(),
       });
+      return;
+    }
+
+    if (pathname === "/api/background-processes/output" && method === "GET") {
+      const id = url.searchParams.get("id")?.trim();
+      if (!id) {
+        throw new HttpError(400, "Missing background process id");
+      }
+      const sessionId = url.searchParams.get("sessionId")?.trim() || undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      if (!slot.controller.readBackgroundProcessOutput) {
+        throw new HttpError(400, "Background process inspection is not supported");
+      }
+      try {
+        const result = await slot.controller.readBackgroundProcessOutput(id, { fromStart: true });
+        sendJson(res, 200, result);
+      } catch (err) {
+        throw new HttpError(404, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    if (pathname === "/api/background-processes/stop" && method === "POST") {
+      const body = await readJsonBody(req);
+      const id = typeof body.id === "string" ? body.id.trim() : "";
+      if (!id) {
+        throw new HttpError(400, "Missing background process id");
+      }
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
+      const slot = await this.resolveTargetSlot(sessionId);
+      if (!slot.controller.stopBackgroundProcess) {
+        throw new HttpError(400, "Background process stop is not supported");
+      }
+      try {
+        const snapshot = await slot.controller.stopBackgroundProcess(id);
+        sendJson(res, 200, {
+          ok: true,
+          snapshot,
+          backgroundProcesses: slot.controller.listBackgroundProcesses?.() ?? [],
+        });
+      } catch (err) {
+        throw new HttpError(404, err instanceof Error ? err.message : String(err));
+      }
       return;
     }
 

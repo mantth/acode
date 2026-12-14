@@ -194,6 +194,9 @@ export interface GuiMessages {
     questionSkip: string;
     steerPendingBadge: string;
     steerAppliedBadge: string;
+    bgCallbackCompleted: (taskId: string) => string;
+    bgCallbackFailed: (taskId: string, code: number | null, signal: string | null) => string;
+    bgCallbackToggleTitle: string;
     steerPendingHint: string;
     questionHintFreeform: string;
     questionHintOptions: string;
@@ -250,6 +253,15 @@ export interface GuiMessages {
     backToParent: string;
     tasks: (done: number, total: number) => string;
     noTasks: string;
+    backgroundTasks: (running: number, total: number) => string;
+    noBackgroundTasks: string;
+    bgStatusRunning: string;
+    bgStatusCompleted: string;
+    bgStatusFailed: (code: number | null, signal: string | null) => string;
+    bgStopTitle: string;
+    bgLogsToggleTitle: string;
+    bgLogsRefreshTitle: string;
+    bgNoOutput: string;
     subAgents: (n: number) => string;
     noSubAgents: string;
     tools: (n: number) => string;
@@ -585,6 +597,12 @@ const EN_MESSAGES: GuiMessages = {
     questionSkip: "Skip",
     steerPendingBadge: "Steer · Queued",
     steerAppliedBadge: "Steer · Applied",
+    bgCallbackCompleted: (taskId) => `Background task ${taskId} completed`,
+    bgCallbackFailed: (taskId, code, signal) =>
+      signal
+        ? `Background task ${taskId} failed (${signal})`
+        : `Background task ${taskId} failed (exit ${code ?? "?"})`,
+    bgCallbackToggleTitle: "Click to expand or collapse callback details",
     steerPendingHint: "Waiting for current step to finish",
     questionHintFreeform: "Pick an option or type your own answer",
     questionHintOptions: "Pick one of the options to continue",
@@ -653,6 +671,18 @@ const EN_MESSAGES: GuiMessages = {
     backToParent: "Back to Parent Session",
     tasks: (done, total) => `Tasks (${done}/${total})`,
     noTasks: "No active tasks yet.",
+    backgroundTasks: (running, total) =>
+      running > 0
+        ? `Background Tasks (${running} running / ${total})`
+        : `Background Tasks (${total})`,
+    noBackgroundTasks: "No background tasks in this session.",
+    bgStatusRunning: "running",
+    bgStatusCompleted: "done",
+    bgStatusFailed: (code, signal) => (signal ? `failed (${signal})` : `failed (${code ?? "?"})`),
+    bgStopTitle: "Stop background task",
+    bgLogsToggleTitle: "Toggle task output",
+    bgLogsRefreshTitle: "Refresh output",
+    bgNoOutput: "(no output yet)",
     subAgents: (n) => `Sub-Agents (${n})`,
     noSubAgents: "No child sub-agents in this session yet.",
     tools: (n) => `Tools (${n})`,
@@ -991,6 +1021,12 @@ const ZH_MESSAGES: GuiMessages = {
     questionSkip: "跳过",
     steerPendingBadge: "纠偏 · 待生效",
     steerAppliedBadge: "纠偏 · 已生效",
+    bgCallbackCompleted: (taskId) => `后台任务 ${taskId} 已完成`,
+    bgCallbackFailed: (taskId, code, signal) =>
+      signal
+        ? `后台任务 ${taskId} 已失败 (${signal})`
+        : `后台任务 ${taskId} 已失败 (退出码 ${code ?? "?"})`,
+    bgCallbackToggleTitle: "点击展开或收起回调详情",
     steerPendingHint: "等待当前步骤完成后生效",
     questionHintFreeform: "选择推荐选项，或直接输入回答",
     questionHintOptions: "选择一个选项以继续",
@@ -1059,6 +1095,16 @@ const ZH_MESSAGES: GuiMessages = {
     backToParent: "返回父会话",
     tasks: (done, total) => `任务 (${done}/${total})`,
     noTasks: "当前会话暂无任务清单。",
+    backgroundTasks: (running, total) =>
+      running > 0 ? `后台任务 (${running} 运行中 / ${total})` : `后台任务 (${total})`,
+    noBackgroundTasks: "当前会话暂无后台任务。",
+    bgStatusRunning: "运行中",
+    bgStatusCompleted: "已完成",
+    bgStatusFailed: (code, signal) => (signal ? `已失败 (${signal})` : `已失败 (${code ?? "?"})`),
+    bgStopTitle: "停止后台任务",
+    bgLogsToggleTitle: "展开/收起输出日志",
+    bgLogsRefreshTitle: "刷新日志",
+    bgNoOutput: "(暂无输出)",
     subAgents: (n) => `子智能体 (${n})`,
     noSubAgents: "当前会话尚未派生子智能体。",
     tools: (n) => `工具 (${n})`,
@@ -1090,8 +1136,7 @@ const ZH_MESSAGES: GuiMessages = {
     worktreeMergedNotice: (branch, target) => `已将「${branch}」合并到「${target}」。`,
     externalWhitelistHeading: (n) => `临时外部访问 (${n})`,
     externalWhitelistPlaceholder: "/path/to/external/dir 或 ~/file",
-    externalWhitelistAddTitle:
-      "允许内置文件工具读写；shell 仍为只读。重启后失效。",
+    externalWhitelistAddTitle: "允许内置文件工具读写；shell 仍为只读。重启后失效。",
     externalWhitelistRemoveTitle: "撤销临时访问权限",
     externalWhitelistEmpty: "暂无临时外部路径。此项仅存于内存，重启后失效。",
     externalWhitelistScopeHint:

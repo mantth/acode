@@ -87,6 +87,21 @@ export interface TodoItem {
   subSessionId?: string;
 }
 
+export interface BackgroundProcessSummary {
+  id: string;
+  sessionId?: string;
+  command: string;
+  cwd: string;
+  pid?: number;
+  status: "running" | "exited";
+  exitCode: number | null;
+  exitSignal: string | null;
+  startedAt: string;
+  endedAt?: string;
+  outputBytes: number;
+  notifyOnExit: boolean;
+}
+
 export interface AgentMessage {
   id: string;
   role: MessageRole;
@@ -430,6 +445,12 @@ export type AgentEvent =
       type: "todo_updated";
       sessionId: string;
       items: TodoItem[];
+      timestamp: string;
+    }
+  | {
+      type: "background_processes_updated";
+      sessionId: string;
+      processes: BackgroundProcessSummary[];
       timestamp: string;
     }
   | {

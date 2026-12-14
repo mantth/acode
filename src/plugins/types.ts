@@ -310,6 +310,20 @@ export interface AgentController {
   getTodos(): TodoItem[];
   runTodosInParallel?(options?: RunTodosParallelOptions): Promise<TodoParallelRunItemResult[]>;
 
+  /** Managed background shell processes */
+  listBackgroundProcesses?(): import("../tools/background-process.js").BackgroundProcessSnapshot[];
+  stopBackgroundProcess?(
+    id: string,
+  ): Promise<import("../tools/background-process.js").BackgroundProcessSnapshot>;
+  readBackgroundProcessOutput?(
+    id: string,
+    options?: { fromStart?: boolean; maxChars?: number },
+  ): Promise<{
+    snapshot: import("../tools/background-process.js").BackgroundProcessSnapshot;
+    output: string;
+    truncated: boolean;
+  }>;
+
   /** Commands, tools & MCP introspection */
   listCommands(): SlashCommand[];
   runCommand(rawLine: string, print: (msg: string) => void): Promise<boolean>;

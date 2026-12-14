@@ -465,7 +465,11 @@ export function MessageList({
   const userTurns = useMemo(() => {
     const turns: Array<{ id: string; index: number; preview: string }> = [];
     for (const seg of segments) {
-      if (seg.kind === "message" && seg.msg.role === "user") {
+      if (
+        seg.kind === "message" &&
+        seg.msg.role === "user" &&
+        seg.msg.metadata?.kind !== "background_task_callback"
+      ) {
         const rawText = seg.msg.content
           .filter((b) => b.type === "text")
           .map((b) => b.text)
@@ -484,6 +488,7 @@ export function MessageList({
   }, [segments]);
 
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [expandedBgCallbacks, setExpandedBgCallbacks] = useState<Record<string, boolean>>({});
 
   const isEmpty =
     visibleMessages.length === 0 &&
@@ -776,8 +781,62 @@ export function MessageList({
                   .filter((b) => b.type === "text")
                   .map((b) => b.text)
                   .join("");
-                const images = msg.content.filter((b) => b.type === "image");
                 const timeLabel = formatMsgTime(msg.createdAt, t.msgTimestamp);
+
+                if (msg.metadata?.kind === "background_task_callback") {
+                  const taskId = String(msg.metadata.taskId ?? "");
+                  const command =
+                    typeof msg.metadata.command === "string" ? msg.metadata.command : "";
+                  const succeeded = Boolean(msg.metadata.succeeded);
+                  const exitCode =
+                    typeof msg.metadata.exitCode === "number" ? msg.metadata.exitCode : null;
+                  const exitSignal =
+                    typeof msg.metadata.exitSignal === "string" ? msg.metadata.exitSignal : null;
+                  const isExpanded = Boolean(expandedBgCallbacks[msg.id]);
+                  const summaryLabel = succeeded
+                    ? t.bgCallbackCompleted(taskId)
+                    : t.bgCallbackFailed(taskId, exitCode, exitSignal);
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`bg-callback-bar${succeeded ? " is-done" : " is-failed"}`}
+                    >
+                      <button
+                        type="button"
+                        className="bg-callback-trigger"
+                        title={t.bgCallbackToggleTitle}
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedBgCallbacks((prev) => ({
+                            ...prev,
+                            [msg.id]: !prev[msg.id],
+                          }))
+                        }
+                      >
+                        <span className="bg-callback-icon" aria-hidden="true">
+                          {succeeded ? <CheckIcon size={12} /> : <CloseIcon size={12} />}
+                        </span>
+                        <span className="bg-callback-label">{summaryLabel}</span>
+                        {command && (
+                          <span className="bg-callback-cmd mono" title={command}>
+                            {command}
+                          </span>
+                        )}
+                        <span className="bg-callback-time">{timeLabel}</span>
+                        <span className="bg-callback-chevron" aria-hidden="true">
+                          {isExpanded ? (
+                            <ChevronDownIcon size={12} />
+                          ) : (
+                            <ChevronRightIcon size={12} />
+                          )}
+                        </span>
+                      </button>
+                      {isExpanded && text && <pre className="bg-callback-detail mono">{text}</pre>}
+                    </div>
+                  );
+                }
+
+                const images = msg.content.filter((b) => b.type === "image");
                 const isSteer = Boolean(msg.metadata?.steering);
                 return (
                   <div key={msg.id} data-turn-id={msg.id} className="msg-user-row">

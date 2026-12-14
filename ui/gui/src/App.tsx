@@ -663,6 +663,14 @@ export function App() {
           );
           break;
 
+        case "background_processes_updated":
+          setSnapshot((prev) =>
+            prev?.session?.sessionId === sid
+              ? { ...prev, backgroundProcesses: event.processes }
+              : prev,
+          );
+          break;
+
         case "agent_end":
           draftBuffers.delete(sid);
           dirtyDraftSessions.delete(sid);
@@ -1670,6 +1678,7 @@ export function App() {
               workspaceRoot={snapshot.workspaceRoot}
               providerDisplayName={snapshot.providerDisplayName}
               todos={snapshot.todos ?? []}
+              backgroundProcesses={snapshot.backgroundProcesses ?? []}
               checkpoints={snapshot.checkpoints ?? []}
               subagents={snapshot.subagents}
               tools={snapshot.tools}
@@ -1684,6 +1693,16 @@ export function App() {
               isRunning={activeIsRunning}
               compacting={compacting}
               onCompact={() => void handleCompact()}
+              onStopBackgroundProcess={async (id) => {
+                try {
+                  const res = await guiApi.stopBackgroundProcess(id, snapshot.session?.sessionId);
+                  setSnapshot((prev) =>
+                    prev ? { ...prev, backgroundProcesses: res.backgroundProcesses } : prev,
+                  );
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
+              }}
               onUndoCheckpoint={async (checkpointId) => {
                 try {
                   await guiApi.undoCheckpoint(checkpointId, snapshot.session?.sessionId);

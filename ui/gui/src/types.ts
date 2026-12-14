@@ -87,6 +87,21 @@ export interface CheckpointSummary {
   files: string[];
 }
 
+export interface BackgroundProcessSummary {
+  id: string;
+  sessionId?: string;
+  command: string;
+  cwd: string;
+  pid?: number;
+  status: "running" | "exited";
+  exitCode: number | null;
+  exitSignal: string | null;
+  startedAt: string;
+  endedAt?: string;
+  outputBytes: number;
+  notifyOnExit: boolean;
+}
+
 export interface AgentMessage {
   id: string;
   role: "system" | "user" | "assistant" | "tool";
@@ -358,6 +373,7 @@ export interface GuiStateSnapshot {
   mcpServers: MCPServerStatus[];
   tools: GuiToolSummary[];
   todos: TodoItem[];
+  backgroundProcesses?: BackgroundProcessSummary[];
   checkpoints?: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
   pendingQuestions?: PendingQuestionItem[];
@@ -573,6 +589,12 @@ export type AgentEvent =
       timestamp: string;
     }
   | { type: "todo_updated"; sessionId: string; items: TodoItem[]; timestamp: string }
+  | {
+      type: "background_processes_updated";
+      sessionId: string;
+      processes: BackgroundProcessSummary[];
+      timestamp: string;
+    }
   | {
       type: "progress_checkpoint";
       sessionId: string;

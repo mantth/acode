@@ -33,6 +33,10 @@ import type {
   SqliteStore,
   WorkspaceRecord,
 } from "../storage/sqlite-store.js";
+import {
+  type BackgroundProcessSnapshot,
+  formatBackgroundExitNotification,
+} from "../tools/background-process.js";
 import { ToolRegistry } from "../tools/registry.js";
 import {
   createTodoParallelRunnerTool,
@@ -126,6 +130,7 @@ export class SessionRuntime implements AgentController {
   private activeLoop: AgentLoop;
   private lastObservedInputTokens?: number;
   private readonly unsubscribeTodos: () => void;
+  private readonly unsubscribeBackgroundProcesses: () => void;
   private readonly unsubscribeMcp: () => void;
   private readonly unsubscribePluginNotifications: () => void;
   private disposed = false;
@@ -203,6 +208,46 @@ export class SessionRuntime implements AgentController {
           items,
           timestamp: new Date().toISOString(),
         });
+      }
+    });
+
+    this.unsubscribeBackgroundProcesses = container.backgroundProcesses.subscribe((event) => {
+      if (this.disposed) return;
+      const activeSid = this.activeSession.sessionId;
+      if (event.snapshot.sessionId && event.snapshot.sessionId !== activeSid) return;
+
+      this.eventBus.emit({
+        type: "background_processes_updated",
+        sessionId: activeSid,
+        processes: this.listBackgroundProcesses(),
+        timestamp: new Date().toISOString(),
+      });
+
+      if (
+        event.type === "exited" &&
+        event.snapshot.notifyOnExit &&
+        !event.stoppedManually &&
+        !event.exitedDuringStart
+      ) {
+        const notification = formatBackgroundExitNotification(event);
+        const succeeded = event.snapshot.exitCode === 0 && !event.snapshot.exitSignal;
+        const callbackMeta: Record<string, unknown> = {
+          kind: "background_task_callback",
+          taskId: event.snapshot.id,
+          command: event.snapshot.command,
+          succeeded,
+          exitCode: event.snapshot.exitCode,
+          exitSignal: event.snapshot.exitSignal,
+          startedAt: event.snapshot.startedAt,
+          endedAt: event.snapshot.endedAt,
+        };
+        if (this.isRunning()) {
+          this.followUp(notification, callbackMeta);
+        } else {
+          void this.prompt(notification, undefined, callbackMeta).catch(() => {
+            // Errors during callback turns are already surfaced via eventBus
+          });
+        }
       }
     });
 
@@ -315,11 +360,15 @@ export class SessionRuntime implements AgentController {
     return this.activeLoop.isRunning();
   }
 
-  async prompt(text: string, images?: ImageContentBlock[]): Promise<void> {
+  async prompt(
+    text: string,
+    images?: ImageContentBlock[],
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
     const sid = this.activeSession.sessionId;
     this.checkpoints.beginTurn(sid, text);
     try {
-      await this.activeLoop.run(text, images);
+      await this.activeLoop.run(text, images, metadata);
     } finally {
       this.checkpoints.endTurn(sid);
       this.activeSession = this.getSessionInfo();
@@ -331,8 +380,8 @@ export class SessionRuntime implements AgentController {
     this.activeLoop.steer(text);
   }
 
-  followUp(text: string): void {
-    this.activeLoop.followUp(text);
+  followUp(text: string, metadata?: Record<string, unknown>): void {
+    this.activeLoop.followUp(text, metadata);
   }
 
   abort(): void {
@@ -668,6 +717,21 @@ export class SessionRuntime implements AgentController {
     return this.container.todos.get(this.activeSession.sessionId);
   }
 
+  listBackgroundProcesses(): BackgroundProcessSnapshot[] {
+    return this.container.backgroundProcesses.list(this.activeSession.sessionId);
+  }
+
+  async stopBackgroundProcess(id: string): Promise<BackgroundProcessSnapshot> {
+    return await this.container.backgroundProcesses.stop(id);
+  }
+
+  async readBackgroundProcessOutput(
+    id: string,
+    options?: { fromStart?: boolean; maxChars?: number },
+  ): Promise<{ snapshot: BackgroundProcessSnapshot; output: string; truncated: boolean }> {
+    return await this.container.backgroundProcesses.readOutput(id, options);
+  }
+
   async runTodosInParallel(
     options: RunTodosParallelOptions = {},
   ): Promise<TodoParallelRunItemResult[]> {
@@ -880,6 +944,7 @@ export class SessionRuntime implements AgentController {
       workspaceId: this.workspace.workspaceId,
     });
     this.unsubscribeTodos();
+    this.unsubscribeBackgroundProcesses();
     this.unsubscribeMcp();
     this.unsubscribePluginNotifications();
     this.traceSink?.close();

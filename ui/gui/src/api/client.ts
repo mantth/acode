@@ -514,6 +514,35 @@ export const guiApi = {
     });
   },
 
+  getBackgroundProcessOutput(
+    id: string,
+    sessionId?: string,
+  ): Promise<{
+    snapshot: import("../types").BackgroundProcessSummary;
+    output: string;
+    truncated: boolean;
+  }> {
+    const params = new URLSearchParams({ id });
+    if (sessionId) params.set("sessionId", sessionId);
+    return apiFetch(`/api/background-processes/output?${params.toString()}`);
+  },
+
+  stopBackgroundProcess(
+    id: string,
+    sessionId?: string,
+  ): Promise<{
+    ok: boolean;
+    snapshot: import("../types").BackgroundProcessSummary;
+    backgroundProcesses: import("../types").BackgroundProcessSummary[];
+  }> {
+    const payload: Record<string, unknown> = { id };
+    if (sessionId) payload.sessionId = sessionId;
+    return apiFetch("/api/background-processes/stop", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
   listModels(options?: {
     provider?: string;
     remote?: boolean;
