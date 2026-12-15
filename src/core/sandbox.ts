@@ -449,6 +449,15 @@ function isWindowsDriveRoot(winPath: string): boolean {
   return /^[a-zA-Z]:\\?$/.test(winPath.replace(/\//g, "\\").trim());
 }
 
+function normalizeWindowsDriveLetter(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .trim()
+    .replace(/[:\\/]+$/g, "")
+    .toUpperCase();
+  return /^[A-Z]$/.test(cleaned) ? cleaned : undefined;
+}
+
 /**
  * Maps a non-root Windows workspace (e.g. `F:\dev`) to a temporary unused virtual drive
  * (`Z:\`, `Y:\`, ...) via `subst` so tools like Node.js / git / tsc treat the workspace
@@ -457,6 +466,7 @@ function isWindowsDriveRoot(winPath: string): boolean {
 export function acquireMxcVirtualDrive(
   workspaceRoot: string,
   probe: SandboxProbeEnv = {},
+  preferredDriveLetter?: string,
 ): { driveLetter: string; driveRoot: string; cleanup: () => void } | null {
   if ((probe.platform ?? process.platform) !== "win32") return null;
   const normalizedTarget = toMxcPath(workspaceRoot).replace(/\\+$/, "");
@@ -469,7 +479,12 @@ export function acquireMxcVirtualDrive(
   const unsubstDrive = probe.unsubstDrive ?? defaultUnsubstDrive;
   const useDefaultCleanup = !probe.unsubstDrive;
 
-  for (const letter of VIRTUAL_DRIVE_CANDIDATES) {
+  const preferred = normalizeWindowsDriveLetter(preferredDriveLetter);
+  const candidates = preferred
+    ? [preferred, ...VIRTUAL_DRIVE_CANDIDATES.filter((letter) => letter !== preferred)]
+    : VIRTUAL_DRIVE_CANDIDATES;
+
+  for (const letter of candidates) {
     if (activeSubstDrives.has(letter)) continue;
     const driveRoot = `${letter}:\\`;
     if (fileExists(driveRoot)) continue;
@@ -1314,7 +1329,9 @@ export function wrapCommandWithSandbox(
       throw new Error("MXC sandbox selected but wxc-exec.exe could not be located.");
     }
     const virtualDrive =
-      config?.mxcVirtualDrive !== false ? acquireMxcVirtualDrive(absWorkspace, probe) : null;
+      config?.mxcVirtualDrive !== false
+        ? acquireMxcVirtualDrive(absWorkspace, probe, config?.mxcVirtualDriveLetter)
+        : null;
     const effectiveCwd = virtualDrive?.driveRoot ?? absWorkspace;
     const policy = buildMxcPolicy({
       command,

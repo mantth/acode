@@ -344,9 +344,9 @@ export function Composer({
     }
   };
 
-  // Ensure current provider/model is always selectable in dropdown
+  // Only show models belonging to the active provider, ensuring current model is always selectable
   const currentValue = `${provider}::${model}`;
-  const modelOptions = [...models];
+  const modelOptions = models.filter((m) => m.provider === provider);
   if (!modelOptions.some((m) => m.provider === provider && m.id === model)) {
     modelOptions.unshift({
       provider,

@@ -511,17 +511,70 @@ describe("MXC optional-install discovery", () => {
       expect(acquireMxcVirtualDrive("/home/user/dev", { platform: "linux" })).toBeNull();
     });
 
+    it("honors mxcVirtualDriveLetter preference and falls back when occupied or set to auto", () => {
+      const mounted: string[] = [];
+      const drive = acquireMxcVirtualDrive(
+        "F:\\dev",
+        {
+          platform: "win32",
+          fileExists: () => false,
+          substDrive: (letter) => {
+            mounted.push(letter);
+            return true;
+          },
+          unsubstDrive: () => {},
+        },
+        "x:",
+      );
+      expect(drive?.driveLetter).toBe("X");
+      expect(drive?.driveRoot).toBe("X:\\");
+      expect(mounted).toEqual(["X"]);
+      drive?.cleanup();
+
+      // Occupied preferred letter falls back to first free candidate (Z)
+      const fallback = acquireMxcVirtualDrive(
+        "F:\\dev",
+        {
+          platform: "win32",
+          fileExists: (p) => p === "X:\\",
+          substDrive: () => true,
+          unsubstDrive: () => {},
+        },
+        "X",
+      );
+      expect(fallback?.driveLetter).toBe("Z");
+      fallback?.cleanup();
+
+      // "auto" uses default candidate order (Z)
+      const autoDrive = acquireMxcVirtualDrive(
+        "F:\\dev",
+        {
+          platform: "win32",
+          fileExists: () => false,
+          substDrive: () => true,
+          unsubstDrive: () => {},
+        },
+        "auto",
+      );
+      expect(autoDrive?.driveLetter).toBe("Z");
+      autoDrive?.cleanup();
+    });
+
     it("detects MXC drive-root and DLL-init blocks while ignoring normal command failures", () => {
       expect(
-        detectMxcSandboxBlock("Error: EPERM: operation not permitted, scandir 'F:\\'", 1, "F:\\dev"),
+        detectMxcSandboxBlock(
+          "Error: EPERM: operation not permitted, scandir 'F:\\'",
+          1,
+          "F:\\dev",
+        ),
       ).toMatchObject({ blocked: true });
-      expect(
-        detectMxcSandboxBlock("Access is denied: F:\\", 1, "F:\\dev"),
-      ).toMatchObject({ blocked: true });
+      expect(detectMxcSandboxBlock("Access is denied: F:\\", 1, "F:\\dev")).toMatchObject({
+        blocked: true,
+      });
       expect(detectMxcSandboxBlock("", -1073741502, "F:\\dev")).toMatchObject({ blocked: true });
-      expect(
-        detectMxcSandboxBlock("AssertionError: expected 1 to be 2", 1, "F:\\dev"),
-      ).toEqual({ blocked: false });
+      expect(detectMxcSandboxBlock("AssertionError: expected 1 to be 2", 1, "F:\\dev")).toEqual({
+        blocked: false,
+      });
       expect(detectMxcSandboxBlock("EPERM: F:\\", 0, "F:\\dev")).toEqual({ blocked: false });
     });
   });

@@ -1320,39 +1320,16 @@ export class GuiServer {
     const info = controller.getSessionInfo();
     const activeProvider = info.provider;
     const allowRemoteFetch = options.allowRemoteFetch !== false;
+    const targetProvider = options.provider ?? activeProvider;
 
-    if (options.provider) {
-      return await this.listGuiModelsForProvider(
-        controller,
-        info.workspaceId,
-        options.provider,
-        Boolean(options.fetchRemote),
-        options.provider === activeProvider,
-        allowRemoteFetch,
-      );
-    }
-
-    const targetProviders: string[] = [activeProvider];
-    for (const [name, cfg] of Object.entries(controller.config.providers)) {
-      if (name !== activeProvider && cfg.modelsConfigured) {
-        targetProviders.push(name);
-      }
-    }
-
-    const results: ListedModel[] = [];
-    for (const name of targetProviders) {
-      const isActive = name === activeProvider;
-      const items = await this.listGuiModelsForProvider(
-        controller,
-        info.workspaceId,
-        name,
-        isActive && Boolean(options.fetchRemote),
-        isActive,
-        allowRemoteFetch,
-      );
-      results.push(...items);
-    }
-    return results;
+    return await this.listGuiModelsForProvider(
+      controller,
+      info.workspaceId,
+      targetProvider,
+      Boolean(options.fetchRemote),
+      targetProvider === activeProvider,
+      allowRemoteFetch,
+    );
   }
 
   private listAvailableWorkspaces(): WorkspaceRecord[] {

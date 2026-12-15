@@ -254,6 +254,8 @@ export const SandboxConfigSchema = z.object({
   mxcAllowPathReadOnly: z.boolean().default(true),
   /** Map non-root Windows workspaces (e.g. F:\dev) to a temporary subst virtual drive inside MXC so node/git stop at the drive root (default: true) */
   mxcVirtualDrive: z.boolean().default(true),
+  /** Preferred drive letter (e.g. "Z") for Windows MXC virtual drive mapping; empty/omitted auto-picks an unused drive (Z..M) */
+  mxcVirtualDriveLetter: z.string().optional(),
   /** Automatically detect MXC containment/drive-root blocks and temporarily downgrade the command to host shell with a visible warning (default: false) */
   mxcAutoFallback: z.boolean().default(false),
   /** OS-level CPU, memory, PID, file size, FD, and tmpfs limits */

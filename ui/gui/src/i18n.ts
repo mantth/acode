@@ -516,7 +516,7 @@ const EN_MESSAGES: GuiMessages = {
     toolFullArtifact: (path) => ` (full artifact: ${path})`,
     toolEmptyOutput: "(empty output)",
     toolProcessSummary: (calls, errorCount) => {
-      const parts = calls.map((c) => `${c.name} ×${c.count}`);
+      const parts = calls.map((c) => `${c.count} ${c.name}`);
       const errs = errorCount > 0 ? `${errorCount} failed` : "";
       return [...parts, errs].filter(Boolean).join("  ");
     },
@@ -940,7 +940,7 @@ const ZH_MESSAGES: GuiMessages = {
     toolFullArtifact: (path) => `（完整输出文件：${path}）`,
     toolEmptyOutput: "（无输出）",
     toolProcessSummary: (calls, errorCount) => {
-      const parts = calls.map((c) => `${c.name} ×${c.count}`);
+      const parts = calls.map((c) => `${c.count} ${c.name}`);
       const errs = errorCount > 0 ? `${errorCount} 项失败` : "";
       return [...parts, errs].filter(Boolean).join("  ");
     },

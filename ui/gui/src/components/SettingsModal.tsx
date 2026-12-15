@@ -20,6 +20,31 @@ const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
 const PROVIDER_PROTOCOLS = ["openai-compat", "openai-responses", "anthropic", "gemini"] as const;
 const SANDBOX_MODES = ["off", "auto", "bwrap", "seatbelt", "mxc", "docker"] as const;
 const MXC_CONTAINMENTS = ["process", "isolation_session"] as const;
+const MXC_DRIVE_LETTERS = [
+  "Z",
+  "Y",
+  "X",
+  "W",
+  "V",
+  "U",
+  "T",
+  "S",
+  "R",
+  "Q",
+  "P",
+  "O",
+  "N",
+  "M",
+  "L",
+  "K",
+  "J",
+  "I",
+  "H",
+  "G",
+  "F",
+  "E",
+  "D",
+] as const;
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -1264,6 +1289,38 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         </span>
                       </label>
 
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "MXC 虚拟挂载盘符 (mxcVirtualDriveLetter)"
+                            : "MXC Virtual Drive Letter (mxcVirtualDriveLetter)"}
+                        </span>
+                        <FlatSelect
+                          size="lg"
+                          disabled={!asBoolean(sandboxMerged.mxcVirtualDrive, true)}
+                          value={(() => {
+                            const raw = asString(sandboxMerged.mxcVirtualDriveLetter, "")
+                              .trim()
+                              .replace(/[:\\/]+$/g, "")
+                              .toUpperCase();
+                            return /^[A-Z]$/.test(raw) ? raw : "auto";
+                          })()}
+                          options={[
+                            {
+                              value: "auto",
+                              label: isZh ? "自动分配 (Z → M)" : "Auto (Z → M)",
+                            },
+                            ...MXC_DRIVE_LETTERS.map((letter) => ({
+                              value: letter,
+                              label: `${letter}:`,
+                            })),
+                          ]}
+                          onChange={(val) =>
+                            setSectionField("sandbox", "mxcVirtualDriveLetter", val)
+                          }
+                        />
+                      </label>
+
                       <label className="settings-checkbox">
                         <input
                           type="checkbox"
@@ -1657,7 +1714,9 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                           { value: "", label: isZh ? "继承主会话" : "Inherit" },
                           ...THINKING_LEVELS.map((lvl) => ({ value: lvl, label: lvl })),
                         ]}
-                        onChange={(val) => setSectionField("subAgents", "defaultThinkingLevel", val)}
+                        onChange={(val) =>
+                          setSectionField("subAgents", "defaultThinkingLevel", val)
+                        }
                       />
                     </label>
                   </div>
