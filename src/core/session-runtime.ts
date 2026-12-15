@@ -36,6 +36,7 @@ import type {
 import {
   type BackgroundProcessSnapshot,
   formatBackgroundExitNotification,
+  shouldNotifyProcessExit,
 } from "../tools/background-process.js";
 import { ToolRegistry } from "../tools/registry.js";
 import {
@@ -67,6 +68,7 @@ import {
   type AgentMessage,
   type ImageContentBlock,
   type PermissionMode,
+  type RuntimeNotification,
   THINKING_LEVELS,
   type ThinkingLevel,
   type TodoItem,
@@ -134,6 +136,7 @@ export class SessionRuntime implements AgentController {
   private readonly unsubscribeMcp: () => void;
   private readonly unsubscribePluginNotifications: () => void;
   private disposed = false;
+  private bgWakeupTimer: ReturnType<typeof setTimeout> | null = null;
   /** Frontend-provided interactive question channel (null when no UI can prompt) */
   private userQuestionHandler: UserQuestionHandler | null = null;
 
@@ -223,30 +226,19 @@ export class SessionRuntime implements AgentController {
         timestamp: new Date().toISOString(),
       });
 
+      const policy =
+        event.snapshot.notifyPolicy ?? (event.snapshot.notifyOnExit ? "always" : "never");
       if (
         event.type === "exited" &&
-        event.snapshot.notifyOnExit &&
         !event.stoppedManually &&
-        !event.exitedDuringStart
+        !event.exitedDuringStart &&
+        shouldNotifyProcessExit(policy, event.snapshot.exitCode, event.snapshot.exitSignal)
       ) {
-        const notification = formatBackgroundExitNotification(event);
-        const succeeded = event.snapshot.exitCode === 0 && !event.snapshot.exitSignal;
-        const callbackMeta: Record<string, unknown> = {
-          kind: "background_task_callback",
-          taskId: event.snapshot.id,
-          command: event.snapshot.command,
-          succeeded,
-          exitCode: event.snapshot.exitCode,
-          exitSignal: event.snapshot.exitSignal,
-          startedAt: event.snapshot.startedAt,
-          endedAt: event.snapshot.endedAt,
-        };
-        if (this.isRunning()) {
-          this.followUp(notification, callbackMeta);
-        } else {
-          void this.prompt(notification, undefined, callbackMeta).catch(() => {
-            // Errors during callback turns are already surfaced via eventBus
-          });
+        // When a turn is already running, AgentLoop's inner loop will pull & coalesce any
+        // unacknowledged exits via drainRuntimeNotifications() — no synthetic followUp needed.
+        // Only schedule a debounced idle wakeup when the session is currently idle.
+        if (!this.isRunning()) {
+          this.scheduleBackgroundWakeup();
         }
       }
     });
@@ -365,6 +357,7 @@ export class SessionRuntime implements AgentController {
     images?: ImageContentBlock[],
     metadata?: Record<string, unknown>,
   ): Promise<void> {
+    this.clearBackgroundWakeup();
     const sid = this.activeSession.sessionId;
     this.checkpoints.beginTurn(sid, text);
     try {
@@ -373,6 +366,12 @@ export class SessionRuntime implements AgentController {
       this.checkpoints.endTurn(sid);
       this.activeSession = this.getSessionInfo();
       this.maybeAutoReorganizeMemories();
+      if (
+        !this.disposed &&
+        this.container.backgroundProcesses.hasUnacknowledgedExits(this.activeSession.sessionId)
+      ) {
+        this.scheduleBackgroundWakeup();
+      }
     }
   }
 
@@ -385,6 +384,8 @@ export class SessionRuntime implements AgentController {
   }
 
   abort(): void {
+    this.clearBackgroundWakeup();
+    this.container.backgroundProcesses.acknowledgeAllExits(this.activeSession.sessionId);
     this.activeLoop.abort();
     this.subAgentManager.abortAll();
   }
@@ -961,6 +962,7 @@ export class SessionRuntime implements AgentController {
   }
 
   private switchActiveSessionInternal(session: SessionRecord): void {
+    this.clearBackgroundWakeup();
     this.activeSession = session;
     this.activeProviderName = session.provider;
     this.activeModel = session.model;
@@ -968,6 +970,60 @@ export class SessionRuntime implements AgentController {
     this.authorizer.setWorkspaceRootOverride(this.getEffectiveWorkspaceRoot());
     this.authorizer.resetSessionApprovals();
     this.activeLoop = this.createLoopForSession(session);
+  }
+
+  private clearBackgroundWakeup(): void {
+    if (this.bgWakeupTimer) {
+      clearTimeout(this.bgWakeupTimer);
+      this.bgWakeupTimer = null;
+    }
+  }
+
+  private scheduleBackgroundWakeup(): void {
+    if (this.disposed || this.bgWakeupTimer) return;
+    // Coalesce multiple background tasks exiting close together into one idle wakeup turn.
+    this.bgWakeupTimer = setTimeout(() => {
+      this.bgWakeupTimer = null;
+      void this.wakeForRuntimeEvents().catch(() => {
+        // Errors during runtime event turns are already surfaced via eventBus
+      });
+    }, 60);
+    this.bgWakeupTimer.unref?.();
+  }
+
+  private async wakeForRuntimeEvents(): Promise<void> {
+    if (this.disposed || this.isRunning()) return;
+    const ran = await this.activeLoop.runRuntimeEvent();
+    if (!ran) return;
+    this.activeSession = this.getSessionInfo();
+    if (
+      !this.disposed &&
+      this.container.backgroundProcesses.hasUnacknowledgedExits(this.activeSession.sessionId)
+    ) {
+      this.scheduleBackgroundWakeup();
+    }
+  }
+
+  private drainBackgroundTaskNotifications(sessionId: string): RuntimeNotification[] {
+    const events = this.container.backgroundProcesses.drainUnacknowledgedExits(sessionId);
+    return events.map((event) => {
+      const succeeded = event.snapshot.exitCode === 0 && !event.snapshot.exitSignal;
+      return {
+        id: event.snapshot.id,
+        source: "background_process",
+        eventType: "background_task_exit",
+        content: formatBackgroundExitNotification(event),
+        metadata: {
+          taskId: event.snapshot.id,
+          command: event.snapshot.command,
+          succeeded,
+          exitCode: event.snapshot.exitCode,
+          exitSignal: event.snapshot.exitSignal,
+          startedAt: event.snapshot.startedAt,
+          endedAt: event.snapshot.endedAt,
+        },
+      };
+    });
   }
 
   private createLoopForSession(session: SessionRecord): AgentLoop {
@@ -990,6 +1046,7 @@ export class SessionRuntime implements AgentController {
           ...this.authorizer.listTemporaryExternalPaths(),
         ]),
       ],
+      drainRuntimeNotifications: () => this.drainBackgroundTaskNotifications(sessionId),
       maxInnerSteps: this.config.maxInnerSteps,
       maxToolCallsPerTurn: this.config.maxToolCallsPerTurn,
       maxConsecutiveToolErrors: this.config.maxConsecutiveToolErrors,

@@ -428,6 +428,13 @@ export class TraceSink {
           textChars: event.message.content.length,
         });
         return;
+      case "runtime_notification":
+        this.write(sessionId, "runtime_notification", ts, {
+          count: event.count,
+          delivery: event.delivery,
+          textChars: event.message.content.length,
+        });
+        return;
       case "subagent_start":
         this.write(sessionId, "subagent_start", ts, {
           subSessionId: event.subSessionId,

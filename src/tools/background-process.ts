@@ -13,6 +13,26 @@ import type { ToolDefinition } from "../core/types.js";
 
 export type BackgroundProcessStatus = "running" | "exited";
 
+export type NotifyOnExitPolicy = "always" | "on_error" | "never";
+
+export type NotifyOnExitOption = boolean | NotifyOnExitPolicy;
+
+export function normalizeNotifyOnExitPolicy(option?: NotifyOnExitOption): NotifyOnExitPolicy {
+  if (option === undefined || option === true || option === "always") return "always";
+  if (option === false || option === "never") return "never";
+  return "on_error";
+}
+
+export function shouldNotifyProcessExit(
+  policy: NotifyOnExitPolicy,
+  exitCode: number | null,
+  exitSignal: NodeJS.Signals | null,
+): boolean {
+  if (policy === "never") return false;
+  if (policy === "always") return true;
+  return exitCode !== 0 || exitSignal !== null;
+}
+
 export interface BackgroundProcessSnapshot {
   id: string;
   sessionId?: string;
@@ -26,6 +46,7 @@ export interface BackgroundProcessSnapshot {
   endedAt?: string;
   outputBytes: number;
   notifyOnExit: boolean;
+  notifyPolicy?: NotifyOnExitPolicy;
 }
 
 export interface BackgroundProcessEvent {
@@ -57,10 +78,17 @@ interface ManagedBackgroundProcess {
   readCursor: number;
   /** Number of leading chars dropped when buffer exceeded maxBufferChars */
   droppedChars: number;
-  notifyOnExit: boolean;
+  notifyPolicy: NotifyOnExitPolicy;
   stoppedManually: boolean;
   startReturned: boolean;
   exitNotified: boolean;
+  /**
+   * True once the agent has already observed the exited state (via start(), readOutput(),
+   * stop(), or runtime notification drain). Prevents stale/duplicate exit callbacks.
+   */
+  exitAcknowledged: boolean;
+  /** Cached exit event payload for lazy pull/drain by AgentLoop */
+  exitEvent?: BackgroundProcessEvent;
   waiters: Set<() => void>;
 }
 
@@ -199,23 +227,34 @@ export class BackgroundProcessManager {
       startedAt: entry.startedAt,
       endedAt: entry.endedAt,
       outputBytes: Buffer.byteLength(entry.output, "utf8"),
-      notifyOnExit: entry.notifyOnExit,
+      notifyOnExit: entry.notifyPolicy !== "never",
+      notifyPolicy: entry.notifyPolicy,
     };
   }
 
   private emitExitOnce(entry: ManagedBackgroundProcess): void {
     if (entry.exitNotified) return;
     entry.exitNotified = true;
+    const exitedDuringStart = !entry.startReturned;
+    if (
+      exitedDuringStart ||
+      entry.stoppedManually ||
+      !shouldNotifyProcessExit(entry.notifyPolicy, entry.exitCode, entry.exitSignal)
+    ) {
+      entry.exitAcknowledged = true;
+    }
     const tailLimit = 4_000;
     const outputTail =
       entry.output.length > tailLimit ? entry.output.slice(-tailLimit) : entry.output;
-    this.emit({
+    const event: BackgroundProcessEvent = {
       type: "exited",
       snapshot: this.toSnapshot(entry),
       outputTail,
       stoppedManually: entry.stoppedManually,
-      exitedDuringStart: !entry.startReturned,
-    });
+      exitedDuringStart,
+    };
+    entry.exitEvent = event;
+    this.emit(event);
   }
 
   async start(params: {
@@ -223,7 +262,7 @@ export class BackgroundProcessManager {
     cwd: string;
     sessionId?: string;
     waitMs?: number;
-    notifyOnExit?: boolean;
+    notifyOnExit?: NotifyOnExitOption;
     extraReadOnlyPaths?: string[];
   }): Promise<{ snapshot: BackgroundProcessSnapshot; initialOutput: string }> {
     const runningCount = [...this.processes.values()].filter((p) => p.status === "running").length;
@@ -272,10 +311,11 @@ export class BackgroundProcessManager {
       output: "",
       readCursor: 0,
       droppedChars: 0,
-      notifyOnExit: params.notifyOnExit ?? true,
+      notifyPolicy: normalizeNotifyOnExitPolicy(params.notifyOnExit),
       stoppedManually: false,
       startReturned: false,
       exitNotified: false,
+      exitAcknowledged: false,
       waiters: new Set(),
     };
 
@@ -315,7 +355,7 @@ export class BackgroundProcessManager {
     this.processes.set(id, entry);
     this.emit({ type: "started", snapshot: this.toSnapshot(entry) });
 
-    const waitMs = Math.min(5_000, Math.max(0, params.waitMs ?? 300));
+    const waitMs = Math.min(10_000, Math.max(0, params.waitMs ?? 2_000));
     if (waitMs > 0) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
@@ -339,6 +379,9 @@ export class BackgroundProcessManager {
     }
 
     entry.startReturned = true;
+    if (entry.status === "exited") {
+      entry.exitAcknowledged = true;
+    }
     const initialOutput = entry.output;
     entry.readCursor = entry.droppedChars + entry.output.length;
 
@@ -350,7 +393,12 @@ export class BackgroundProcessManager {
 
   async readOutput(
     id: string,
-    options: { fromStart?: boolean; waitMs?: number; maxChars?: number } = {},
+    options: {
+      fromStart?: boolean;
+      waitMs?: number;
+      waitForExit?: boolean;
+      maxChars?: number;
+    } = {},
   ): Promise<{ snapshot: BackgroundProcessSnapshot; output: string; truncated: boolean }> {
     const entry = this.processes.get(id);
     if (!entry) {
@@ -363,25 +411,39 @@ export class BackgroundProcessManager {
       return entry.output.slice(localOffset);
     };
 
+    const waitForExit = Boolean(options.waitForExit);
+    const defaultWaitMs = waitForExit ? 10_000 : 0;
+    const waitMs = Math.min(30_000, Math.max(0, options.waitMs ?? defaultWaitMs));
+
     let chunk = getUnread();
-    const waitMs = Math.min(10_000, Math.max(0, options.waitMs ?? 0));
-    if (!chunk && waitMs > 0 && entry.status === "running") {
+    if (entry.status === "running" && waitMs > 0 && (waitForExit || !chunk)) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
           entry.waiters.delete(onEvent);
           resolve();
         }, waitMs);
         const onEvent = () => {
+          if (waitForExit && entry.status !== "exited") {
+            return;
+          }
           clearTimeout(timer);
           entry.waiters.delete(onEvent);
           resolve();
         };
+        if (entry.status === "exited") {
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
         entry.waiters.add(onEvent);
       });
       chunk = getUnread();
     }
 
     entry.readCursor = entry.droppedChars + entry.output.length;
+    if (entry.status === "exited") {
+      entry.exitAcknowledged = true;
+    }
 
     const maxChars = Math.max(256, options.maxChars ?? 16_000);
     const truncated = chunk.length > maxChars;
@@ -392,6 +454,74 @@ export class BackgroundProcessManager {
       output,
       truncated,
     };
+  }
+
+  /**
+   * Returns true if there is at least one exited background process for `sessionId`
+   * whose exit has not yet been acknowledged by the agent.
+   */
+  hasUnacknowledgedExits(sessionId?: string): boolean {
+    for (const entry of this.processes.values()) {
+      if (sessionId && entry.sessionId && entry.sessionId !== sessionId) continue;
+      if (
+        entry.status === "exited" &&
+        !entry.exitAcknowledged &&
+        !entry.stoppedManually &&
+        shouldNotifyProcessExit(entry.notifyPolicy, entry.exitCode, entry.exitSignal)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Pulls and acknowledges all pending unacknowledged exit events for `sessionId`.
+   * Used by AgentLoop for lazy, coalesced delivery inside the inner loop or idle wakeup.
+   */
+  drainUnacknowledgedExits(sessionId?: string): BackgroundProcessEvent[] {
+    const drained: BackgroundProcessEvent[] = [];
+    for (const entry of this.processes.values()) {
+      if (sessionId && entry.sessionId && entry.sessionId !== sessionId) continue;
+      if (
+        entry.status === "exited" &&
+        !entry.exitAcknowledged &&
+        !entry.stoppedManually &&
+        shouldNotifyProcessExit(entry.notifyPolicy, entry.exitCode, entry.exitSignal)
+      ) {
+        entry.exitAcknowledged = true;
+        const tailLimit = 4_000;
+        const outputTail =
+          entry.exitEvent?.outputTail ??
+          (entry.output.length > tailLimit ? entry.output.slice(-tailLimit) : entry.output);
+        drained.push(
+          entry.exitEvent ?? {
+            type: "exited",
+            snapshot: this.toSnapshot(entry),
+            outputTail,
+            stoppedManually: false,
+            exitedDuringStart: false,
+          },
+        );
+      }
+    }
+    return drained;
+  }
+
+  /**
+   * Marks all currently exited processes for `sessionId` as acknowledged so they will not
+   * trigger subsequent notifications (e.g. after a user-initiated abort).
+   */
+  acknowledgeAllExits(sessionId?: string): number {
+    let count = 0;
+    for (const entry of this.processes.values()) {
+      if (sessionId && entry.sessionId && entry.sessionId !== sessionId) continue;
+      if (entry.status === "exited" && !entry.exitAcknowledged) {
+        entry.exitAcknowledged = true;
+        count++;
+      }
+    }
+    return count;
   }
 
   sendInput(id: string, input: string): BackgroundProcessSnapshot {
@@ -412,6 +542,7 @@ export class BackgroundProcessManager {
       throw new Error(`Background process "${id}" not found.`);
     }
 
+    entry.exitAcknowledged = true;
     if (entry.status === "running") {
       entry.stoppedManually = true;
       await killProcessTree(entry.child, signal);
@@ -462,14 +593,16 @@ const StartBgParams = z.object({
     .number()
     .int()
     .min(0)
-    .max(5_000)
-    .optional()
-    .describe("Optional initial wait in ms to capture startup output (default: 300)"),
-  notifyOnExit: z
-    .boolean()
+    .max(10_000)
     .optional()
     .describe(
-      "Automatically notify you via callback when this process completes or fails (default: true). Set to false for long-lived daemons you do not need exit notifications for.",
+      "Initial synchronous wait in ms to capture startup output or let short commands finish inline (default: 2000). Commands that finish within this window return their full result immediately without scheduling a background notification.",
+    ),
+  notifyOnExit: z
+    .union([z.boolean(), z.enum(["always", "on_error", "never"])])
+    .optional()
+    .describe(
+      "Exit notification policy: true/'always' (default) notifies on completion or failure; 'on_error' notifies only on non-zero exit/crash (ideal for dev servers/watchers); false/'never' disables exit notifications.",
     ),
 });
 
@@ -485,9 +618,17 @@ const OutputBgParams = z.object({
     .number()
     .int()
     .min(0)
-    .max(10_000)
+    .max(30_000)
     .optional()
-    .describe("Optional wait in ms for new output if none is currently buffered (default: 0)"),
+    .describe(
+      "Optional wait in ms for new output (or for process exit when waitForExit=true). Defaults to 0, or 10000 when waitForExit=true.",
+    ),
+  waitForExit: z
+    .boolean()
+    .optional()
+    .describe(
+      "If true, block until the process exits (up to waitMs, default 10000ms) and return its final status and output in one call.",
+    ),
 });
 
 const InputBgParams = z.object({
@@ -530,11 +671,19 @@ export function formatBackgroundExitNotification(event: BackgroundProcessEvent):
   return `${heading}\nTask ID: ${s.id}\nCommand: ${s.command}\nStatus: exited (${exitDetail})${durationLine}${outputSection}\n\n(Use \`bash_bg_output\` with id="${s.id}" and fromStart=true if you need the full buffered log.)`;
 }
 
+export function formatBackgroundExitBatchNotification(events: BackgroundProcessEvent[]): string {
+  if (events.length === 1 && events[0]) {
+    return formatBackgroundExitNotification(events[0]);
+  }
+  const sections = events.map((ev) => formatBackgroundExitNotification(ev));
+  return `[Background Tasks Updated (${events.length})]\n\n${sections.join("\n\n---\n\n")}`;
+}
+
 export function createBackgroundProcessTools(manager: BackgroundProcessManager): ToolDefinition[] {
   const startTool: ToolDefinition<typeof StartBgParams> = {
     name: "bash_bg_start",
     description:
-      "Start a shell command in the background (e.g. build, test run, dev server, file watcher) and return its task ID. By default (notifyOnExit: true), you will be automatically notified via callback when the process completes or fails — do NOT poll bash_bg_output in a loop to wait for completion.",
+      "Start a shell command in the background (e.g. build, test run, dev server, file watcher). Waits briefly (default 2s) so short commands finish inline with their full output; longer tasks continue in the background and automatically notify you when they complete or fail — do NOT poll bash_bg_output in a loop.",
     category: "execute",
     parameters: StartBgParams,
     async execute(rawArgs, ctx) {
@@ -548,10 +697,16 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
         extraReadOnlyPaths: ctx.allowedExternalPaths,
       });
       const body = initialOutput.trimEnd();
-      const callbackHint =
-        snapshot.status === "running" && snapshot.notifyOnExit
-          ? "\n(running in background — you will be automatically notified when it completes or fails; no need to poll)"
-          : "";
+      let callbackHint = "";
+      if (snapshot.status === "running") {
+        if (snapshot.notifyPolicy === "on_error") {
+          callbackHint =
+            "\n(running in background — you will be notified automatically if it fails; no need to poll)";
+        } else if (snapshot.notifyOnExit) {
+          callbackHint =
+            "\n(running in background — you will be automatically notified when it completes or fails; no need to poll)";
+        }
+      }
       return {
         content: body
           ? `${formatSnapshotHeader(snapshot)}${callbackHint}\n\n${body}`
@@ -564,7 +719,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
   const outputTool: ToolDefinition<typeof OutputBgParams> = {
     name: "bash_bg_output",
     description:
-      "Inspect status and read incremental or full buffered output of a background task on demand. Do NOT call this in a polling loop to wait for completion — background tasks with notifyOnExit=true automatically notify you when they finish or fail.",
+      "Inspect status and read incremental or full buffered output of a background task on demand, or set waitForExit=true to wait for a task to finish. Do NOT call this in a polling loop — background tasks with notifyOnExit automatically notify you when they finish or fail.",
     category: "read",
     parameters: OutputBgParams,
     async execute(rawArgs) {
@@ -572,6 +727,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
       const { snapshot, output, truncated } = await manager.readOutput(args.id, {
         fromStart: args.fromStart,
         waitMs: args.waitMs,
+        waitForExit: args.waitForExit,
       });
       const truncNote = truncated ? "\n[...showing tail of buffered output...]" : "";
       const body = output.trimEnd();

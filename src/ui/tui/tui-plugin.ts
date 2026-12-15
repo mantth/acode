@@ -1211,6 +1211,17 @@ export class TuiFrontendAdapter implements FrontendAdapter {
         );
         break;
 
+      case "runtime_notification":
+        this.flushTextState();
+        this.writeLine(
+          ansi.dim(
+            locale === "zh"
+              ? `↳ 后台任务状态更新（${event.count} 项）`
+              : `↳ Background task update (${event.count})`,
+          ),
+        );
+        break;
+
       case "compaction_start": {
         this.flushTextState();
         const reasonLabel =

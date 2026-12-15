@@ -538,6 +538,14 @@ export type AgentEvent =
       skippedToolCalls: number;
       timestamp: string;
     }
+  | {
+      type: "runtime_notification";
+      sessionId: string;
+      message: AgentMessage;
+      count: number;
+      delivery: "mid_turn" | "idle_wakeup";
+      timestamp: string;
+    }
   | { type: "compaction_start"; sessionId: string; reason: "auto" | "manual"; timestamp: string }
   | {
       type: "compaction_end";

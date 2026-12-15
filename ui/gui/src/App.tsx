@@ -651,6 +651,12 @@ export function App() {
           }
           break;
 
+        case "runtime_notification":
+          if (activeSessionIdRef.current === sid) {
+            void refreshState();
+          }
+          break;
+
         case "progress_checkpoint":
           if (activeSessionIdRef.current === sid) {
             void refreshState();

@@ -227,7 +227,9 @@ describe("Background Process Management", () => {
 
       const okMsg = runtime
         .getActiveMessages()
-        .find((m) => m.role === "user" && m.metadata?.kind === "background_task_callback");
+        .find((m) => m.role === "user" && m.metadata?.kind === "runtime_event");
+      expect(okMsg?.metadata?.eventType).toBe("background_task_exit");
+      expect(okMsg?.metadata?.delivery).toBe("idle_wakeup");
       expect(okMsg?.metadata?.succeeded).toBe(true);
       expect(okMsg?.metadata?.exitCode).toBe(0);
       expect(typeof okMsg?.metadata?.taskId).toBe("string");
@@ -282,7 +284,18 @@ describe("Background Process Management", () => {
         toolCtx,
       );
 
-      // 5. Manually stopped task -> must NOT fire callback
+      // 5. Task with notifyOnExit="on_error" that succeeds -> must NOT fire callback
+      await runtime.toolRegistry.execute(
+        "bash_bg_start",
+        {
+          command: `node -e "setTimeout(() => process.exit(0), 150)"`,
+          waitMs: 20,
+          notifyOnExit: "on_error",
+        },
+        toolCtx,
+      );
+
+      // 6. Manually stopped task -> must NOT fire callback
       const manualStart = await runtime.toolRegistry.execute(
         "bash_bg_start",
         {
@@ -301,6 +314,239 @@ describe("Background Process Management", () => {
       // EventBus emitted background_processes_updated snapshots throughout lifecycle
       expect(bgEvents.length).toBeGreaterThanOrEqual(4);
       expect(bgEvents.some((e) => e.statuses.includes("running"))).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("does NOT fire a stale next-turn callback when agent already observed exit via bash_bg_output (waitForExit)", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-bg-ack-"));
+    tempDirs.push(tmpBase);
+
+    const wsRoot = join(tmpBase, "workspace");
+    mkdirSync(wsRoot, { recursive: true });
+    const homeDir = join(tmpBase, "home");
+
+    let llmCalls = 0;
+    let startedId = "";
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: {
+          defaultProvider: "mock-bg-ack",
+          defaultModel: "mock-model",
+          permissionMode: "full-auto",
+        },
+      }),
+      plugins: [
+        {
+          name: "mock-bg-ack-provider",
+          setup(api) {
+            api.registerProvider("mock-bg-ack", {
+              name: "mock-bg-ack",
+              protocol: "openai-compatible",
+              async *stream(req) {
+                llmCalls++;
+                if (llmCalls === 1) {
+                  // Step 1: start a short background command
+                  yield {
+                    type: "tool_call_complete",
+                    id: "tc_start",
+                    name: "bash_bg_start",
+                    arguments: {
+                      command: `node -e "setTimeout(() => { console.log('ACKED_OUT'); process.exit(0); }, 200)"`,
+                      waitMs: 20,
+                    },
+                  };
+                  yield { type: "done", stopReason: "tool_use" };
+                  return;
+                }
+                if (llmCalls === 2) {
+                  // Step 2: wait for it to finish via bash_bg_output(waitForExit=true)
+                  const lastTool = [...req.messages].reverse().find((m) => m.role === "tool");
+                  const toolText =
+                    lastTool?.content
+                      .filter(
+                        (
+                          b,
+                        ): b is {
+                          type: "tool_result";
+                          toolCallId: string;
+                          toolName: string;
+                          content: string;
+                        } => b.type === "tool_result",
+                      )
+                      .map((b) => b.content)
+                      .join("\n") ?? "";
+                  startedId = toolText.match(/\[(bg_[0-9a-f]+)\]/)?.[1] ?? "";
+                  yield {
+                    type: "tool_call_complete",
+                    id: "tc_wait",
+                    name: "bash_bg_output",
+                    arguments: { id: startedId, waitForExit: true, waitMs: 3_000 },
+                  };
+                  yield { type: "done", stopReason: "tool_use" };
+                  return;
+                }
+                // Step 3: finish the turn cleanly
+                yield { type: "text_delta", delta: "All done!" };
+                yield { type: "done", stopReason: "stop" };
+              },
+            });
+          },
+        },
+      ],
+      connectMcp: false,
+    });
+
+    const runtimeNotifications: Array<{ delivery: string; count: number }> = [];
+    runtime.eventBus.subscribe((ev) => {
+      if (ev.type === "runtime_notification") {
+        runtimeNotifications.push({ delivery: ev.delivery, count: ev.count });
+      }
+    });
+
+    try {
+      await runtime.prompt("Run a quick task and check its result");
+      // Wait well past any debounce window to ensure no stale callback turn fires
+      await new Promise((r) => setTimeout(r, 350));
+
+      expect(startedId).toMatch(/^bg_/);
+      expect(llmCalls).toBe(3);
+      expect(runtimeNotifications).toHaveLength(0);
+      expect(runtime.container.backgroundProcesses.hasUnacknowledgedExits()).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("delivers mid-turn background exits inside the active inner loop and coalesces concurrent idle exits", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "acode-bg-coalesce-"));
+    tempDirs.push(tmpBase);
+
+    const wsRoot = join(tmpBase, "workspace");
+    mkdirSync(wsRoot, { recursive: true });
+    const homeDir = join(tmpBase, "home");
+
+    let turnStarts = 0;
+    let llmCalls = 0;
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config: loadConfig({
+        workspaceRoot: wsRoot,
+        homeDir,
+        overrides: {
+          defaultProvider: "mock-bg-coalesce",
+          defaultModel: "mock-model",
+          permissionMode: "full-auto",
+        },
+      }),
+      plugins: [
+        {
+          name: "mock-bg-coalesce-provider",
+          setup(api) {
+            api.registerProvider("mock-bg-coalesce", {
+              name: "mock-bg-coalesce",
+              protocol: "openai-compatible",
+              async *stream() {
+                llmCalls++;
+                if (llmCalls === 1) {
+                  // Start a task that finishes in 120ms, then stream for 220ms
+                  yield {
+                    type: "tool_call_complete",
+                    id: "tc_bg1",
+                    name: "bash_bg_start",
+                    arguments: {
+                      command: `node -e "setTimeout(() => { console.log('MID_TURN_DONE'); process.exit(0); }, 120)"`,
+                      waitMs: 20,
+                    },
+                  };
+                  yield { type: "done", stopReason: "tool_use" };
+                  return;
+                }
+                if (llmCalls === 2) {
+                  // Simulate LLM thinking/streaming for 220ms while the background task finishes
+                  await new Promise((r) => setTimeout(r, 220));
+                  yield { type: "text_delta", delta: "Started task." };
+                  yield { type: "done", stopReason: "stop" };
+                  return;
+                }
+                yield { type: "text_delta", delta: "Saw completion!" };
+                yield { type: "done", stopReason: "stop" };
+              },
+            });
+          },
+        },
+      ],
+      connectMcp: false,
+    });
+
+    const notifications: Array<{ delivery: string; count: number }> = [];
+    runtime.eventBus.subscribe((ev) => {
+      if (ev.type === "turn_start") turnStarts++;
+      if (ev.type === "runtime_notification") {
+        notifications.push({ delivery: ev.delivery, count: ev.count });
+      }
+    });
+
+    try {
+      // 1. Mid-turn exit should be delivered in the SAME outer turn (turnStarts === 1)
+      await runtime.prompt("Kick off task");
+      await new Promise((r) => setTimeout(r, 200));
+
+      expect(turnStarts).toBe(1);
+      expect(llmCalls).toBe(3);
+      expect(notifications).toEqual([{ delivery: "mid_turn", count: 1 }]);
+
+      // 2. Two tasks exiting together while idle should coalesce into ONE idle_wakeup turn
+      const sid = runtime.getSessionInfo().sessionId;
+      const wid = runtime.workspace.workspaceId;
+      const toolCtx = {
+        sessionId: sid,
+        workspaceId: wid,
+        workspaceRoot: runtime.workspace.workspaceRoot,
+        scratchDir: runtime.workspace.scratchRootDir,
+        signal: new AbortController().signal,
+      };
+      await Promise.all([
+        runtime.toolRegistry.execute(
+          "bash_bg_start",
+          {
+            command: `node -e "setTimeout(() => { console.log('BATCH_1'); process.exit(0); }, 150)"`,
+            waitMs: 20,
+          },
+          toolCtx,
+        ),
+        runtime.toolRegistry.execute(
+          "bash_bg_start",
+          {
+            command: `node -e "setTimeout(() => { console.log('BATCH_2'); process.exit(0); }, 160)"`,
+            waitMs: 20,
+          },
+          toolCtx,
+        ),
+      ]);
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = setTimeout(
+          () => reject(new Error("Timed out waiting for coalesced idle wakeup")),
+          4_000,
+        );
+        const timer = setInterval(() => {
+          if (notifications.some((n) => n.delivery === "idle_wakeup")) {
+            clearInterval(timer);
+            clearTimeout(deadline);
+            resolve();
+          }
+        }, 40);
+      });
+
+      const idleNotifs = notifications.filter((n) => n.delivery === "idle_wakeup");
+      expect(idleNotifs).toHaveLength(1);
+      expect(idleNotifs[0]?.count).toBe(2);
+      expect(turnStarts).toBe(2);
     } finally {
       await runtime.dispose();
     }

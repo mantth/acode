@@ -1,5 +1,5 @@
 import type { AgentConfig } from "../config/types.js";
-import { type AgentMessage, extractTextFromBlocks } from "../core/types.js";
+import { type AgentMessage, extractTextFromBlocks, isRuntimeEventMessage } from "../core/types.js";
 import type { LLMToolSchema } from "../llm/types.js";
 import type { MemoryManager } from "../memory/manager.js";
 import {
@@ -193,9 +193,16 @@ export class ContextBuilder {
       }
     }
 
-    // 3. Auto-recalled multi-layer memories (based on latest user prompt)
+    // 3. Auto-recalled multi-layer memories (based on latest real user prompt, skipping runtime events)
     if (input.config.memory.enabled && input.config.memory.autoRecall && input.memoryManager) {
-      const lastUserMsg = [...input.messages].reverse().find((m) => m.role === "user");
+      const lastUserMsg = [...input.messages]
+        .reverse()
+        .find(
+          (m) =>
+            m.role === "user" &&
+            !isRuntimeEventMessage(m) &&
+            m.metadata?.kind !== "progress_checkpoint",
+        );
       const query = lastUserMsg ? extractTextFromBlocks(lastUserMsg.content) : "";
       const recalled = input.memoryManager.recallForTurn(
         query,

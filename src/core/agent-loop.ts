@@ -19,6 +19,8 @@ import {
   type ContentBlock,
   createUserMessage,
   type ImageContentBlock,
+  RUNTIME_EVENT_MESSAGE_KIND,
+  type RuntimeNotification,
   type StopReason,
   type TokenUsage,
   type ToolApprovalDecision,
@@ -88,6 +90,12 @@ export interface AgentLoopDependencies {
   /** Interactive question channel exposed to tools (undefined for headless frontends) */
   requestUserQuestion?: UserQuestionHandler;
   getAllowedExternalPaths?: () => string[];
+  /**
+   * Pull and acknowledge pending runtime notifications (e.g. completed background tasks).
+   * Invoked inside the inner loop after tool execution and before finalizing a turn so
+   * completions are coalesced and delivered in-turn rather than spawning extra follow-up turns.
+   */
+  drainRuntimeNotifications?: () => RuntimeNotification[];
 }
 
 /**
@@ -253,6 +261,137 @@ export class AgentLoop {
         timestamp: new Date().toISOString(),
       });
     }
+  }
+
+  /**
+   * Wake an idle loop to process pending runtime notifications (e.g. background task exits)
+   * without going through a synthetic user prompt. Returns true if a wakeup turn ran.
+   * If the loop is already running, returns false — the active inner loop will drain
+   * pending notifications directly before its next LLM call or before ending the turn.
+   */
+  async runRuntimeEvent(): Promise<boolean> {
+    if (this.running) return false;
+    const notifications = this.deps.drainRuntimeNotifications?.() ?? [];
+    if (notifications.length === 0) return false;
+
+    this.running = true;
+    this.abortController = new AbortController();
+    const signal = this.abortController.signal;
+
+    const { eventBus, sessionId, workspaceId } = this.deps;
+    let totalTurns = 0;
+    let lastStopReason: StopReason = "stop";
+
+    eventBus.emit({
+      type: "agent_start",
+      sessionId,
+      workspaceId,
+      timestamp: new Date().toISOString(),
+    });
+
+    try {
+      const eventMessage = this.buildRuntimeNotificationMessage(notifications, "idle_wakeup");
+      totalTurns++;
+      await this.deps.onPersistMessage(eventMessage);
+
+      eventBus.emit({
+        type: "runtime_notification",
+        sessionId,
+        message: eventMessage,
+        count: notifications.length,
+        delivery: "idle_wakeup",
+        timestamp: new Date().toISOString(),
+      });
+
+      eventBus.emit({
+        type: "turn_start",
+        sessionId,
+        turnIndex: totalTurns,
+        input: eventMessage,
+        timestamp: new Date().toISOString(),
+      });
+
+      const firstResult = await this.runInnerLoop(signal, {
+        task: "",
+        turnIndex: totalTurns,
+      });
+      lastStopReason = firstResult.stopReason;
+
+      eventBus.emit({
+        type: "turn_end",
+        sessionId,
+        turnIndex: totalTurns,
+        stopReason: firstResult.stopReason,
+        usage: firstResult.usage,
+        timestamp: new Date().toISOString(),
+      });
+
+      if (
+        !signal.aborted &&
+        firstResult.stopReason !== "aborted" &&
+        firstResult.stopReason !== "error"
+      ) {
+        let queued = this.followUpQueue.shift();
+        while (queued && !signal.aborted) {
+          totalTurns++;
+          const userMessage = createUserMessage(randomUUID(), queued.text, queued.metadata);
+          await this.deps.onPersistMessage(userMessage);
+
+          eventBus.emit({
+            type: "turn_start",
+            sessionId,
+            turnIndex: totalTurns,
+            input: userMessage,
+            timestamp: new Date().toISOString(),
+          });
+
+          const turnResult = await this.runInnerLoop(signal, {
+            task: queued.text,
+            turnIndex: totalTurns,
+          });
+          lastStopReason = turnResult.stopReason;
+
+          eventBus.emit({
+            type: "turn_end",
+            sessionId,
+            turnIndex: totalTurns,
+            stopReason: turnResult.stopReason,
+            usage: turnResult.usage,
+            timestamp: new Date().toISOString(),
+          });
+
+          if (
+            signal.aborted ||
+            turnResult.stopReason === "aborted" ||
+            turnResult.stopReason === "error"
+          ) {
+            break;
+          }
+          queued = this.followUpQueue.shift();
+        }
+      }
+    } catch (err) {
+      lastStopReason = signal.aborted ? "aborted" : "error";
+      const message = err instanceof Error ? err.message : String(err);
+      eventBus.emit({
+        type: "error",
+        sessionId,
+        error: message,
+        recoverable: false,
+        timestamp: new Date().toISOString(),
+      });
+    } finally {
+      this.running = false;
+      this.abortController = null;
+      eventBus.emit({
+        type: "agent_end",
+        sessionId,
+        totalTurns,
+        stopReason: lastStopReason,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    return true;
   }
 
   // === INNER LOOP: LLM stream -> Tool calls -> Mid-turn Steering -> Repeat ===
@@ -878,7 +1017,16 @@ export class AgentLoop {
             await this.injectSteeringMessages(skippedCount);
           }
 
-          // Loop back to LLM with tool results (and optional steering message)
+          // Drain any unacknowledged runtime notifications (e.g. background tasks that exited
+          // while tools ran) so the model receives them in-turn without spawning a follow-up turn.
+          if (this.deps.drainRuntimeNotifications) {
+            const injected = await this.drainAndInjectRuntimeNotifications("mid_turn");
+            if (injected) {
+              repeatedResults.clear();
+            }
+          }
+
+          // Loop back to LLM with tool results (and optional steering / runtime notifications)
           continue;
         }
 
@@ -887,6 +1035,15 @@ export class AgentLoop {
           repeatedResults.clear();
           await this.injectSteeringMessages(0);
           continue;
+        }
+
+        // Check if unacknowledged runtime notifications arrived during final assistant response
+        if (this.deps.drainRuntimeNotifications) {
+          const injected = await this.drainAndInjectRuntimeNotifications("mid_turn");
+          if (injected) {
+            repeatedResults.clear();
+            continue;
+          }
         }
 
         // Normal completion of inner loop
@@ -1067,6 +1224,51 @@ export class AgentLoop {
       skippedToolCalls,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  private buildRuntimeNotificationMessage(
+    notifications: RuntimeNotification[],
+    delivery: "mid_turn" | "idle_wakeup",
+  ): AgentMessage {
+    const content =
+      notifications.length === 1 && notifications[0]
+        ? notifications[0].content
+        : `[Runtime Updates (${notifications.length})]\n\n${notifications.map((n) => n.content).join("\n\n---\n\n")}`;
+    const first = notifications[0];
+    const allSameEventType =
+      first !== undefined && notifications.every((n) => n.eventType === first.eventType);
+    const metadata: Record<string, unknown> = {
+      kind: RUNTIME_EVENT_MESSAGE_KIND,
+      eventType: allSameEventType ? first.eventType : "mixed",
+      delivery,
+      count: notifications.length,
+      tasks: notifications.map((n) => ({
+        id: n.id,
+        source: n.source,
+        eventType: n.eventType,
+        ...(n.metadata ?? {}),
+      })),
+      ...(notifications.length === 1 && first?.metadata ? first.metadata : {}),
+    };
+    return createUserMessage(randomUUID(), content, metadata);
+  }
+
+  private async drainAndInjectRuntimeNotifications(
+    delivery: "mid_turn" | "idle_wakeup",
+  ): Promise<boolean> {
+    const notifications = this.deps.drainRuntimeNotifications?.() ?? [];
+    if (notifications.length === 0) return false;
+    const msg = this.buildRuntimeNotificationMessage(notifications, delivery);
+    await this.deps.onPersistMessage(msg);
+    this.deps.eventBus.emit({
+      type: "runtime_notification",
+      sessionId: this.deps.sessionId,
+      message: msg,
+      count: notifications.length,
+      delivery,
+      timestamp: new Date().toISOString(),
+    });
+    return true;
   }
 
   private isParallelSafeToolCall(tc: ToolCallContentBlock): boolean {

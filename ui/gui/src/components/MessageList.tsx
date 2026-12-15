@@ -468,7 +468,8 @@ export function MessageList({
       if (
         seg.kind === "message" &&
         seg.msg.role === "user" &&
-        seg.msg.metadata?.kind !== "background_task_callback"
+        seg.msg.metadata?.kind !== "background_task_callback" &&
+        seg.msg.metadata?.kind !== "runtime_event"
       ) {
         const rawText = seg.msg.content
           .filter((b) => b.type === "text")
@@ -783,19 +784,42 @@ export function MessageList({
                   .join("");
                 const timeLabel = formatMsgTime(msg.createdAt, t.msgTimestamp);
 
-                if (msg.metadata?.kind === "background_task_callback") {
-                  const taskId = String(msg.metadata.taskId ?? "");
+                if (
+                  msg.metadata?.kind === "background_task_callback" ||
+                  msg.metadata?.kind === "runtime_event"
+                ) {
+                  const tasks = Array.isArray(msg.metadata.tasks)
+                    ? (msg.metadata.tasks as Array<Record<string, unknown>>)
+                    : [];
+                  const taskCount =
+                    typeof msg.metadata.count === "number" ? msg.metadata.count : tasks.length || 1;
+                  const taskId = String(msg.metadata.taskId ?? tasks[0]?.taskId ?? "");
                   const command =
-                    typeof msg.metadata.command === "string" ? msg.metadata.command : "";
-                  const succeeded = Boolean(msg.metadata.succeeded);
+                    typeof msg.metadata.command === "string"
+                      ? msg.metadata.command
+                      : taskCount > 1
+                        ? tasks
+                            .map((item) => String(item.taskId ?? item.id ?? ""))
+                            .filter(Boolean)
+                            .join(", ")
+                        : "";
+                  const succeeded =
+                    taskCount > 1
+                      ? tasks.every((item) => item.succeeded !== false)
+                      : Boolean(msg.metadata.succeeded);
                   const exitCode =
                     typeof msg.metadata.exitCode === "number" ? msg.metadata.exitCode : null;
                   const exitSignal =
                     typeof msg.metadata.exitSignal === "string" ? msg.metadata.exitSignal : null;
                   const isExpanded = Boolean(expandedBgCallbacks[msg.id]);
-                  const summaryLabel = succeeded
-                    ? t.bgCallbackCompleted(taskId)
-                    : t.bgCallbackFailed(taskId, exitCode, exitSignal);
+                  const summaryLabel =
+                    taskCount > 1
+                      ? succeeded
+                        ? t.bgCallbackCompleted(`${taskCount} tasks`)
+                        : t.bgCallbackFailed(`${taskCount} tasks`, exitCode, exitSignal)
+                      : succeeded
+                        ? t.bgCallbackCompleted(taskId)
+                        : t.bgCallbackFailed(taskId, exitCode, exitSignal);
                   return (
                     <div
                       key={msg.id}

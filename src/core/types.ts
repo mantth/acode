@@ -298,6 +298,22 @@ export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {
   ) => Promise<ToolExecutionResult>;
 }
 
+export interface RuntimeNotification {
+  id: string;
+  source: string;
+  eventType: string;
+  content: string;
+  metadata?: Record<string, unknown>;
+}
+
+export const RUNTIME_EVENT_MESSAGE_KIND = "runtime_event";
+
+export function isRuntimeEventMessage(msg: Pick<AgentMessage, "role" | "metadata">): boolean {
+  if (msg.role !== "user") return false;
+  const kind = msg.metadata?.kind;
+  return kind === RUNTIME_EVENT_MESSAGE_KIND || kind === "background_task_callback";
+}
+
 export interface QueuedInput {
   id: string;
   text: string;
@@ -384,6 +400,14 @@ export type AgentEvent =
       sessionId: string;
       message: AgentMessage;
       skippedToolCalls: number;
+      timestamp: string;
+    }
+  | {
+      type: "runtime_notification";
+      sessionId: string;
+      message: AgentMessage;
+      count: number;
+      delivery: "mid_turn" | "idle_wakeup";
       timestamp: string;
     }
   | {
