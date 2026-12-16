@@ -61,6 +61,7 @@ import {
 } from "../../core/workspace.js";
 import {
   createGitWorktree,
+  type GitRepoInfo,
   getWorktreeStatus,
   inspectGitRepo,
   listGitWorktrees,
@@ -479,6 +480,7 @@ export class GuiServer {
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
   private readonly guiModelCache = new Map<string, ListedModel[]>();
+  private readonly gitRepoCache = new Map<string, { info: GitRepoInfo; expiresAt: number }>();
   private readonly initialRemoteAttempted = new Set<string>();
   private readonly sharedTemporaryExternalPaths = new Set<string>();
 
@@ -1385,6 +1387,20 @@ export class GuiServer {
     return [...byId.values()];
   }
 
+  private getCachedGitRepoInfo(dir: string, forceRefresh = false): GitRepoInfo {
+    const key = resolve(dir);
+    const now = Date.now();
+    if (!forceRefresh) {
+      const cached = this.gitRepoCache.get(key);
+      if (cached && cached.expiresAt > now) {
+        return cached.info;
+      }
+    }
+    const info = inspectGitRepo(key);
+    this.gitRepoCache.set(key, { info, expiresAt: now + 15_000 });
+    return info;
+  }
+
   private buildProjectsSummary(workspaces: WorkspaceRecord[]): GuiProjectSummary[] {
     const sqlite = this.getSharedSqlite();
     const runningSet = new Set(this.listRunningSessionIds());
@@ -1400,7 +1416,7 @@ export class GuiServer {
         sessions = entry.fallbackController.listSessions(50);
       }
 
-      const gitInfo = inspectGitRepo(ws.workspaceRoot);
+      const gitInfo = this.getCachedGitRepoInfo(ws.workspaceRoot);
       const runningSessionIds = sessions
         .filter((s) => runningSet.has(s.sessionId))
         .map((s) => s.sessionId);
@@ -3081,13 +3097,14 @@ export class GuiServer {
       this.activeWorkspaceId = slot.workspaceId;
       this.activeSessionId = slot.sessionId;
       const session = slot.controller.getSessionInfo();
+      const state = await this.buildStateSnapshot(slot.sessionId);
 
       this.broadcastSse("state_changed", {
         reason: "session_switched",
         sessionId: session.sessionId,
         workspaceId: session.workspaceId,
       });
-      sendJson(res, 200, { session });
+      sendJson(res, 200, { session, state });
       return;
     }
 

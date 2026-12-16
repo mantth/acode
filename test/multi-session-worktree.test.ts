@@ -195,6 +195,13 @@ describe("Multi-Workspace, Multi-Session Concurrency & Git Worktree Collaboratio
         body: JSON.stringify({ sessionId: sessionAId }),
       });
       expect(switchARes.status).toBe(200);
+      const switchAPayload = (await switchARes.json()) as {
+        session: { sessionId: string };
+        state?: GuiStateSnapshot;
+      };
+      expect(switchAPayload.session.sessionId).toBe(sessionAId);
+      expect(switchAPayload.state?.session?.sessionId).toBe(sessionAId);
+      expect(JSON.stringify(switchAPayload.state?.messages)).toContain("Done A!");
       const stateARes = await fetch(`${url}/api/state`, { headers: authHeaders });
       const stateA = (await stateARes.json()) as GuiStateSnapshot;
       expect(JSON.stringify(stateA.messages)).toContain("Done A!");

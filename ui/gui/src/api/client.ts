@@ -66,7 +66,7 @@ export interface StreamHandlers {
   onApprovalResolved?: (payload: { id: string; decision: ToolApprovalDecision }) => void;
   onQuestionRequired?: (item: PendingQuestionItem) => void;
   onQuestionResolved?: (payload: { id: string; response: UserQuestionResponse }) => void;
-  onStateChanged?: (payload: { reason: string }) => void;
+  onStateChanged?: (payload: { reason: string; sessionId?: string; workspaceId?: string }) => void;
   onPluginNotification?: (event: PluginNotificationEvent) => void;
   onError?: () => void;
 }
@@ -334,7 +334,7 @@ export const guiApi = {
   switchSession(
     sessionId: string,
     options?: { workspaceId?: string; workspaceRoot?: string },
-  ): Promise<{ session: SessionRecord }> {
+  ): Promise<{ session: SessionRecord; state?: GuiStateSnapshot }> {
     return apiFetch("/api/sessions/switch", {
       method: "POST",
       body: JSON.stringify({ sessionId, ...options }),

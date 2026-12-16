@@ -164,9 +164,15 @@ export function App() {
   const [reorganizingMemories, setReorganizingMemories] = useState(false);
   const [reconnectingMcp, setReconnectingMcp] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [switchingTarget, setSwitchingTarget] = useState<{
+    sessionId: string;
+    workspaceId?: string;
+  } | null>(null);
 
   const activeSessionIdRef = useRef<string>("");
   const loadingHistoryRef = useRef(false);
+  const switchSeqRef = useRef(0);
+  const recentSelfSwitchRef = useRef<{ sessionId: string; expiresAt: number } | null>(null);
   const uiMessages = getGuiMessages(locale);
   const uiMessagesRef = useRef(uiMessages);
   uiMessagesRef.current = uiMessages;
@@ -196,81 +202,85 @@ export function App() {
     document.title = getGuiMessages(locale).documentTitle;
   }, [locale]);
 
+  const applyStateSnapshot = useCallback((next: GuiStateSnapshot) => {
+    const nextSid = next.session?.sessionId ?? "";
+    activeSessionIdRef.current = nextSid;
+    setSnapshot((prev) => {
+      // If staying on the same session and user already loaded older history, preserve the older prefix
+      if (
+        prev?.session &&
+        next.session &&
+        prev.session.sessionId === next.session.sessionId &&
+        prev.messages.length > next.messages.length
+      ) {
+        const nextIds = new Set(next.messages.map((m) => m.id));
+        const olderPrefix = prev.messages.filter((m) => !nextIds.has(m.id));
+        if (olderPrefix.length > 0) {
+          const merged = [...olderPrefix, ...next.messages];
+          return {
+            ...next,
+            messages: merged,
+            hasMoreHistory:
+              typeof next.totalMessages === "number"
+                ? merged.length < next.totalMessages
+                : Boolean(prev.hasMoreHistory),
+          };
+        }
+      }
+      return next;
+    });
+    setMemories(next.memories);
+    setPendingApprovals(next.pendingApprovals);
+    setPendingQuestions(next.pendingQuestions ?? []);
+    setPluginNotifications(next.pluginNotifications ?? []);
+    setRunningSessionIds(next.runningSessionIds ?? (next.isRunning && nextSid ? [nextSid] : []));
+
+    if (!initialLocaleSyncedRef.current) {
+      initialLocaleSyncedRef.current = true;
+      const stored = initialStoredLocaleRef.current;
+      if (stored && stored !== next.locale) {
+        void guiApi.setLocale(stored).catch(() => {});
+      } else if (next.locale) {
+        setLocale(next.locale);
+      }
+    } else if (next.locale) {
+      setLocale(next.locale);
+      saveStoredLocale(next.locale);
+    }
+
+    // Clean up live state for sessions that are no longer running
+    const runningSet = new Set(next.runningSessionIds ?? []);
+    if (nextSid && !next.isRunning && !runningSet.has(nextSid)) {
+      const sid = nextSid;
+      setDraftsBySession((prev) => {
+        if (!(sid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sid];
+        return copy;
+      });
+      setLiveToolsBySession((prev) => {
+        if (!(sid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sid];
+        return copy;
+      });
+      setLiveSubAgentsBySession((prev) => {
+        if (!(sid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sid];
+        return copy;
+      });
+    }
+  }, []);
+
   const performRefreshState = useCallback(async () => {
     try {
       const next = await guiApi.getState();
-      const nextSid = next.session?.sessionId ?? "";
-      activeSessionIdRef.current = nextSid;
-      setSnapshot((prev) => {
-        // If staying on the same session and user already loaded older history, preserve the older prefix
-        if (
-          prev?.session &&
-          next.session &&
-          prev.session.sessionId === next.session.sessionId &&
-          prev.messages.length > next.messages.length
-        ) {
-          const nextIds = new Set(next.messages.map((m) => m.id));
-          const olderPrefix = prev.messages.filter((m) => !nextIds.has(m.id));
-          if (olderPrefix.length > 0) {
-            const merged = [...olderPrefix, ...next.messages];
-            return {
-              ...next,
-              messages: merged,
-              hasMoreHistory:
-                typeof next.totalMessages === "number"
-                  ? merged.length < next.totalMessages
-                  : Boolean(prev.hasMoreHistory),
-            };
-          }
-        }
-        return next;
-      });
-      setMemories(next.memories);
-      setPendingApprovals(next.pendingApprovals);
-      setPendingQuestions(next.pendingQuestions ?? []);
-      setPluginNotifications(next.pluginNotifications ?? []);
-      setRunningSessionIds(next.runningSessionIds ?? (next.isRunning && nextSid ? [nextSid] : []));
-
-      if (!initialLocaleSyncedRef.current) {
-        initialLocaleSyncedRef.current = true;
-        const stored = initialStoredLocaleRef.current;
-        if (stored && stored !== next.locale) {
-          void guiApi.setLocale(stored).catch(() => {});
-        } else if (next.locale) {
-          setLocale(next.locale);
-        }
-      } else if (next.locale) {
-        setLocale(next.locale);
-        saveStoredLocale(next.locale);
-      }
-
-      // Clean up live state for sessions that are no longer running
-      const runningSet = new Set(next.runningSessionIds ?? []);
-      if (nextSid && !next.isRunning && !runningSet.has(nextSid)) {
-        const sid = nextSid;
-        setDraftsBySession((prev) => {
-          if (!(sid in prev)) return prev;
-          const copy = { ...prev };
-          delete copy[sid];
-          return copy;
-        });
-        setLiveToolsBySession((prev) => {
-          if (!(sid in prev)) return prev;
-          const copy = { ...prev };
-          delete copy[sid];
-          return copy;
-        });
-        setLiveSubAgentsBySession((prev) => {
-          if (!(sid in prev)) return prev;
-          const copy = { ...prev };
-          delete copy[sid];
-          return copy;
-        });
-      }
+      applyStateSnapshot(next);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [applyStateSnapshot]);
 
   const refreshStateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshStateWaitersRef = useRef<Array<() => void>>([]);
@@ -739,7 +749,16 @@ export function App() {
       onQuestionResolved: ({ id }) => {
         setPendingQuestions((prev) => prev.filter((q) => q.id !== id));
       },
-      onStateChanged: () => {
+      onStateChanged: (payload) => {
+        if (
+          payload.reason === "session_switched" &&
+          payload.sessionId &&
+          recentSelfSwitchRef.current &&
+          recentSelfSwitchRef.current.sessionId === payload.sessionId &&
+          Date.now() < recentSelfSwitchRef.current.expiresAt
+        ) {
+          return;
+        }
         void refreshState();
       },
       onPluginNotification: (event) => {
@@ -985,13 +1004,37 @@ export function App() {
   };
 
   const handleSwitchSession = async (sessionId: string, workspaceId?: string) => {
+    if (
+      !switchingTarget &&
+      sessionId === activeSessionId &&
+      (!workspaceId || workspaceId === snapshot?.session?.workspaceId)
+    ) {
+      return;
+    }
+
+    const seq = ++switchSeqRef.current;
+    setSwitchingTarget({ sessionId, workspaceId });
+    setNotices([]);
+    setErrorBanner(null);
+    recentSelfSwitchRef.current = { sessionId, expiresAt: Date.now() + 2000 };
+
     try {
-      setNotices([]);
-      setErrorBanner(null);
-      await guiApi.switchSession(sessionId, workspaceId ? { workspaceId } : undefined);
-      await refreshState();
+      const res = await guiApi.switchSession(sessionId, workspaceId ? { workspaceId } : undefined);
+      if (seq !== switchSeqRef.current) return;
+      if (res.state) {
+        applyStateSnapshot(res.state);
+      } else {
+        await refreshState();
+      }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      if (seq === switchSeqRef.current) {
+        recentSelfSwitchRef.current = null;
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (seq === switchSeqRef.current) {
+        setSwitchingTarget(null);
+      }
     }
   };
 
@@ -1463,8 +1506,9 @@ export function App() {
             <Sidebar
               locale={locale}
               messages={uiMessages}
-              activeSessionId={snapshot.session.sessionId}
-              activeWorkspaceId={snapshot.session.workspaceId}
+              activeSessionId={switchingTarget?.sessionId ?? snapshot.session.sessionId}
+              activeWorkspaceId={switchingTarget?.workspaceId ?? snapshot.session.workspaceId}
+              switchingSessionId={switchingTarget?.sessionId ?? null}
               projects={snapshot.projects ?? []}
               sessions={snapshot.sessions}
               runningSessionIds={runningSessionIds}
@@ -1551,7 +1595,7 @@ export function App() {
             />
           )}
 
-          <main className="canvas-pane">
+          <main className={`canvas-pane${switchingTarget ? " is-switching" : ""}`}>
             <MessageList
               uiMessages={uiMessages}
               sessionId={activeSessionId}

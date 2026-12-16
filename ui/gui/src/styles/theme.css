@@ -1076,6 +1076,17 @@ pre,
   flex-direction: column;
   background: var(--bg-canvas);
   position: relative;
+  transition: opacity 120ms ease;
+}
+
+.canvas-pane.is-switching {
+  opacity: 0.62;
+  pointer-events: none;
+}
+
+.sidebar-switching-icon {
+  flex-shrink: 0;
+  color: var(--accent);
 }
 
 .messages-scroll {

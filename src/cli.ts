@@ -854,6 +854,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
         workspaceRoot: nextWorkspaceRoot,
         config: nextConfig,
         plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
+        connectMcpInBackground: true,
       });
     },
   });
@@ -883,6 +884,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
           workspaceRoot: nextWorkspaceRoot,
           config: nextConfig,
           plugins: [builtinCommandsPlugin, defaultTuiPlugin, guiPlugin],
+          connectMcpInBackground: true,
         });
       },
     });

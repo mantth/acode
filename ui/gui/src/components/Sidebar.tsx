@@ -120,6 +120,7 @@ interface SidebarProps {
   messages: GuiMessages;
   activeSessionId: string;
   activeWorkspaceId: string;
+  switchingSessionId?: string | null;
   projects: GuiProjectSummary[];
   sessions: SessionRecord[];
   runningSessionIds: string[];
@@ -170,6 +171,7 @@ export function Sidebar({
   messages,
   activeSessionId,
   activeWorkspaceId,
+  switchingSessionId = null,
   projects,
   sessions,
   runningSessionIds,
@@ -786,6 +788,7 @@ export function Sidebar({
                           ) : (
                             visibleSessions.map((s) => {
                               const isActive = s.sessionId === activeSessionId;
+                              const isSwitching = s.sessionId === switchingSessionId;
                               const isSub = s.depth > 0 || s.role !== "main";
                               const isRunning = runningSet.has(s.sessionId);
                               const pendingCount = approvalsBySession.get(s.sessionId) ?? 0;
@@ -809,11 +812,18 @@ export function Sidebar({
                                   >
                                     <div className="sidebar-row-main">
                                       <span className="sidebar-row-title-line">
-                                        {isRunning && (
-                                          <span
-                                            className="status-dot running"
-                                            title={t.runningBadge(1)}
+                                        {isSwitching ? (
+                                          <RefreshIcon
+                                            size={11}
+                                            className="spin-icon sidebar-switching-icon"
                                           />
+                                        ) : (
+                                          isRunning && (
+                                            <span
+                                              className="status-dot running"
+                                              title={t.runningBadge(1)}
+                                            />
+                                          )
                                         )}
                                         <span className="sidebar-row-title">
                                           {s.title || t.untitledSession}

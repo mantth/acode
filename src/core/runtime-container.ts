@@ -47,6 +47,11 @@ export interface CreateRuntimeContainerOptions {
   homeDir?: string;
   plugins?: AgentPlugin[];
   connectMcp?: boolean;
+  /**
+   * When true (and `connectMcp` is not false), connect MCP servers in the background
+   * instead of blocking container creation until all MCP servers finish handshaking.
+   */
+  connectMcpInBackground?: boolean;
   /** Auto-sync remote models at startup for providers with preferRemoteModels (default: true) */
   syncRemoteModels?: boolean;
   fetchImpl?: typeof fetch;
@@ -214,6 +219,7 @@ async function initExtensionsLayer(params: {
   providerRegistry: LLMProviderRegistry;
   inlinePlugins?: AgentPlugin[];
   connectMcp?: boolean;
+  connectMcpInBackground?: boolean;
   syncRemoteModels?: boolean;
 }): Promise<void> {
   if (params.inlinePlugins) {
@@ -236,19 +242,29 @@ async function initExtensionsLayer(params: {
   }
 
   if (params.connectMcp !== false && Object.keys(params.config.mcpServers).length > 0) {
-    await params.mcpManager.connectAll(params.config.mcpServers);
-    params.mcpManager.startHealthCheck();
+    const connectMcpTask = async () => {
+      await params.mcpManager.connectAll(params.config.mcpServers);
+      params.mcpManager.startHealthCheck();
 
-    // Auto-enable the bundled ateam-inbox plugin when any connected MCP server exposes `poll_inbox`
-    const explicitlyLoaded = params.config.plugins.includes("ateam-inbox");
-    const disabledByEnv = process.env.ACODE_ATEAM_PLUGIN === "0";
-    if (!explicitlyLoaded && !disabledByEnv) {
-      const hasPollInboxTool = params.toolRegistry
-        .list()
-        .some((t) => t.category === "mcp" && /^mcp__.+__poll_inbox$/.test(t.name));
-      if (hasPollInboxTool) {
-        await params.pluginHost.loadExternalPlugin("ateam-inbox", params.workspace.workspaceRoot);
+      // Auto-enable the bundled ateam-inbox plugin when any connected MCP server exposes `poll_inbox`
+      const explicitlyLoaded = params.config.plugins.includes("ateam-inbox");
+      const disabledByEnv = process.env.ACODE_ATEAM_PLUGIN === "0";
+      if (!explicitlyLoaded && !disabledByEnv) {
+        const hasPollInboxTool = params.toolRegistry
+          .list()
+          .some((t) => t.category === "mcp" && /^mcp__.+__poll_inbox$/.test(t.name));
+        if (hasPollInboxTool) {
+          await params.pluginHost.loadExternalPlugin("ateam-inbox", params.workspace.workspaceRoot);
+        }
       }
+    };
+
+    if (params.connectMcpInBackground) {
+      void connectMcpTask().catch(() => {
+        // Individual server failures are tracked on mcpManager and surfaced to subscribers.
+      });
+    } else {
+      await connectMcpTask();
     }
   }
 
@@ -342,6 +358,7 @@ export async function createRuntimeContainer(
       providerRegistry,
       inlinePlugins: options.plugins,
       connectMcp: options.connectMcp,
+      connectMcpInBackground: options.connectMcpInBackground,
       syncRemoteModels: options.syncRemoteModels,
     });
   } catch (err) {
