@@ -110,6 +110,8 @@ export interface AgentMessage {
   model?: string;
   provider?: string;
   usage?: TokenUsage;
+  /** Elapsed LLM generation duration in milliseconds for this assistant message */
+  durationMs?: number;
   stopReason?: StopReason;
   metadata?: Record<string, unknown>;
 }

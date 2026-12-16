@@ -153,6 +153,7 @@ export interface GuiMessages {
     tokensInOut: (input: string, output: string) => string;
     cacheHitBadge: (rate: string) => string;
     cacheHitTooltip: (cached: string, totalPrompt: string, write?: string) => string;
+    tokenSpeedTooltip: (output: string, seconds: string, speed: string) => string;
     streaming: string;
     thinkingStreaming: string;
     thoughtProcess: string;
@@ -502,6 +503,8 @@ const EN_MESSAGES: GuiMessages = {
       write
         ? `Turn prompt cache hit: ${cached} / ${totalPrompt} input tokens (cache write: ${write})`
         : `Turn prompt cache hit: ${cached} / ${totalPrompt} input tokens`,
+    tokenSpeedTooltip: (output, seconds, speed) =>
+      `Turn output speed: ${output} output tokens in ${seconds}s (${speed})`,
     streaming: "streaming",
     thinkingStreaming: "Thinking...",
     thoughtProcess: "Thought process",
@@ -926,6 +929,8 @@ const ZH_MESSAGES: GuiMessages = {
       write
         ? `本轮提示词缓存命中：${cached} / ${totalPrompt} 输入 Token（写入缓存：${write}）`
         : `本轮提示词缓存命中：${cached} / ${totalPrompt} 输入 Token`,
+    tokenSpeedTooltip: (output, seconds, speed) =>
+      `本轮输出速度：${output} 输出 Token / ${seconds}s（${speed}）`,
     streaming: "输出中",
     thinkingStreaming: "思考中...",
     thoughtProcess: "思考过程",

@@ -21,7 +21,7 @@ import {
   tallyToolCalls,
 } from "../utils/render-segments";
 import { isNearBottom, isScrollAwayIntent } from "../utils/scroll-follow";
-import { computeSessionCacheStats } from "../utils/usage";
+import { computeSessionCacheStats, computeSessionSpeedStats } from "../utils/usage";
 import {
   AcodeLogo,
   ArrowUpIcon,
@@ -417,6 +417,7 @@ export function MessageList({
   );
 
   const cacheStats = useMemo(() => computeSessionCacheStats(messages), [messages]);
+  const speedStats = useMemo(() => computeSessionSpeedStats(messages), [messages]);
 
   const liveToolById = useMemo(() => {
     const map = new Map<string, LiveToolActivity>();
@@ -902,6 +903,7 @@ export function MessageList({
               const fullText = textBlocks.map((b) => b.text).join("");
 
               const turnCache = cacheStats.byAssistantMessageId.get(msg.id);
+              const turnSpeed = speedStats.get(msg.id);
               const cachePillClass =
                 turnCache && turnCache.hitRate >= 0.5
                   ? "pill success"
@@ -950,7 +952,7 @@ export function MessageList({
                     );
                   })}
 
-                  {(msg.usage || turnCache) && (
+                  {(msg.usage || turnCache || turnSpeed) && (
                     <div className="msg-meta msg-footer-meta">
                       {msg.usage && (
                         <span className="mono">
@@ -972,6 +974,18 @@ export function MessageList({
                           )}
                         >
                           {t.cacheHitBadge(turnCache.hitRateLabel)}
+                        </span>
+                      )}
+                      {turnSpeed && (
+                        <span
+                          className="pill mono"
+                          title={t.tokenSpeedTooltip(
+                            turnSpeed.outputTokens.toLocaleString(),
+                            (turnSpeed.durationMs / 1000).toFixed(1),
+                            turnSpeed.speedLabel,
+                          )}
+                        >
+                          {turnSpeed.speedLabel}
                         </span>
                       )}
                     </div>

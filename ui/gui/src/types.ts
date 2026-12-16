@@ -110,6 +110,7 @@ export interface AgentMessage {
   model?: string;
   provider?: string;
   usage?: TokenUsage;
+  durationMs?: number;
   stopReason?: string;
   metadata?: Record<string, unknown>;
 }

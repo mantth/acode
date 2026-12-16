@@ -127,3 +127,70 @@ export function computeSessionCacheStats(messages: AgentMessage[]): {
 
   return { byAssistantMessageId, latestTurn, sessionTotal };
 }
+
+export interface TurnSpeedStats {
+  outputTokens: number;
+  durationMs: number;
+  tokensPerSecond: number;
+  /** Formatted speed string, e.g. "42.6 tok/s" */
+  speedLabel: string;
+}
+
+export function formatTokenSpeed(tokensPerSecond: number): string {
+  if (!Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return "0 tok/s";
+  if (tokensPerSecond >= 100) return `${Math.round(tokensPerSecond)} tok/s`;
+  return `${tokensPerSecond.toFixed(1)} tok/s`;
+}
+
+/**
+ * Computes per-turn aggregated output token speed keyed by the final successful assistant message
+ * ID of each turn. Mirrors `computeSessionCacheStats` so multi-step tool turns report the turn's
+ * combined LLM output tokens divided by combined LLM generation time.
+ */
+export function computeSessionSpeedStats(messages: AgentMessage[]): Map<string, TurnSpeedStats> {
+  const byAssistantMessageId = new Map<string, TurnSpeedStats>();
+
+  let turnOutputTokens = 0;
+  let turnDurationMs = 0;
+  let lastAssistantMsg: AgentMessage | null = null;
+
+  const flushTurn = () => {
+    if (
+      lastAssistantMsg &&
+      lastAssistantMsg.stopReason !== "aborted" &&
+      lastAssistantMsg.stopReason !== "error" &&
+      turnOutputTokens > 0 &&
+      turnDurationMs > 0
+    ) {
+      const tokensPerSecond = turnOutputTokens / (turnDurationMs / 1000);
+      byAssistantMessageId.set(lastAssistantMsg.id, {
+        outputTokens: turnOutputTokens,
+        durationMs: turnDurationMs,
+        tokensPerSecond,
+        speedLabel: formatTokenSpeed(tokensPerSecond),
+      });
+    }
+    turnOutputTokens = 0;
+    turnDurationMs = 0;
+    lastAssistantMsg = null;
+  };
+
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      flushTurn();
+      continue;
+    }
+    if (msg.role === "assistant") {
+      lastAssistantMsg = msg;
+      const out = msg.usage?.outputTokens ?? 0;
+      const dur = msg.durationMs ?? 0;
+      if (out > 0 && dur > 0) {
+        turnOutputTokens += out;
+        turnDurationMs += dur;
+      }
+    }
+  }
+  flushTurn();
+
+  return byAssistantMessageId;
+}

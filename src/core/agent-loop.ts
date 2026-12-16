@@ -502,9 +502,11 @@ export class AgentLoop {
         const toolCalls: ToolCallContentBlock[] = [];
         let stepUsage: TokenUsage | undefined;
         let stepStopReason: StopReason = "stop";
+        let stepDurationMs: number | undefined;
 
         for (let attempt = 0; ; attempt++) {
           let hasEmittedOutput = false;
+          const attemptStartedAt = Date.now();
           try {
             turnTimeouts.startIdle();
             for await (const ev of withStreamCancellation(
@@ -591,6 +593,7 @@ export class AgentLoop {
               }
             }
             turnTimeouts.stopIdle();
+            stepDurationMs = Math.max(1, Date.now() - attemptStartedAt);
             break;
           } catch (err) {
             turnTimeouts.stopIdle();
@@ -690,6 +693,7 @@ export class AgentLoop {
           model,
           provider: providerName,
           usage: stepUsage,
+          ...(stepDurationMs !== undefined ? { durationMs: stepDurationMs } : {}),
           stopReason: stepStopReason,
         };
 
