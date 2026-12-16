@@ -33,6 +33,7 @@ const PATH_SCOPED_FILE_TOOLS = new Set([
   "write",
   "edit",
   "grep",
+  "rg",
   "glob",
   "skill_write",
   "skill_delete",

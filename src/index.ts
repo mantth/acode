@@ -298,6 +298,12 @@ export {
   loadWorkspaceInstructions,
 } from "./memory/workspace-loader.js";
 export {
+  type ArborInboxItem,
+  type ArborInboxPluginOptions,
+  type ArborPendingApproval,
+  createArborInboxPlugin,
+} from "./plugins/arbor-inbox/index.js";
+export {
   ASK_QUESTION_UNAVAILABLE_MESSAGE,
   type AskQuestionArgs,
   type AskQuestionPluginOptions,
@@ -305,12 +311,6 @@ export {
   createAskQuestionPlugin,
   createAskQuestionTool,
 } from "./plugins/ask-question/index.js";
-export {
-  type ArborInboxItem,
-  type ArborInboxPluginOptions,
-  type ArborPendingApproval,
-  createArborInboxPlugin,
-} from "./plugins/arbor-inbox/index.js";
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
 export {
@@ -334,6 +334,13 @@ export {
   type PtcToolCallRecord,
   ptcPlugin,
 } from "./plugins/ptc/index.js";
+export {
+  createRgTool,
+  createRipgrepPlugin,
+  probeRipgrep,
+  type RipgrepPluginOptions,
+  type RipgrepProbeResult,
+} from "./plugins/ripgrep/index.js";
 export {
   type ContextGrowthPoint,
   createTraceInspectorPlugin,

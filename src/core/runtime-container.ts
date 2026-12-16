@@ -7,14 +7,15 @@ import { LLMProviderRegistry } from "../llm/registry.js";
 import { MCPManager } from "../mcp/manager.js";
 import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
-import { createAskQuestionPlugin } from "../plugins/ask-question/index.js";
 import { createArborInboxPlugin } from "../plugins/arbor-inbox/index.js";
+import { createAskQuestionPlugin } from "../plugins/ask-question/index.js";
 import { PluginHost } from "../plugins/host.js";
 import {
   createOpencodeProviderPlugin,
   isOpencodeProviderConfig,
 } from "../plugins/opencode/index.js";
 import { createPtcPlugin } from "../plugins/ptc/index.js";
+import { createRipgrepPlugin } from "../plugins/ripgrep/index.js";
 import { createTraceInspectorPlugin } from "../plugins/trace-inspector/index.js";
 import type { AgentPlugin } from "../plugins/types.js";
 import {
@@ -143,6 +144,7 @@ function initCapabilitiesLayer(params: {
     createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
   pluginHost.registerOptionalPluginFactory("ptc", () => createPtcPlugin(() => params.config.ptc));
+  pluginHost.registerOptionalPluginFactory("ripgrep", () => createRipgrepPlugin());
   pluginHost.registerOptionalPluginFactory("trace-inspector", () =>
     createTraceInspectorPlugin({
       tracesDir: join(params.workspace.workspaceDataDir, "traces"),
