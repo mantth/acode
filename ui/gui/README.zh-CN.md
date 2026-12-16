@@ -146,7 +146,7 @@ api.registerPanel({
 | 方法                                         | 说明                                                                                                                     |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `window.acodePanel.sendPrompt(text)`         | 向当前活动会话发送提示词（会话运行中时忽略）。                                                                           |
-| `window.acodePanel.runCommand(command)`      | 执行已注册的斜杠命令（需以 `/` 开头，例如 `"/ateam check"`）。                                                           |
+| `window.acodePanel.runCommand(command)`      | 执行已注册的斜杠命令（需以 `/` 开头，例如 `"/arbor check"`）。                                                           |
 | `window.acodePanel.invoke(action, payload?)` | 调用 `POST /api/plugin-panels/:id/action`，返回 Promise（对应插件 `onAction` 的返回值或错误），成功后自动刷新 GUI 状态。 |
 | `window.acodePanel.onData(listener)`         | 订阅宿主通过 `acode:panel-data` 热推送的结构化 `panel.data`（无需重载 iframe），返回取消订阅函数并自动回放最新数据。   |
 | `window.acodePanel.getData()`                | 同步获取当前 iframe 收到的最新 `panel.data`。                                                                            |
@@ -242,7 +242,7 @@ export default {
 }
 ```
 
-完整内置实践可参考完全基于通用 `PluginAPI` 实现的 [`src/plugins/ateam-inbox/index.ts`](../../src/plugins/ateam-inbox/index.ts)。
+完整内置实践可参考完全基于通用 `PluginAPI` 实现的 [`src/plugins/arbor-inbox/index.ts`](../../src/plugins/arbor-inbox/index.ts)。
 
 ---
 

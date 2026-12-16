@@ -5,7 +5,7 @@ import type { AgentConfig } from "../../config/types.js";
 import { pickText } from "../../i18n/index.js";
 import type { AgentPlugin, MCPServerStatus, PluginAPI } from "../types.js";
 
-export interface ATeamInboxItem {
+export interface ArborInboxItem {
   deliveryId: string;
   messageId?: string;
   seq?: number;
@@ -16,25 +16,25 @@ export interface ATeamInboxItem {
   createdAt?: string;
 }
 
-export interface ATeamPendingApproval {
+export interface ArborPendingApproval {
   id: string;
   sender?: string;
   summary: string;
   createdAt?: string;
 }
 
-export interface ATeamInboxPluginOptions {
-  /** Poll interval in milliseconds (default: 15000 or ACODE_ATEAM_POLL_INTERVAL_MS) */
+export interface ArborInboxPluginOptions {
+  /** Poll interval in milliseconds (default: 15000 or ACODE_ARBOR_POLL_INTERVAL_MS) */
   pollIntervalMs?: number;
-  /** Auto-trigger agent turn when new messages arrive while idle (default: false or ACODE_ATEAM_AUTO_CONSUME=1) */
+  /** Auto-trigger agent turn when new messages arrive while idle (default: false or ACODE_ARBOR_AUTO_CONSUME=1) */
   autoConsume?: boolean;
-  /** Optional explicit JSON path for persisting plugin settings (defaults to <homeDir>/ateam-inbox-settings.json) */
+  /** Optional explicit JSON path for persisting plugin settings (defaults to <homeDir>/arbor-inbox-settings.json) */
   settingsPath?: string | null;
   /** Coalesce debounce window for burst MCP push notifications in ms (default: 350) */
   pushCoalesceMs?: number;
 }
 
-interface PersistedATeamSettings {
+interface PersistedArborSettings {
   pollIntervalMs?: number;
   autoConsume?: boolean;
   running?: boolean;
@@ -50,12 +50,12 @@ const DEFAULT_PUSH_COALESCE_MS = 350;
 /** Per-message and per-batch inline body caps for consume/handle prompts */
 const MAX_INLINE_MESSAGE_CHARS = 1_600;
 const MAX_INLINE_BATCH_CHARS = 6_000;
-const ATEAM_INBOX_RESOURCE_URI = "ateam://inbox/pending";
-const ATEAM_APPROVALS_RESOURCE_URI = "ateam://approvals/pending";
+const ARBOR_INBOX_RESOURCE_URI = "arbor://inbox/pending";
+const ARBOR_APPROVALS_RESOURCE_URI = "arbor://approvals/pending";
 /** Must match the `name` returned by the plugin and therefore the auto-prompt resolver key */
-const PLUGIN_NAME = "ateam-inbox";
+const PLUGIN_NAME = "arbor-inbox";
 
-export interface ATeamPanelServerData {
+export interface ArborPanelServerData {
   serverName: string;
   connected: boolean;
   pushActive: boolean;
@@ -78,13 +78,13 @@ export interface ATeamPanelServerData {
   }>;
 }
 
-export interface ATeamPanelData {
+export interface ArborPanelData {
   running: boolean;
   pollIntervalSec: number;
   effectivePollSec: number;
   autoConsume: boolean;
   pushActive: boolean;
-  servers: ATeamPanelServerData[];
+  servers: ArborPanelServerData[];
 }
 
 /**
@@ -92,7 +92,7 @@ export interface ATeamPanelData {
  * incrementally via `window.acodePanel.onData` so scroll position and open Settings controls
  * are never reset when messages arrive or get acknowledged.
  */
-const ATEAM_PANEL_TEMPLATE_HTML = `
+const ARBOR_PANEL_TEMPLATE_HTML = `
 <style>
   [hidden] { display: none !important; }
   body { padding: 8px 10px; }
@@ -354,7 +354,7 @@ const ATEAM_PANEL_TEMPLATE_HTML = `
 })();
 </script>`;
 
-interface DiscoveredATeamServer {
+interface DiscoveredArborServer {
   serverName: string;
   pollToolName: string;
   approvalsToolName?: string;
@@ -368,12 +368,12 @@ function parseTimestampMs(raw?: string): number | null {
 }
 
 /**
- * Deterministic FIFO ordering for ATeam inbox deliveries:
+ * Deterministic FIFO ordering for Arbor inbox deliveries:
  * 1. Numeric `seq` ascending (when both items have `seq`)
  * 2. `createdAt` timestamp ascending (when both parse to valid dates)
  * 3. `deliveryId` lexicographical ascending as final tie-breaker
  */
-export function sortInboxItemsFifo(items: ATeamInboxItem[]): ATeamInboxItem[] {
+export function sortInboxItemsFifo(items: ArborInboxItem[]): ArborInboxItem[] {
   return [...items].sort((a, b) => {
     if (typeof a.seq === "number" && typeof b.seq === "number" && a.seq !== b.seq) {
       return a.seq - b.seq;
@@ -389,7 +389,7 @@ export function sortInboxItemsFifo(items: ATeamInboxItem[]): ATeamInboxItem[] {
   });
 }
 
-function sortApprovalsFifo(list: ATeamPendingApproval[]): ATeamPendingApproval[] {
+function sortApprovalsFifo(list: ArborPendingApproval[]): ArborPendingApproval[] {
   return [...list].sort((a, b) => {
     const ta = parseTimestampMs(a.createdAt);
     const tb = parseTimestampMs(b.createdAt);
@@ -400,7 +400,7 @@ function sortApprovalsFifo(list: ATeamPendingApproval[]): ATeamPendingApproval[]
   });
 }
 
-function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
+function parsePollInboxOutput(raw: string): ArborInboxItem[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   let parsed: unknown;
@@ -419,7 +419,7 @@ function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
         ? parsed
         : [];
 
-  const items: ATeamInboxItem[] = [];
+  const items: ArborInboxItem[] = [];
   for (const entry of rawItems) {
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
@@ -477,7 +477,7 @@ function parsePollInboxOutput(raw: string): ATeamInboxItem[] {
   return sortInboxItemsFifo(items);
 }
 
-function parsePendingApprovalsOutput(raw: string): ATeamPendingApproval[] {
+function parsePendingApprovalsOutput(raw: string): ArborPendingApproval[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   let parsed: unknown;
@@ -494,7 +494,7 @@ function parsePendingApprovalsOutput(raw: string): ATeamPendingApproval[] {
       ? obj.items
       : [];
 
-  const list: ATeamPendingApproval[] = [];
+  const list: ArborPendingApproval[] = [];
   for (const entry of rawList) {
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
@@ -518,18 +518,18 @@ function clampPollIntervalMs(ms: number): number {
   return Math.max(MIN_POLL_INTERVAL_MS, Math.min(MAX_POLL_INTERVAL_MS, Math.round(ms)));
 }
 
-function loadPersistedSettings(filePath: string | null): PersistedATeamSettings | null {
+function loadPersistedSettings(filePath: string | null): PersistedArborSettings | null {
   if (!filePath || !existsSync(filePath)) return null;
   try {
     const raw = readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw) as PersistedATeamSettings;
+    const parsed = JSON.parse(raw) as PersistedArborSettings;
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
   }
 }
 
-function savePersistedSettings(filePath: string | null, settings: PersistedATeamSettings): void {
+function savePersistedSettings(filePath: string | null, settings: PersistedArborSettings): void {
   if (!filePath) return;
   try {
     mkdirSync(dirname(filePath), { recursive: true });
@@ -545,17 +545,17 @@ function clipPreview(text: string, maxLen = 120): string {
 }
 
 /**
- * Proactive ATeam MCP Inbox plugin built purely on the generic PluginAPI:
+ * Proactive Arbor MCP Inbox plugin built purely on the generic PluginAPI:
  * - Auto-discovers any connected MCP server exposing `poll_inbox` via `api.listTools()`
  * - Periodically peeks the durable inbox (`peek: true`) via `api.executeTool()`
  * - Enforces deterministic FIFO ordering (`seq` -> `createdAt` -> `deliveryId`)
  * - Pushes declarative notifications & action buttons via `api.notify()`
  * - Maintains a live topbar status pill via `api.setStatusItem()`
  * - Injects FIFO-ordered pending inbox summary into LLM context via `onContextBuild`
- * - Exposes `/ateam` slash command & panel Settings UI for poll interval, pause/resume, and auto-consume
+ * - Exposes `/arbor` slash command & panel Settings UI for poll interval, pause/resume, and auto-consume
  */
-export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): AgentPlugin {
-  const envInterval = Number(process.env.ACODE_ATEAM_POLL_INTERVAL_MS);
+export function createArborInboxPlugin(options: ArborInboxPluginOptions = {}): AgentPlugin {
+  const envInterval = Number(process.env.ACODE_ARBOR_POLL_INTERVAL_MS);
   let pollIntervalMs = clampPollIntervalMs(
     options.pollIntervalMs ??
       (Number.isFinite(envInterval) && envInterval >= MIN_POLL_INTERVAL_MS
@@ -564,8 +564,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   );
   let autoConsume =
     options.autoConsume ??
-    (process.env.ACODE_ATEAM_AUTO_CONSUME === "1" ||
-      process.env.ACODE_ATEAM_AUTO_CONSUME === "true");
+    (process.env.ACODE_ARBOR_AUTO_CONSUME === "1" ||
+      process.env.ACODE_ARBOR_AUTO_CONSUME === "true");
 
   let settingsFilePath: string | null = options.settingsPath ?? null;
   const pushCoalesceMs =
@@ -597,9 +597,9 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 
   const seenDeliveryIdsByServer = new Map<string, Set<string>>();
   const seenApprovalIdsByServer = new Map<string, Set<string>>();
-  const latestItemsByServer = new Map<string, ATeamInboxItem[]>();
-  const latestApprovalsByServer = new Map<string, ATeamPendingApproval[]>();
-  const knownServers = new Map<string, DiscoveredATeamServer>();
+  const latestItemsByServer = new Map<string, ArborInboxItem[]>();
+  const latestApprovalsByServer = new Map<string, ArborPendingApproval[]>();
+  const knownServers = new Map<string, DiscoveredArborServer>();
   const serverErrors = new Map<string, string>();
   const pushSubscriptions = new Map<string, Array<() => Promise<void>>>();
   const hasInboxResource = new Set<string>();
@@ -640,11 +640,11 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     return { connected: false, error: errText };
   };
 
-  const discoverServers = (): DiscoveredATeamServer[] => {
+  const discoverServers = (): DiscoveredArborServer[] => {
     if (!apiRef) return [];
     const tools = apiRef.listTools();
     const toolNames = new Set(tools.map((t) => t.name));
-    const found: DiscoveredATeamServer[] = [];
+    const found: DiscoveredArborServer[] = [];
 
     for (const tool of tools) {
       if (tool.category !== "mcp") continue;
@@ -653,7 +653,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       const serverName = match[1];
       const approvalsName = `mcp__${serverName}__list_pending_approvals`;
       const ackName = `mcp__${serverName}__ack_message`;
-      const entry: DiscoveredATeamServer = {
+      const entry: DiscoveredArborServer = {
         serverName,
         pollToolName: tool.name,
         ...(toolNames.has(approvalsName) ? { approvalsToolName: approvalsName } : {}),
@@ -665,10 +665,10 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     return found;
   };
 
-  const listTrackedServers = (): DiscoveredATeamServer[] => {
+  const listTrackedServers = (): DiscoveredArborServer[] => {
     const active = discoverServers();
     const byName = new Map(active.map((s) => [s.serverName, s]));
-    // Keep previously discovered ATeam servers visible while disconnected so user can see status & reconnect
+    // Keep previously discovered Arbor servers visible while disconnected so user can see status & reconnect
     for (const [name, cached] of knownServers.entries()) {
       if (!byName.has(name)) {
         const mcpStatus = findMcpStatus(name);
@@ -730,13 +730,13 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
         const resources = await apiRef.listMcpResources(srv.serverName).catch(() => []);
         const uris = new Set(resources.map((r) => r.uri));
         const targetUris: string[] = [];
-        if (uris.has(ATEAM_INBOX_RESOURCE_URI)) {
+        if (uris.has(ARBOR_INBOX_RESOURCE_URI)) {
           hasInboxResource.add(srv.serverName);
-          targetUris.push(ATEAM_INBOX_RESOURCE_URI);
+          targetUris.push(ARBOR_INBOX_RESOURCE_URI);
         }
-        if (uris.has(ATEAM_APPROVALS_RESOURCE_URI)) {
+        if (uris.has(ARBOR_APPROVALS_RESOURCE_URI)) {
           hasApprovalsResource.add(srv.serverName);
-          targetUris.push(ATEAM_APPROVALS_RESOURCE_URI);
+          targetUris.push(ARBOR_APPROVALS_RESOURCE_URI);
         }
         if (targetUris.length === 0) continue;
 
@@ -783,39 +783,39 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     });
 
     if (total === 0 && disconnectedServers.length === 0) {
-      apiRef.removeStatusItem("ateam-inbox");
+      apiRef.removeStatusItem("arbor-inbox");
     } else if (disconnectedServers.length > 0 && total === 0) {
       apiRef.setStatusItem({
-        id: "ateam-inbox",
-        label: "ATeam Offline",
-        labelI18n: { zh: "ATeam 断联" },
-        tooltip: `ATeam MCP disconnected (${disconnectedServers.map((s) => s.serverName).join(", ")}) — click to open panel & reconnect`,
+        id: "arbor-inbox",
+        label: "Arbor Offline",
+        labelI18n: { zh: "Arbor 断联" },
+        tooltip: `Arbor MCP disconnected (${disconnectedServers.map((s) => s.serverName).join(", ")}) — click to open panel & reconnect`,
         tooltipI18n: {
-          zh: `ATeam MCP 已断开（${disconnectedServers.map((s) => s.serverName).join("、")}）— 点击打开面板重连`,
+          zh: `Arbor MCP 已断开（${disconnectedServers.map((s) => s.serverName).join("、")}）— 点击打开面板重连`,
         },
         tone: "danger",
-        action: { kind: "open_panel", payload: "ateam-inbox" },
+        action: { kind: "open_panel", payload: "arbor-inbox" },
       });
     } else {
       apiRef.setStatusItem({
-        id: "ateam-inbox",
-        label: `ATeam ${total}`,
-        labelI18n: { zh: `ATeam ${total}` },
+        id: "arbor-inbox",
+        label: `Arbor ${total}`,
+        labelI18n: { zh: `Arbor ${total}` },
         tooltip: `${totalMessages} unconsumed message(s), ${totalApprovals} pending approval(s) — click to open panel`,
         tooltipI18n: {
           zh: `${totalMessages} 条未消费消息，${totalApprovals} 条待审批 — 点击打开面板`,
         },
         tone: disconnectedServers.length > 0 ? "danger" : totalApprovals > 0 ? "warning" : "accent",
-        action: { kind: "open_panel", payload: "ateam-inbox" },
+        action: { kind: "open_panel", payload: "arbor-inbox" },
       });
     }
 
     if (servers.length === 0) {
-      apiRef.removePanel("ateam-inbox");
+      apiRef.removePanel("arbor-inbox");
       return;
     }
 
-    const panelServers: ATeamPanelServerData[] = servers.map((srv) => {
+    const panelServers: ArborPanelServerData[] = servers.map((srv) => {
       const mcpStatus = findMcpStatus(srv.serverName);
       const isConnected = mcpStatus ? mcpStatus.connected : true;
       const errMsg = !isConnected
@@ -847,7 +847,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
           id: a.id,
           sender: a.sender ?? "approval",
           summary: a.summary,
-          reviewPrompt: `Inspect pending ATeam approval ${a.id} via ${srv.approvalsToolName ?? "list_pending_approvals"} and help review it.`,
+          reviewPrompt: `Inspect pending Arbor approval ${a.id} via ${srv.approvalsToolName ?? "list_pending_approvals"} and help review it.`,
         })),
       };
     });
@@ -857,7 +857,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     const allPushActive =
       panelServers.length > 0 && panelServers.every((s) => s.connected && s.pushActive);
 
-    const panelData: ATeamPanelData = {
+    const panelData: ArborPanelData = {
       running,
       pollIntervalSec,
       effectivePollSec,
@@ -867,13 +867,13 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     };
 
     apiRef.registerPanel({
-      id: "ateam-inbox",
-      title: "ATeam Inbox",
-      titleI18n: { zh: "ATeam 收件箱" },
+      id: "arbor-inbox",
+      title: "Arbor Inbox",
+      titleI18n: { zh: "Arbor 收件箱" },
       icon: "inbox",
       placement: "sidebar",
       badge: total > 0 ? String(total) : disconnectedServers.length > 0 ? "!" : undefined,
-      html: ATEAM_PANEL_TEMPLATE_HTML,
+      html: ARBOR_PANEL_TEMPLATE_HTML,
       data: panelData,
       onAction: async ({ action, payload }) => {
         if (action === "refresh") {
@@ -992,7 +992,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             nextItems.length === 0 &&
             (latestApprovalsByServer.get(serverName)?.length ?? 0) === 0
           ) {
-            apiRef.dismissNotification(`ateam-inbox:${serverName}`);
+            apiRef.dismissNotification(`arbor-inbox:${serverName}`);
           }
           syncStatusAndPanel();
           await pollOnce(false, { waitIfBusy: true });
@@ -1004,7 +1004,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   };
 
   const formatInlineMessageBlock = (
-    item: ATeamInboxItem,
+    item: ArborInboxItem,
     idx: number,
     maxChars: number,
   ): { block: string; truncated: boolean } => {
@@ -1022,8 +1022,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
   };
 
   const buildSingleHandlePrompt = (
-    srv: DiscoveredATeamServer,
-    item: ATeamInboxItem,
+    srv: DiscoveredArborServer,
+    item: ArborInboxItem,
     idx: number,
   ): string => {
     const { block, truncated } = formatInlineMessageBlock(item, idx, MAX_INLINE_MESSAGE_CHARS);
@@ -1033,8 +1033,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       : "";
     const fetchHint = truncated
       ? `The message body above was truncated; call ${srv.pollToolName} (peek: false) if you need the full text.`
-      : `The full message content is already provided below from live ATeam sync — do NOT call ${srv.pollToolName} again unless you need extra metadata.`;
-    return `[ATeam Inbox: ${srv.serverName}] Handle this message, reply via send_message if appropriate, and acknowledge it with ${ackTool}(delivery_id="${item.deliveryId}"). ${fetchHint}${pushNote}\n\n${block}`;
+      : `The full message content is already provided below from live Arbor sync — do NOT call ${srv.pollToolName} again unless you need extra metadata.`;
+    return `[Arbor Inbox: ${srv.serverName}] Handle this message, reply via send_message if appropriate, and acknowledge it with ${ackTool}(delivery_id="${item.deliveryId}"). ${fetchHint}${pushNote}\n\n${block}`;
   };
 
   /**
@@ -1045,7 +1045,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
    * "already handled, skip the turn". Deliberately reads `latestItemsByServer` rather than
    * a snapshot captured earlier so a queued tick can never replay an acked delivery.
    */
-  const buildConsumePrompt = (srv: DiscoveredATeamServer): string | null => {
+  const buildConsumePrompt = (srv: DiscoveredArborServer): string | null => {
     const items = sortInboxItemsFifo(latestItemsByServer.get(srv.serverName) ?? []);
     const approvals = latestApprovalsByServer.get(srv.serverName) ?? [];
     if (items.length === 0 && approvals.length === 0) return null;
@@ -1092,12 +1092,12 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
         ? ""
         : anyTruncated
           ? ` Some message bodies were truncated; call ${srv.pollToolName} (peek: false) only if you need the full text.`
-          : ` Full message contents are already included below from live ATeam sync — skip calling ${srv.pollToolName} unless you need extra metadata or attachments.`;
+          : ` Full message contents are already included below from live Arbor sync — skip calling ${srv.pollToolName} unless you need extra metadata or attachments.`;
     const pushNote = isServerPushActive(srv.serverName)
       ? ` MCP real-time push is active — after replying and acknowledging, finish your turn and do NOT loop or sleep calling ${srv.pollToolName} to wait for teammate replies.`
       : "";
 
-    return `[ATeam Inbox: ${srv.serverName}] Handle the pending ATeam inbox items below.${orderedDeliveryHint}${fetchHint} Reply if appropriate and acknowledge each processed delivery with ${ackTool} before moving to the next.${pushNote}\n\n${sections.join("\n\n")}`;
+    return `[Arbor Inbox: ${srv.serverName}] Handle the pending Arbor inbox items below.${orderedDeliveryHint}${fetchHint} Reply if appropriate and acknowledge each processed delivery with ${ackTool} before moving to the next.${pushNote}\n\n${sections.join("\n\n")}`;
   };
 
   /**
@@ -1131,7 +1131,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             nextItems.length === 0 &&
             (latestApprovalsByServer.get(serverName)?.length ?? 0) === 0
           ) {
-            apiRef?.dismissNotification(`ateam-inbox:${serverName}`);
+            apiRef?.dismissNotification(`arbor-inbox:${serverName}`);
           }
         }
         syncStatusAndPanel();
@@ -1181,7 +1181,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
           let inboxRaw: string | null = null;
           if (hasInboxResource.has(srv.serverName)) {
             const resContents = await apiRef
-              .readMcpResource(srv.serverName, ATEAM_INBOX_RESOURCE_URI)
+              .readMcpResource(srv.serverName, ARBOR_INBOX_RESOURCE_URI)
               .catch(() => []);
             const firstText = resContents.find((c) => typeof c.text === "string")?.text;
             if (typeof firstText === "string") {
@@ -1205,11 +1205,11 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
           const items = parsePollInboxOutput(inboxRaw);
           latestItemsByServer.set(srv.serverName, items);
 
-          let approvals: ATeamPendingApproval[] = [];
+          let approvals: ArborPendingApproval[] = [];
           let approvalsRaw: string | null = null;
           if (hasApprovalsResource.has(srv.serverName)) {
             const appContents = await apiRef
-              .readMcpResource(srv.serverName, ATEAM_APPROVALS_RESOURCE_URI)
+              .readMcpResource(srv.serverName, ARBOR_APPROVALS_RESOURCE_URI)
               .catch(() => []);
             const firstText = appContents.find((c) => typeof c.text === "string")?.text;
             if (typeof firstText === "string") {
@@ -1230,7 +1230,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
           }
           latestApprovalsByServer.set(srv.serverName, approvals);
 
-          const notifId = `ateam-inbox:${srv.serverName}`;
+          const notifId = `arbor-inbox:${srv.serverName}`;
           if (items.length === 0 && approvals.length === 0) {
             apiRef.dismissNotification(notifId);
           }
@@ -1299,7 +1299,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
                       label: "Open Panel",
                       labelI18n: { zh: "打开面板" },
                       kind: "open_panel",
-                      payload: "ateam-inbox",
+                      payload: "arbor-inbox",
                       variant: "secondary",
                     },
                     {
@@ -1362,12 +1362,12 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
     name: PLUGIN_NAME,
     version: "1.0.0",
     description:
-      "Proactively polls connected ATeam MCP inboxes in FIFO order, pushes generic plugin notifications/status pills, and supports configurable poll interval and auto-consumption.",
+      "Proactively polls connected Arbor MCP inboxes in FIFO order, pushes generic plugin notifications/status pills, and supports configurable poll interval and auto-consumption.",
 
     setup(api: PluginAPI, config: AgentConfig) {
       apiRef = api;
       if (options.settingsPath === undefined) {
-        settingsFilePath = join(resolveHomeDir(config.homeDir), "ateam-inbox-settings.json");
+        settingsFilePath = join(resolveHomeDir(config.homeDir), "arbor-inbox-settings.json");
       }
       const saved = loadPersistedSettings(settingsFilePath);
       if (saved) {
@@ -1409,11 +1409,11 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
 
       unsubscribeMcpNotification = api.onMcpNotification((ev) => {
         const isResourceUpdated = ev.method === "notifications/resources/updated";
-        const isCustomEvent = ev.method === "notifications/ateam/event";
+        const isCustomEvent = ev.method === "notifications/arbor/event";
         if (!isResourceUpdated && !isCustomEvent) return;
         if (isResourceUpdated) {
           const uri = typeof ev.params?.uri === "string" ? ev.params.uri : "";
-          if (uri !== ATEAM_INBOX_RESOURCE_URI && uri !== ATEAM_APPROVALS_RESOURCE_URI) {
+          if (uri !== ARBOR_INBOX_RESOURCE_URI && uri !== ARBOR_APPROVALS_RESOURCE_URI) {
             return;
           }
         }
@@ -1479,17 +1479,17 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             }
           }
 
-          // If the user's current turn IS already an inline ATeam consume/handle prompt covering
+          // If the user's current turn IS already an inline Arbor consume/handle prompt covering
           // these deliveries, don't duplicate the same summary in <system-reminder>.
           const promptAlreadyInlined =
-            latestUserText.startsWith("[ATeam Inbox:") &&
+            latestUserText.startsWith("[Arbor Inbox:") &&
             allDeliveryIds.length > 0 &&
             allDeliveryIds.every((id) => latestUserText.includes(id));
 
           if (lines.length > 0 && !promptAlreadyInlined) {
             const header = autoConsume
-              ? "# Pending ATeam MCP Inbox Messages\n\nUnconsumed ATeam collaboration items are pending (live-synced). Process them strictly in FIFO order (1 -> N) and acknowledge each handled delivery with `ack_message`."
-              : "# Pending ATeam MCP Inbox Messages (FYI — Manual Mode)\n\nUnread ATeam collaboration items are waiting in the inbox. Do NOT interrupt the user's unrelated task unless they ask about ATeam (mention briefly only if relevant). If asked to handle them, process in strict FIFO order (1 -> N) and acknowledge each delivery with `ack_message`.";
+              ? "# Pending Arbor MCP Inbox Messages\n\nUnconsumed Arbor collaboration items are pending (live-synced). Process them strictly in FIFO order (1 -> N) and acknowledge each handled delivery with `ack_message`."
+              : "# Pending Arbor MCP Inbox Messages (FYI — Manual Mode)\n\nUnread Arbor collaboration items are waiting in the inbox. Do NOT interrupt the user's unrelated task unless they ask about Arbor (mention briefly only if relevant). If asked to handle them, process in strict FIFO order (1 -> N) and acknowledge each delivery with `ack_message`.";
             const text = pushHint
               ? `${header}\n${pushHint}\n\n${lines.join("\n")}`
               : `${header}\n\n${lines.join("\n")}`;
@@ -1504,21 +1504,21 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
           }
 
           // When inbox is empty (or already inlined), only inject the 1-line anti-polling push
-          // reminder if this conversation recently interacted with an ATeam MCP server.
+          // reminder if this conversation recently interacted with an Arbor MCP server.
           if (pushHint && !promptAlreadyInlined) {
-            const ateamPrefixes = activePushServers.map((s) => `mcp__${s}__`);
-            const recentTouchedATeam = ctx.messages.slice(-12).some((msg) =>
+            const arborPrefixes = activePushServers.map((s) => `mcp__${s}__`);
+            const recentTouchedArbor = ctx.messages.slice(-12).some((msg) =>
               msg.content.some((block) => {
                 if (block.type === "tool_call") {
-                  return ateamPrefixes.some((p) => block.name.startsWith(p));
+                  return arborPrefixes.some((p) => block.name.startsWith(p));
                 }
                 if (block.type === "tool_result") {
-                  return ateamPrefixes.some((p) => block.toolName.startsWith(p));
+                  return arborPrefixes.some((p) => block.toolName.startsWith(p));
                 }
                 return false;
               }),
             );
-            if (recentTouchedATeam) {
+            if (recentTouchedArbor) {
               return [{ text: pushHint, cacheable: false }];
             }
           }
@@ -1552,11 +1552,11 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       });
 
       api.registerCommand({
-        name: "ateam",
+        name: "arbor",
         description:
-          "Inspect or control proactive ATeam MCP inbox polling, notifications, and auto-consume",
+          "Inspect or control proactive Arbor MCP inbox polling, notifications, and auto-consume",
         descriptionI18n: {
-          zh: "查看或控制 ATeam MCP 主动消息轮询、提醒与自动消费",
+          zh: "查看或控制 Arbor MCP 主动消息轮询、提醒与自动消费",
         },
         usage: "[status | check | start | stop | interval <sec> | auto <on|off>]",
         async execute({ controller, args, print }) {
@@ -1571,8 +1571,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             print(
               pickText(
                 locale,
-                `ATeam inbox polling started (every ${Math.round(pollIntervalMs / 1000)}s).`,
-                `已开启 ATeam 消息主动轮询（每 ${Math.round(pollIntervalMs / 1000)} 秒）。`,
+                `Arbor inbox polling started (every ${Math.round(pollIntervalMs / 1000)}s).`,
+                `已开启 Arbor 消息主动轮询（每 ${Math.round(pollIntervalMs / 1000)} 秒）。`,
               ),
             );
             return;
@@ -1582,7 +1582,7 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             stopPolling();
             persistCurrentSettings();
             syncStatusAndPanel();
-            print(pickText(locale, "ATeam inbox polling paused.", "已暂停 ATeam 消息主动轮询。"));
+            print(pickText(locale, "Arbor inbox polling paused.", "已暂停 Arbor 消息主动轮询。"));
             return;
           }
 
@@ -1592,8 +1592,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
               print(
                 pickText(
                   locale,
-                  "Usage: /ateam interval <seconds> (3..3600)",
-                  "用法：/ateam interval <秒数>（3..3600）",
+                  "Usage: /arbor interval <seconds> (3..3600)",
+                  "用法：/arbor interval <秒数>（3..3600）",
                 ),
               );
               return;
@@ -1605,8 +1605,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             print(
               pickText(
                 locale,
-                `ATeam poll interval set to ${Math.round(sec)}s.`,
-                `ATeam 轮询间隔已设为 ${Math.round(sec)} 秒。`,
+                `Arbor poll interval set to ${Math.round(sec)}s.`,
+                `Arbor 轮询间隔已设为 ${Math.round(sec)} 秒。`,
               ),
             );
             return;
@@ -1626,8 +1626,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             print(
               pickText(
                 locale,
-                `ATeam auto-consume when idle: ${autoConsume ? "ON" : "OFF"}.`,
-                `ATeam 空闲自动消费模式：${autoConsume ? "已开启" : "已关闭"}。`,
+                `Arbor auto-consume when idle: ${autoConsume ? "ON" : "OFF"}.`,
+                `Arbor 空闲自动消费模式：${autoConsume ? "已开启" : "已关闭"}。`,
               ),
             );
             return;
@@ -1639,8 +1639,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
               print(
                 pickText(
                   locale,
-                  "No connected ATeam MCP server exposing `poll_inbox` was found.",
-                  "未检测到包含 `poll_inbox` 工具的已连接 ATeam MCP 服务。",
+                  "No connected Arbor MCP server exposing `poll_inbox` was found.",
+                  "未检测到包含 `poll_inbox` 工具的已连接 Arbor MCP 服务。",
                 ),
               );
               return;
@@ -1649,8 +1649,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
               print(
                 pickText(
                   locale,
-                  `Checked ${res.servers} ATeam server(s): inbox is empty.`,
-                  `已检查 ${res.servers} 个 ATeam 服务：暂无未消费消息或待审批项。`,
+                  `Checked ${res.servers} Arbor server(s): inbox is empty.`,
+                  `已检查 ${res.servers} 个 Arbor 服务：暂无未消费消息或待审批项。`,
                 ),
               );
               return;
@@ -1725,13 +1725,13 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
             pickText(
               locale,
               [
-                `ATeam Inbox Plugin: ${running ? "running" : "paused"} · ${modeEn} · auto-consume: ${autoConsume ? "ON" : "OFF"}`,
+                `Arbor Inbox Plugin: ${running ? "running" : "paused"} · ${modeEn} · auto-consume: ${autoConsume ? "ON" : "OFF"}`,
                 `Detected servers: ${servers.length > 0 ? servers.map((s) => formatServerTag(s.serverName)).join(", ") : "(none)"}`,
                 `Unconsumed messages: ${totalMsg} · Pending approvals: ${totalApp}`,
                 ...(lastPollAt ? [`Last check: ${lastPollAt}`] : []),
               ].join("\n"),
               [
-                `ATeam 消息插件：${running ? "运行中" : "已暂停"} · ${modeZh} · 空闲自动消费：${autoConsume ? "开启" : "关闭"}`,
+                `Arbor 消息插件：${running ? "运行中" : "已暂停"} · ${modeZh} · 空闲自动消费：${autoConsume ? "开启" : "关闭"}`,
                 `已识别服务：${servers.length > 0 ? servers.map((s) => formatServerTag(s.serverName)).join("、") : "（无）"}`,
                 `未消费消息：${totalMsg} 条 · 待审批：${totalApp} 条`,
                 ...(lastPollAt ? [`上次检查：${lastPollAt}`] : []),
@@ -1762,8 +1762,8 @@ export function createATeamInboxPlugin(options: ATeamInboxPluginOptions = {}): A
       hasInboxResource.clear();
       hasApprovalsResource.clear();
       await Promise.allSettled(unsubCalls);
-      apiRef?.removeStatusItem("ateam-inbox");
-      apiRef?.removePanel("ateam-inbox");
+      apiRef?.removeStatusItem("arbor-inbox");
+      apiRef?.removePanel("arbor-inbox");
       apiRef = null;
     },
   };

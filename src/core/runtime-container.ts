@@ -8,7 +8,7 @@ import { MCPManager } from "../mcp/manager.js";
 import { MemoryManager } from "../memory/manager.js";
 import { createMemoryTools } from "../memory/tools.js";
 import { createAskQuestionPlugin } from "../plugins/ask-question/index.js";
-import { createATeamInboxPlugin } from "../plugins/ateam-inbox/index.js";
+import { createArborInboxPlugin } from "../plugins/arbor-inbox/index.js";
 import { PluginHost } from "../plugins/host.js";
 import {
   createOpencodeProviderPlugin,
@@ -138,7 +138,7 @@ function initCapabilitiesLayer(params: {
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
   pluginHost.registerOptionalPluginFactory("ask-question", () => createAskQuestionPlugin());
-  pluginHost.registerOptionalPluginFactory("ateam-inbox", () => createATeamInboxPlugin());
+  pluginHost.registerOptionalPluginFactory("arbor-inbox", () => createArborInboxPlugin());
   pluginHost.registerOptionalPluginFactory("opencode-provider", () =>
     createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
@@ -246,15 +246,15 @@ async function initExtensionsLayer(params: {
       await params.mcpManager.connectAll(params.config.mcpServers);
       params.mcpManager.startHealthCheck();
 
-      // Auto-enable the bundled ateam-inbox plugin when any connected MCP server exposes `poll_inbox`
-      const explicitlyLoaded = params.config.plugins.includes("ateam-inbox");
-      const disabledByEnv = process.env.ACODE_ATEAM_PLUGIN === "0";
+      // Auto-enable the bundled arbor-inbox plugin when any connected MCP server exposes `poll_inbox`
+      const explicitlyLoaded = params.config.plugins.includes("arbor-inbox");
+      const disabledByEnv = process.env.ACODE_ARBOR_PLUGIN === "0";
       if (!explicitlyLoaded && !disabledByEnv) {
         const hasPollInboxTool = params.toolRegistry
           .list()
           .some((t) => t.category === "mcp" && /^mcp__.+__poll_inbox$/.test(t.name));
         if (hasPollInboxTool) {
-          await params.pluginHost.loadExternalPlugin("ateam-inbox", params.workspace.workspaceRoot);
+          await params.pluginHost.loadExternalPlugin("arbor-inbox", params.workspace.workspaceRoot);
         }
       }
     };

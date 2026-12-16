@@ -306,11 +306,11 @@ export {
   createAskQuestionTool,
 } from "./plugins/ask-question/index.js";
 export {
-  type ATeamInboxItem,
-  type ATeamInboxPluginOptions,
-  type ATeamPendingApproval,
-  createATeamInboxPlugin,
-} from "./plugins/ateam-inbox/index.js";
+  type ArborInboxItem,
+  type ArborInboxPluginOptions,
+  type ArborPendingApproval,
+  createArborInboxPlugin,
+} from "./plugins/arbor-inbox/index.js";
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
 export {

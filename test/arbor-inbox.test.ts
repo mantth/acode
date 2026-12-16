@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/loader.js";
 import { LLMProviderRegistry } from "../src/llm/registry.js";
 import { MCPManager } from "../src/mcp/manager.js";
-import { type ATeamPanelData, createATeamInboxPlugin } from "../src/plugins/ateam-inbox/index.js";
+import { type ArborPanelData, createArborInboxPlugin } from "../src/plugins/arbor-inbox/index.js";
 import { PluginHost } from "../src/plugins/host.js";
 import type { AgentController, PluginNotificationEvent } from "../src/plugins/types.js";
 import { ToolRegistry } from "../src/tools/registry.js";
@@ -34,8 +34,8 @@ async function waitForCondition(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
 }
 
-describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
-  it("drives notifications, status pills, context injection, and /ateam purely through generic PluginAPI", async () => {
+describe("Generic Plugin UI/Notification API & Arbor Inbox Plugin", () => {
+  it("drives notifications, status pills, context injection, and /arbor purely through generic PluginAPI", async () => {
     const config = loadConfig({ overrides: { defaultProvider: "openai", defaultModel: "gpt-4o" } });
     const toolRegistry = new ToolRegistry();
     const providerRegistry = new LLMProviderRegistry(config, {});
@@ -67,8 +67,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     let pollCalls = 0;
 
     toolRegistry.register({
-      name: "mcp__ateam_architect_agent__poll_inbox",
-      description: "Mock ateam poll_inbox",
+      name: "mcp__arbor_architect_agent__poll_inbox",
+      description: "Mock arbor poll_inbox",
       category: "mcp",
       jsonSchema: { type: "object", properties: {} },
       async execute(args) {
@@ -78,8 +78,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       },
     });
     toolRegistry.register({
-      name: "mcp__ateam_architect_agent__list_pending_approvals",
-      description: "Mock ateam list_pending_approvals",
+      name: "mcp__arbor_architect_agent__list_pending_approvals",
+      description: "Mock arbor list_pending_approvals",
       category: "mcp",
       jsonSchema: { type: "object", properties: {} },
       async execute() {
@@ -88,8 +88,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     });
     const ackedIds: string[] = [];
     toolRegistry.register({
-      name: "mcp__ateam_architect_agent__ack_message",
-      description: "Mock ateam ack_message",
+      name: "mcp__arbor_architect_agent__ack_message",
+      description: "Mock arbor ack_message",
       category: "mcp",
       jsonSchema: { type: "object", properties: {} },
       async execute(args) {
@@ -106,9 +106,9 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     const events: PluginNotificationEvent[] = [];
     const unsub = pluginHost.subscribeNotifications((ev) => events.push(ev));
 
-    // Notice: createATeamInboxPlugin requires NO runtime plumbing — only generic PluginAPI!
+    // Notice: createArborInboxPlugin requires NO runtime plumbing — only generic PluginAPI!
     await pluginHost.registerPlugin(
-      createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
+      createArborInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
     );
 
     try {
@@ -118,7 +118,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       expect(events).toHaveLength(1);
       expect(events[0]?.type).toBe("upsert");
       if (events[0]?.type === "upsert") {
-        expect(events[0].notification.plugin).toBe("ateam-inbox");
+        expect(events[0].notification.plugin).toBe("arbor-inbox");
         expect(events[0].notification.messageI18n?.zh).toContain("收到 1 条新消息");
         expect(events[0].notification.messageI18n?.zh).toContain("1 条待审批");
         expect(events[0].notification.actions?.some((a) => a.kind === "prompt")).toBe(true);
@@ -127,27 +127,27 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       // Generic status pill is registered on PluginHost and opens the panel
       const pills = pluginHost.listStatusItems();
       expect(pills).toHaveLength(1);
-      expect(pills[0]?.id).toBe("ateam-inbox");
-      expect(pills[0]?.label).toBe("ATeam 2");
-      expect(pills[0]?.action).toEqual({ kind: "open_panel", payload: "ateam-inbox" });
+      expect(pills[0]?.id).toBe("arbor-inbox");
+      expect(pills[0]?.label).toBe("Arbor 2");
+      expect(pills[0]?.action).toEqual({ kind: "open_panel", payload: "arbor-inbox" });
 
       // Declarative HTML panel uses a static template + live panel.data hot-push
       const panels = pluginHost.listPanels();
       expect(panels).toHaveLength(1);
-      expect(panels[0]?.id).toBe("ateam-inbox");
+      expect(panels[0]?.id).toBe("arbor-inbox");
       expect(panels[0]?.placement).toBe("sidebar");
       expect(panels[0]?.badge).toBe("2");
       const initialHtml = panels[0]?.html ?? "";
       expect(initialHtml).toContain("window.acodePanel.onData(render)");
-      const initialData = panels[0]?.data as ATeamPanelData | undefined;
+      const initialData = panels[0]?.data as ArborPanelData | undefined;
       expect(initialData?.servers[0]?.items[0]?.deliveryId).toBe("dlv_nested_001");
       expect(initialData?.servers[0]?.items[0]?.topic).toBe("OpenAPI Schema Review");
 
-      const toggleRes = await pluginHost.invokePanelAction("ateam-inbox", "toggle_auto");
+      const toggleRes = await pluginHost.invokePanelAction("arbor-inbox", "toggle_auto");
       expect(toggleRes).toEqual({ autoConsume: true });
 
-      const ackRes = await pluginHost.invokePanelAction("ateam-inbox", "ack", {
-        serverName: "ateam_architect_agent",
+      const ackRes = await pluginHost.invokePanelAction("arbor-inbox", "ack", {
+        serverName: "arbor_architect_agent",
         deliveryId: "dlv_nested_001",
       });
       expect(ackRes).toEqual({ acked: "dlv_nested_001" });
@@ -157,7 +157,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       // Static HTML template must stay strictly identical so the GUI iframe never reloads
       expect(afterAckPanel?.html).toBe(initialHtml);
 
-      // Re-seed del_001 (flat shape) to verify backwards-compat parsing, onContextBuild, and /ateam check
+      // Re-seed del_001 (flat shape) to verify backwards-compat parsing, onContextBuild, and /arbor check
       inboxItems = [
         {
           delivery_id: "del_001",
@@ -168,7 +168,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           created_at: "2026-12-06T03:00:00Z",
         },
       ];
-      await pluginHost.invokePanelAction("ateam-inbox", "refresh");
+      await pluginHost.invokePanelAction("arbor-inbox", "refresh");
 
       // onContextBuild injects pending inbox summary
       const segments = await pluginHost.collectContextSegments({
@@ -176,11 +176,11 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
         workspaceId: "ws-1",
         messages: [],
       });
-      expect(segments.some((s) => s.text.includes("Pending ATeam MCP Inbox Messages"))).toBe(true);
+      expect(segments.some((s) => s.text.includes("Pending Arbor MCP Inbox Messages"))).toBe(true);
       expect(segments.some((s) => s.text.includes("del_001"))).toBe(true);
 
-      // /ateam command works (check, auto)
-      const cmd = pluginHost.getCommand("ateam");
+      // /arbor command works (check, auto)
+      const cmd = pluginHost.getCommand("arbor");
       expect(cmd).toBeDefined();
       const mockController = { getLocale: () => "zh" } as unknown as AgentController;
 
@@ -215,8 +215,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
-    const dir = mkdtempSync(join(tmpdir(), "acode-ateam-settings-"));
-    const settingsPath = join(dir, "ateam-settings.json");
+    const dir = mkdtempSync(join(tmpdir(), "acode-arbor-settings-"));
+    const settingsPath = join(dir, "arbor-settings.json");
 
     try {
       const config = loadConfig({
@@ -255,7 +255,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
         },
       ];
       toolRegistry.register({
-        name: "mcp__ateam_team__poll_inbox",
+        name: "mcp__arbor_team__poll_inbox",
         description: "Mock out-of-order inbox",
         category: "mcp",
         jsonSchema: { type: "object", properties: {} },
@@ -264,12 +264,12 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
         },
       });
 
-      await pluginHost.registerPlugin(createATeamInboxPlugin({ settingsPath }));
+      await pluginHost.registerPlugin(createArborInboxPlugin({ settingsPath }));
       try {
         await new Promise((r) => setTimeout(r, 40));
 
         // 1. Panel data lists dlv_1 before dlv_2 before dlv_3 in strict FIFO order
-        const panelData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const panelData = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         expect(panelData?.servers[0]?.items.map((i) => i.deliveryId)).toEqual([
           "dlv_1",
           "dlv_2",
@@ -293,10 +293,10 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
 
         // 4. Panel set_settings updates poll interval + autoConsume and validates bounds
         await expect(
-          pluginHost.invokePanelAction("ateam-inbox", "set_settings", { pollIntervalSec: 1 }),
+          pluginHost.invokePanelAction("arbor-inbox", "set_settings", { pollIntervalSec: 1 }),
         ).rejects.toThrow(/between 3 and 3600/i);
 
-        const updated = await pluginHost.invokePanelAction("ateam-inbox", "set_settings", {
+        const updated = await pluginHost.invokePanelAction("arbor-inbox", "set_settings", {
           pollIntervalSec: 45,
           autoConsume: true,
           running: true,
@@ -307,7 +307,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           autoConsume: true,
           running: true,
         });
-        const updatedData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const updatedData = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         expect(updatedData?.pollIntervalSec).toBe(45);
         expect(updatedData?.autoConsume).toBe(true);
       } finally {
@@ -320,10 +320,10 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
         workspaceRoot: process.cwd(),
         scratchDir: process.cwd(),
       });
-      await pluginHost2.registerPlugin(createATeamInboxPlugin({ settingsPath }));
+      await pluginHost2.registerPlugin(createArborInboxPlugin({ settingsPath }));
       try {
         await new Promise((r) => setTimeout(r, 40));
-        const reloadedData = pluginHost2.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const reloadedData = pluginHost2.listPanels()[0]?.data as ArborPanelData | undefined;
         expect(reloadedData?.pollIntervalSec).toBe(45);
         expect(reloadedData?.autoConsume).toBe(true);
       } finally {
@@ -350,7 +350,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     ];
 
     toolRegistry.register({
-      name: "mcp__ateam_test_agent__poll_inbox",
+      name: "mcp__arbor_test_agent__poll_inbox",
       description: "Mock poll_inbox",
       category: "mcp",
       jsonSchema: { type: "object", properties: {} },
@@ -359,7 +359,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       },
     });
     toolRegistry.register({
-      name: "mcp__ateam_test_agent__ack_message",
+      name: "mcp__arbor_test_agent__ack_message",
       description: "Mock ack_message",
       category: "mcp",
       jsonSchema: { type: "object", properties: {} },
@@ -374,7 +374,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     pluginHost.subscribeNotifications((ev) => events.push(ev));
 
     await pluginHost.registerPlugin(
-      createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null, autoConsume: true }),
+      createArborInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null, autoConsume: true }),
     );
 
     try {
@@ -383,11 +383,11 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       // Notifications now carry a deferred ref, never a frozen prompt snapshot.
       const firstUpsert = events.find((e) => e.type === "upsert");
       if (firstUpsert?.type !== "upsert") throw new Error("expected upsert event");
-      expect(firstUpsert.notification.autoPromptRef).toBe("ateam-inbox:ateam_test_agent");
+      expect(firstUpsert.notification.autoPromptRef).toBe("arbor-inbox:arbor_test_agent");
       expect(firstUpsert.notification.autoPrompt).toBeUndefined();
 
       // Resolver builds the prompt from current state and lists pending deliveries in FIFO order.
-      const resolved = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
+      const resolved = await pluginHost.resolveAutoPrompt("arbor-inbox:arbor_test_agent");
       expect(resolved).toContain("dlv_a");
       expect(resolved).toContain("dlv_b");
       expect(resolved?.indexOf("dlv_a")).toBeLessThan(resolved?.indexOf("dlv_b") ?? -1);
@@ -395,7 +395,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       // Agent acks dlv_a through the real tool path; the plugin must react to afterToolCall
       // without waiting for the next 60s poll tick.
       const ackArgs = { delivery_id: "dlv_a" };
-      await toolRegistry.execute("mcp__ateam_test_agent__ack_message", ackArgs, {
+      await toolRegistry.execute("mcp__arbor_test_agent__ack_message", ackArgs, {
         sessionId: "s1",
         workspaceId: "ws-live",
         workspaceRoot: process.cwd(),
@@ -407,14 +407,14 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           sessionId: "s1",
           workspaceId: "ws-live",
           toolCallId: "call_ack_a",
-          toolName: "mcp__ateam_test_agent__ack_message",
+          toolName: "mcp__arbor_test_agent__ack_message",
           category: "mcp",
           args: ackArgs,
         },
         {
           type: "tool_result",
           toolCallId: "call_ack_a",
-          toolName: "mcp__ateam_test_agent__ack_message",
+          toolName: "mcp__arbor_test_agent__ack_message",
           content: JSON.stringify({ ok: true }),
         },
       );
@@ -431,34 +431,34 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       expect(segments.every((s) => s.cacheable === false)).toBe(true);
 
       // A deferred tick arriving after the ack resolves to a prompt without the acked delivery.
-      const afterOneAck = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
+      const afterOneAck = await pluginHost.resolveAutoPrompt("arbor-inbox:arbor_test_agent");
       expect(afterOneAck).not.toContain("dlv_a");
       expect(afterOneAck).toContain("dlv_b");
 
       // Once everything is consumed a stale tick resolves to null, so the turn is skipped
       // instead of replaying an already-handled delivery list.
       inboxItems = [];
-      const afterAllAcks = await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent");
+      const afterAllAcks = await pluginHost.resolveAutoPrompt("arbor-inbox:arbor_test_agent");
       expect(afterAllAcks).toBeNull();
 
       // Re-seed an item and verify nack_message does NOT optimistically remove it (regression for
       // "nack_message".endsWith("ack_message")), and turning autoConsume off causes resolver to return null.
       inboxItems = [{ delivery_id: "dlv_c", seq: 43, sender: "human", content: "retry me" }];
-      await pluginHost.invokePanelAction("ateam-inbox", "refresh");
+      await pluginHost.invokePanelAction("arbor-inbox", "refresh");
       expect(pluginHost.listPanels()[0]?.html).toContain("[hidden] { display: none !important; }");
       await pluginHost.runAfterToolCall(
         {
           sessionId: "s1",
           workspaceId: "ws-live",
           toolCallId: "call_nack_c",
-          toolName: "mcp__ateam_test_agent__nack_message",
+          toolName: "mcp__arbor_test_agent__nack_message",
           category: "mcp",
           args: { delivery_id: "dlv_c" },
         },
         {
           type: "tool_result",
           toolCallId: "call_nack_c",
-          toolName: "mcp__ateam_test_agent__nack_message",
+          toolName: "mcp__arbor_test_agent__nack_message",
           content: JSON.stringify({ ok: true }),
         },
       );
@@ -470,13 +470,13 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       expect(afterNackSegs.map((s) => s.text).join("\n")).toContain("dlv_c");
 
       // Disabling autoConsume makes deferred auto-prompt resolve to null immediately
-      await pluginHost.invokePanelAction("ateam-inbox", "toggle_auto");
-      expect(await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent")).toBeNull();
+      await pluginHost.invokePanelAction("arbor-inbox", "toggle_auto");
+      expect(await pluginHost.resolveAutoPrompt("arbor-inbox:arbor_test_agent")).toBeNull();
     } finally {
       await pluginHost.teardownAll();
     }
     // Teardown clears registered auto-prompt resolvers
-    expect(await pluginHost.resolveAutoPrompt("ateam-inbox:ateam_test_agent")).toBeNull();
+    expect(await pluginHost.resolveAutoPrompt("arbor-inbox:arbor_test_agent")).toBeNull();
   });
 
   it("returns null for unknown auto-prompt refs instead of throwing", async () => {
@@ -503,9 +503,9 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       { server: McpServer; transport: NodeStreamableHTTPServerTransport }
     >();
 
-    function createPushATeamServer(sid: string): McpServer {
+    function createPushArborServer(sid: string): McpServer {
       const server = new McpServer(
-        { name: "ateam-push-mock", version: "1.0.0" },
+        { name: "arbor-push-mock", version: "1.0.0" },
         { capabilities: { resources: { subscribe: true } } },
       );
 
@@ -519,8 +519,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       });
 
       server.registerResource(
-        "ateam-inbox-pending",
-        "ateam://inbox/pending",
+        "arbor-inbox-pending",
+        "arbor://inbox/pending",
         { mimeType: "application/json", description: "Pending inbox deliveries" },
         async (uri) => {
           resourceReadCalls++;
@@ -537,8 +537,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       );
 
       server.registerResource(
-        "ateam-approvals-pending",
-        "ateam://approvals/pending",
+        "arbor-approvals-pending",
+        "arbor://approvals/pending",
         { mimeType: "application/json", description: "Pending approvals" },
         async (uri) => ({
           contents: [
@@ -592,7 +592,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           return;
         }
         const newSid = `sid_${randomUUID().slice(0, 8)}`;
-        const mcpServer = createPushATeamServer(newSid);
+        const mcpServer = createPushArborServer(newSid);
         const transport = new NodeStreamableHTTPServerTransport({
           sessionIdGenerator: () => newSid,
           onsessioninitialized: (sid) => {
@@ -630,7 +630,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     });
 
     try {
-      const status = await mcpManager.connectServer("ateam_push_agent", {
+      const status = await mcpManager.connectServer("arbor_push_agent", {
         transport: "streamable-http",
         url: `${baseUrl}/mcp`,
         enabled: true,
@@ -642,17 +642,17 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       if (!firstSid) throw new Error("expected initial sessionId");
 
       await pluginHost.registerPlugin(
-        createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
+        createArborInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
       );
 
       // Wait for initial subscribe + resource sync
       await waitForCondition(() => {
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         return Boolean(data?.pushActive && data.effectivePollSec === 120) && resourceReadCalls >= 1;
       });
 
-      expect(subscribedUrisBySession.get(firstSid)?.has("ateam://inbox/pending")).toBe(true);
-      expect(subscribedUrisBySession.get(firstSid)?.has("ateam://approvals/pending")).toBe(true);
+      expect(subscribedUrisBySession.get(firstSid)?.has("arbor://inbox/pending")).toBe(true);
+      expect(subscribedUrisBySession.get(firstSid)?.has("arbor://approvals/pending")).toBe(true);
       expect(resourceReadCalls).toBeGreaterThanOrEqual(1);
       // Preferred resource reads avoid unnecessary poll_inbox tool calls
       expect(pollToolCalls).toBe(0);
@@ -677,16 +677,16 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
 
       const firstSession = sessions.get(firstSid);
       if (!firstSession) throw new Error("expected active first session");
-      await firstSession.server.server.sendResourceUpdated({ uri: "ateam://inbox/pending" });
+      await firstSession.server.server.sendResourceUpdated({ uri: "arbor://inbox/pending" });
 
       // Must update in <500ms (without waiting for the 60s/120s timer!)
       await waitForCondition(() => {
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_push_1") ?? false;
       }, 1_500);
 
       expect(pluginHost.listNotifications()).toHaveLength(1);
-      expect(pluginHost.listStatusItems()[0]?.label).toBe("ATeam 2");
+      expect(pluginHost.listStatusItems()[0]?.label).toBe("Arbor 2");
       expect(pluginHost.listPanels()[0]?.html).toBe(initialHtml);
 
       // 2. Simulate server restart wiping all sessions, then reconnect -> subscriptions must auto-restore
@@ -696,14 +696,14 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       }
       sessions.clear();
 
-      const reconnected = await mcpManager.reconnectServer("ateam_push_agent");
+      const reconnected = await mcpManager.reconnectServer("arbor_push_agent");
       expect(reconnected?.connected).toBe(true);
       const secondSid = reconnected?.sessionId;
       if (!secondSid) throw new Error("expected reconnected sessionId");
       expect(secondSid).not.toBe(firstSid);
 
       await waitForCondition(
-        () => subscribedUrisBySession.get(secondSid)?.has("ateam://inbox/pending") ?? false,
+        () => subscribedUrisBySession.get(secondSid)?.has("arbor://inbox/pending") ?? false,
         2_000,
       );
 
@@ -725,14 +725,14 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
 
       const secondSession = sessions.get(secondSid);
       if (!secondSession) throw new Error("expected active second session");
-      await secondSession.server.server.sendResourceUpdated({ uri: "ateam://inbox/pending" });
+      await secondSession.server.server.sendResourceUpdated({ uri: "arbor://inbox/pending" });
 
       await waitForCondition(() => {
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_push_2") ?? false;
       }, 1_500);
 
-      const finalData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+      const finalData = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
       expect(finalData?.servers[0]?.items.map((i) => i.deliveryId)).toEqual([
         "dlv_push_1",
         "dlv_push_2",
@@ -757,7 +757,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       return createMcpHandler(
         () => {
           const server = new McpServer(
-            { name: "ateam-stateless-2026", version: "1.0.0" },
+            { name: "arbor-stateless-2026", version: "1.0.0" },
             { capabilities: { resources: { subscribe: true } } },
           );
 
@@ -774,8 +774,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           });
 
           server.registerResource(
-            "ateam-inbox-pending",
-            "ateam://inbox/pending",
+            "arbor-inbox-pending",
+            "arbor://inbox/pending",
             { mimeType: "application/json", description: "Pending inbox deliveries" },
             async (uri) => ({
               contents: [
@@ -789,8 +789,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           );
 
           server.registerResource(
-            "ateam-approvals-pending",
-            "ateam://approvals/pending",
+            "arbor-approvals-pending",
+            "arbor://approvals/pending",
             { mimeType: "application/json", description: "Pending approvals" },
             async (uri) => ({
               contents: [
@@ -898,7 +898,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
     });
 
     try {
-      const status = await mcpManager.connectServer("ateam_stateless", {
+      const status = await mcpManager.connectServer("arbor_stateless", {
         transport: "streamable-http",
         url: `${baseUrl}/mcp/stateless`,
         enabled: true,
@@ -912,18 +912,18 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       expect(status.supportsResourceSubscribe).toBe(true);
 
       await pluginHost.registerPlugin(
-        createATeamInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
+        createArborInboxPlugin({ pollIntervalMs: 60_000, settingsPath: null }),
       );
 
       await waitForCondition(() => {
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         return Boolean(data?.pushActive && data.effectivePollSec === 120);
       });
       expect(pollToolCalls).toBe(0);
 
       // Health probe on stateless 2026-07-28 uses server/discover (never fails with "ping is not supported")
       // and must keep the active subscriptions/listen stream intact.
-      const probeStatus = await mcpManager.probeServer("ateam_stateless", { autoReconnect: false });
+      const probeStatus = await mcpManager.probeServer("arbor_stateless", { autoReconnect: false });
       expect(probeStatus?.connected).toBe(true);
       expect(probeStatus?.error).toBeUndefined();
 
@@ -941,13 +941,13 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           },
         },
       ];
-      activeHandler.notify.resourceUpdated("ateam://inbox/pending");
+      activeHandler.notify.resourceUpdated("arbor://inbox/pending");
 
       await waitForCondition(() => {
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_1") ?? false;
       }, 1_500);
-      expect(pluginHost.listStatusItems()[0]?.label).toBe("ATeam 1");
+      expect(pluginHost.listStatusItems()[0]?.label).toBe("Arbor 1");
 
       // 2. Simulate stateless server restart: close current handler and swap in a fresh one.
       // MCPManager must auto re-listen without manual reconnectServer()!
@@ -975,8 +975,8 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       const deadline = Date.now() + 3_000;
       let arrived = false;
       while (Date.now() < deadline) {
-        activeHandler.notify.resourceUpdated("ateam://inbox/pending");
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        activeHandler.notify.resourceUpdated("arbor://inbox/pending");
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         if (data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_2")) {
           arrived = true;
           break;
@@ -985,15 +985,15 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       }
       expect(arrived).toBe(true);
 
-      const finalData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+      const finalData = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
       expect(finalData?.servers[0]?.items.map((i) => i.deliveryId)).toEqual([
         "dlv_modern_1",
         "dlv_modern_2",
       ]);
 
       // 3. Disabling periodic polling (running: false) must NOT disable native MCP push!
-      await pluginHost.invokePanelAction("ateam-inbox", "set_settings", { running: false });
-      const pushOnlyData = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+      await pluginHost.invokePanelAction("arbor-inbox", "set_settings", { running: false });
+      const pushOnlyData = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
       expect(pushOnlyData?.running).toBe(false);
       expect(pushOnlyData?.pushActive).toBe(true);
 
@@ -1011,20 +1011,20 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
           },
         },
       ];
-      activeHandler.notify.resourceUpdated("ateam://inbox/pending");
+      activeHandler.notify.resourceUpdated("arbor://inbox/pending");
 
       await waitForCondition(() => {
-        const data = pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined;
+        const data = pluginHost.listPanels()[0]?.data as ArborPanelData | undefined;
         return data?.servers[0]?.items.some((i) => i.deliveryId === "dlv_modern_3") ?? false;
       }, 1_500);
       expect(pollToolCalls).toBe(0);
 
       // 4. Verify optimized inline consume/handle prompts & KV-prefix-cache-safe onContextBuild
-      const handlePrompt = (pluginHost.listPanels()[0]?.data as ATeamPanelData | undefined)
+      const handlePrompt = (pluginHost.listPanels()[0]?.data as ArborPanelData | undefined)
         ?.servers[0]?.items[0]?.handlePrompt;
-      expect(handlePrompt).toContain("[ATeam Inbox: ateam_stateless]");
+      expect(handlePrompt).toContain("[Arbor Inbox: arbor_stateless]");
       expect(handlePrompt).toContain("Delivered without Mcp-Session-Id!");
-      expect(handlePrompt).toContain("do NOT call mcp__ateam_stateless__poll_inbox again");
+      expect(handlePrompt).toContain("do NOT call mcp__arbor_stateless__poll_inbox again");
       expect(handlePrompt).toContain("MCP real-time push is active");
 
       // Manual mode (autoConsume=false): passive FYI reminder, always cacheable:false
@@ -1046,7 +1046,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       expect(fyiSegs[0]?.text).toContain("Do NOT interrupt the user's unrelated task");
       expect(fyiSegs[0]?.text).toContain("MCP real-time push is active");
 
-      // When the user turn already contains the inline [ATeam Inbox: ...] prompt for all
+      // When the user turn already contains the inline [Arbor Inbox: ...] prompt for all
       // pending deliveries, onContextBuild avoids duplicating the list in <system-reminder>.
       const dedupSegs = await pluginHost.collectContextSegments({
         sessionId: "s-push",
@@ -1058,7 +1058,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
             content: [
               {
                 type: "text",
-                text: "[ATeam Inbox: ateam_stateless] dlv_modern_1 dlv_modern_2 dlv_modern_3 already inline",
+                text: "[Arbor Inbox: arbor_stateless] dlv_modern_1 dlv_modern_2 dlv_modern_3 already inline",
               },
             ],
             createdAt: "2026-12-07T22:02:01Z",
@@ -1069,7 +1069,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
 
       // Empty inbox + unrelated conversation -> zero injected segments (0 tokens, 0 cache impact)
       inboxItems = [];
-      await pluginHost.invokePanelAction("ateam-inbox", "refresh");
+      await pluginHost.invokePanelAction("arbor-inbox", "refresh");
       const emptyUnrelated = await pluginHost.collectContextSegments({
         sessionId: "s-push",
         workspaceId: "ws-stateless-2026",
@@ -1084,7 +1084,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
       });
       expect(emptyUnrelated).toHaveLength(0);
 
-      // Empty inbox + recent ATeam tool call -> concise anti-polling push reminder (cacheable:false)
+      // Empty inbox + recent Arbor tool call -> concise anti-polling push reminder (cacheable:false)
       const emptyAfterSend = await pluginHost.collectContextSegments({
         sessionId: "s-push",
         workspaceId: "ws-stateless-2026",
@@ -1096,7 +1096,7 @@ describe("Generic Plugin UI/Notification API & ATeam Inbox Plugin", () => {
               {
                 type: "tool_result",
                 toolCallId: "tc1",
-                toolName: "mcp__ateam_stateless__send_message",
+                toolName: "mcp__arbor_stateless__send_message",
                 content: '{"ok":true}',
               },
             ],

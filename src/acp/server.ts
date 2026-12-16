@@ -359,21 +359,21 @@ export class AcpServer {
     runtime.mcpManager.startHealthCheck();
 
     // Mirror runtime-container auto-enable: if an ACP-injected MCP server
-    // exposes `poll_inbox`, activate the bundled `ateam-inbox` plugin.
+    // exposes `poll_inbox`, activate the bundled `arbor-inbox` plugin.
     const alreadyLoaded = runtime.pluginHost
       .listPlugins()
-      .some((plugin) => plugin.name === "ateam-inbox");
-    const disabledByEnv = process.env.ACODE_ATEAM_PLUGIN === "0";
+      .some((plugin) => plugin.name === "arbor-inbox");
+    const disabledByEnv = process.env.ACODE_ARBOR_PLUGIN === "0";
     if (!alreadyLoaded && !disabledByEnv) {
       const hasPollInboxTool = runtime.toolRegistry
         .list()
         .some((t) => t.category === "mcp" && /^mcp__.+__poll_inbox$/.test(t.name));
       if (hasPollInboxTool) {
         await runtime.pluginHost
-          .loadExternalPlugin("ateam-inbox", runtime.workspace.workspaceRoot)
+          .loadExternalPlugin("arbor-inbox", runtime.workspace.workspaceRoot)
           .catch((err) => {
             const errMsg = err instanceof Error ? err.message : String(err);
-            console.warn(`[acode-acp] Failed to auto-load ateam-inbox plugin: ${errMsg}`);
+            console.warn(`[acode-acp] Failed to auto-load arbor-inbox plugin: ${errMsg}`);
           });
       }
     }

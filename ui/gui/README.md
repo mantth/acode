@@ -146,7 +146,7 @@ Inside an HTML panel's `sandbox="allow-scripts"` iframe, the host automatically 
 | API                                          | Description                                                                                                                                                  |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `window.acodePanel.sendPrompt(text)`         | Submits a user prompt to the active session (ignored while the agent is already running).                                                                    |
-| `window.acodePanel.runCommand(command)`      | Executes a registered slash command (must start with `/`, e.g. `"/ateam check"`).                                                                            |
+| `window.acodePanel.runCommand(command)`      | Executes a registered slash command (must start with `/`, e.g. `"/arbor check"`).                                                                            |
 | `window.acodePanel.invoke(action, payload?)` | Calls `POST /api/plugin-panels/:id/action` and resolves/rejects with the plugin's `onAction` return value or error. Triggers a GUI state refresh on success. |
 | `window.acodePanel.onData(listener)`         | Subscribes to structured `panel.data` hot-pushes (`acode:panel-data`) without reloading the iframe. Returns an unsubscribe function and replays latest data. |
 | `window.acodePanel.getData()`                | Synchronously returns the latest `panel.data` payload received by the iframe.                                                                                |
@@ -242,7 +242,7 @@ export default {
 }
 ```
 
-For a full production reference built purely on `PluginAPI`, see [`src/plugins/ateam-inbox/index.ts`](../../src/plugins/ateam-inbox/index.ts).
+For a full production reference built purely on `PluginAPI`, see [`src/plugins/arbor-inbox/index.ts`](../../src/plugins/arbor-inbox/index.ts).
 
 ---
 

@@ -641,7 +641,7 @@ describe("LLM Providers (native fetch + SSE)", () => {
       systemPrompt: "Static system prompt",
       systemSegments: [
         { text: "AGENTS.md instructions", cacheable: true },
-        { text: "Recalled memory A + ATeam inbox #1", cacheable: false },
+        { text: "Recalled memory A + Arbor inbox #1", cacheable: false },
       ],
       messages: history,
     })) {
@@ -667,7 +667,7 @@ describe("LLM Providers (native fetch + SSE)", () => {
 
     const msgs1 = capturedOpenAI[0]?.messages as Array<{ role: string; content: string }>;
     const msgs2 = capturedOpenAI[1]?.messages as Array<{ role: string; content: string }>;
-    // System message contains ONLY stable segments (no dynamic memory/ATeam text)
+    // System message contains ONLY stable segments (no dynamic memory/Arbor text)
     expect(msgs1[0]).toEqual(msgs2[0]);
     expect(msgs1[0]?.content).toContain("AGENTS.md instructions");
     expect(msgs1[0]?.content).not.toContain("Recalled memory");

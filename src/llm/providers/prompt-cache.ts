@@ -9,7 +9,7 @@ export interface PartitionedSystemContext {
 
 /**
  * Separates stable system prompt prefix from dynamic per-turn context (auto-recalled memories,
- * unread inbox/ATeam notifications, dynamically activated skills) so that dynamic updates never
+ * unread inbox/Arbor notifications, dynamically activated skills) so that dynamic updates never
  * mutate messages[0] / top-level system instructions and invalidate the KV prefix cache.
  */
 export function partitionSystemSegments(request: LLMRequest): PartitionedSystemContext {
