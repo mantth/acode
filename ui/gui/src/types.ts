@@ -178,6 +178,7 @@ export interface MCPServerStatus {
 export interface GuiToolSummary {
   name: string;
   category: string;
+  group?: string;
   description: string;
 }
 

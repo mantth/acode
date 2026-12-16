@@ -191,6 +191,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     description:
       "Read a text file with line numbers. Supports offset (1-based) and limit for reading slices of large files, scratch artifacts, or external files (with explicit approval).",
     category: "read",
+    group: "filesystem",
     parameters: ReadParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof ReadParams>;
@@ -211,6 +212,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     description:
       "Create or overwrite a file (inside workspace, or outside workspace with explicit user approval).",
     category: "write",
+    group: "filesystem",
     parameters: WriteParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof WriteParams>;
@@ -227,6 +229,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     description:
       "Replace exact text in an existing file (inside workspace, or outside workspace with explicit user approval).",
     category: "write",
+    group: "filesystem",
     parameters: EditParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof EditParams>;
@@ -256,6 +259,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     name: "bash",
     description: "Execute a shell command in the workspace root directory.",
     category: "execute",
+    group: "shell",
     parameters: BashParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof BashParams>;
@@ -466,6 +470,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     description:
       "Find files matching a glob pattern (e.g., **/*.ts) inside the workspace or an approved external directory.",
     category: "read",
+    group: "filesystem",
     parameters: GlobParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof GlobParams>;
@@ -495,6 +500,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     name: "grep",
     description: "Search file contents in the workspace using a regular expression.",
     category: "read",
+    group: "filesystem",
     parameters: GrepParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof GrepParams>;

@@ -268,11 +268,35 @@ export function Inspector({
   const t = messages.inspector;
   const completedCount = todos.filter((item) => item.status === "completed").length;
   const progressPct = todos.length > 0 ? Math.round((completedCount / todos.length) * 100) : 0;
-  const groupedTools = new Map<string, GuiToolSummary[]>();
+  const TOOL_GROUP_ORDER = [
+    "filesystem",
+    "shell",
+    "agent",
+    "memory",
+    "skills",
+    "quality",
+    "web",
+    "interaction",
+    "mcp",
+    "plugin",
+  ];
+  const rawGroupedTools = new Map<string, GuiToolSummary[]>();
   for (const tool of tools) {
-    const list = groupedTools.get(tool.category) ?? [];
+    const key = tool.group ?? tool.category;
+    const list = rawGroupedTools.get(key) ?? [];
     list.push(tool);
-    groupedTools.set(tool.category, list);
+    rawGroupedTools.set(key, list);
+  }
+  const groupedTools = new Map<string, GuiToolSummary[]>();
+  for (const key of TOOL_GROUP_ORDER) {
+    const list = rawGroupedTools.get(key);
+    if (list && list.length > 0) {
+      groupedTools.set(key, list);
+      rawGroupedTools.delete(key);
+    }
+  }
+  for (const [key, list] of rawGroupedTools.entries()) {
+    groupedTools.set(key, list);
   }
 
   const highlightedFile = useMemo(() => {
@@ -1206,14 +1230,18 @@ export function Inspector({
                 <span>{t.tools(tools.length)}</span>
               </span>
             </div>
-            {[...groupedTools.entries()].map(([category, group]) => (
-              <div key={category} className="tool-group">
+            {[...groupedTools.entries()].map(([groupKey, group]) => (
+              <div key={groupKey} className="tool-group">
                 <div className="tool-group-title">
-                  {t.toolCategoryLabel(category)} ({group.length})
+                  {t.toolGroupLabel(groupKey)} ({group.length})
                 </div>
                 <div className="tool-chip-list">
                   {group.map((tool) => (
-                    <span key={tool.name} className="tool-chip" title={tool.description}>
+                    <span
+                      key={tool.name}
+                      className="tool-chip"
+                      title={`[${t.toolCategoryLabel(tool.category)}] ${tool.description}`}
+                    >
                       {tool.name}
                     </span>
                   ))}

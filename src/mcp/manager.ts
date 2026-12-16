@@ -456,6 +456,7 @@ export class MCPManager {
           name: bridgedName,
           description: `[MCP:${name}] ${remoteTool.description ?? remoteTool.name}`,
           category: "mcp",
+          group: "mcp",
           jsonSchema,
           execute: async (args) => {
             const invokeOnce = async (conn: ConnectedMCPClient) => {

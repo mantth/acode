@@ -267,6 +267,7 @@ export interface GuiMessages {
     noSubAgents: string;
     tools: (n: number) => string;
     toolCategoryLabel: (category: string) => string;
+    toolGroupLabel: (group: string) => string;
     worktreeHeading: string;
     worktreeBranch: string;
     worktreeBase: string;
@@ -690,6 +691,21 @@ const EN_MESSAGES: GuiMessages = {
     noSubAgents: "No child sub-agents in this session yet.",
     tools: (n) => `Tools (${n})`,
     toolCategoryLabel: (category) => category,
+    toolGroupLabel: (group) => {
+      const map: Record<string, string> = {
+        filesystem: "Files",
+        shell: "Terminal",
+        agent: "Agents & Tasks",
+        memory: "Memory",
+        skills: "Skills",
+        quality: "Checks & Trace",
+        web: "Web",
+        interaction: "Interaction",
+        mcp: "MCP",
+        plugin: "Plugins",
+      };
+      return map[group] ?? group;
+    },
     worktreeHeading: "Git Worktree Isolation",
     worktreeBranch: "Branch",
     worktreeBase: "Base",
@@ -1124,6 +1140,21 @@ const ZH_MESSAGES: GuiMessages = {
         custom: "自定义",
       };
       return map[category] ?? category;
+    },
+    toolGroupLabel: (group) => {
+      const map: Record<string, string> = {
+        filesystem: "文件操作",
+        shell: "终端执行",
+        agent: "任务与协作",
+        memory: "记忆",
+        skills: "技能",
+        quality: "验证与诊断",
+        web: "网络",
+        interaction: "用户交互",
+        mcp: "MCP",
+        plugin: "插件",
+      };
+      return map[group] ?? group;
     },
     worktreeHeading: "Git Worktree",
     worktreeBranch: "分支",

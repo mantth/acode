@@ -530,6 +530,7 @@ export function createSelfCheckTools(config: SelfCheckConfig): ToolDefinition[] 
     description:
       "Run the workspace verification suite (typecheck / lint / test, auto-detected from package.json or configured in selfCheck.commands) and return a structured PASS/FAIL verdict with failing output. Use after making changes to confirm they are correct.",
     category: "execute",
+    group: "quality",
     parameters: SelfCheckParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof SelfCheckParams>;

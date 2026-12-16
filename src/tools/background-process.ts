@@ -685,6 +685,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     description:
       "Start a shell command in the background (e.g. build, test run, dev server, file watcher). Waits briefly (default 2s) so short commands finish inline with their full output; longer tasks continue in the background and automatically notify you when they complete or fail — do NOT poll bash_bg_output in a loop.",
     category: "execute",
+    group: "shell",
     parameters: StartBgParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof StartBgParams>;
@@ -721,6 +722,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     description:
       "Inspect status and read incremental or full buffered output of a background task on demand, or set waitForExit=true to wait for a task to finish. Do NOT call this in a polling loop — background tasks with notifyOnExit automatically notify you when they finish or fail.",
     category: "read",
+    group: "shell",
     parameters: OutputBgParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof OutputBgParams>;
@@ -743,6 +745,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     name: "bash_bg_input",
     description: "Send stdin input to a running background process.",
     category: "execute",
+    group: "shell",
     parameters: InputBgParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof InputBgParams>;
@@ -757,6 +760,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     name: "bash_bg_stop",
     description: "Terminate a running background process by ID (or 'all' to stop all).",
     category: "execute",
+    group: "shell",
     parameters: StopBgParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof StopBgParams>;
@@ -773,6 +777,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     name: "bash_bg_list",
     description: "List all managed background processes and their current status.",
     category: "read",
+    group: "shell",
     parameters: ListBgParams,
     async execute(_rawArgs, ctx) {
       const items = manager.list(ctx.sessionId);

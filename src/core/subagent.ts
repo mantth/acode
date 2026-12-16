@@ -575,6 +575,7 @@ export function createSubAgentTools(
     description:
       "Spawn an isolated child sub-agent with its own context window and session log to handle a focused task (e.g. 'research' for read-only codebase exploration or 'worker' for targeted implementation).",
     category: "custom",
+    group: "agent",
     parameters: SingleSubAgentParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof SingleSubAgentParams>;
@@ -598,6 +599,7 @@ export function createSubAgentTools(
     description:
       "Spawn multiple isolated sub-agents in parallel (bounded by configured maxConcurrent) for independent research or parallelizable sub-tasks.",
     category: "custom",
+    group: "agent",
     parameters: ParallelSubAgentsParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof ParallelSubAgentsParams>;

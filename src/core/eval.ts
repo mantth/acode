@@ -901,6 +901,7 @@ export function createEvalTools(params: {
     description:
       "Run a JSON-defined offline eval suite and return a pass rate plus per-task metrics (turns, tool calls, tool error rate, tokens). Use it to check whether a change improved agent behaviour against a fixed task set. Spends real tokens, so only run when asked.",
     category: "execute",
+    group: "quality",
     parameters: EvalRunParams,
     async execute(rawArgs, ctx) {
       if (!params.config.evals.enabled) {

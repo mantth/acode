@@ -202,6 +202,7 @@ export function createTodoTools(manager: TodoManager): ToolDefinition[] {
     name: "todo_read",
     description: "Read the current session's structured task checklist and completion progress.",
     category: "read",
+    group: "agent",
     parameters: TodoReadParams,
     async execute(_rawArgs, ctx) {
       const items = manager.get(ctx.sessionId);
@@ -214,6 +215,7 @@ export function createTodoTools(manager: TodoManager): ToolDefinition[] {
     description:
       "Create or update the structured task checklist for multi-step work. Declare `dependsOn` for tasks that must wait on earlier todo IDs.",
     category: "memory",
+    group: "agent",
     parameters: TodoWriteParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof TodoWriteParams>;
@@ -237,6 +239,7 @@ export function createTodoParallelRunnerTool(
     description:
       "Dispatch independent, dependency-ready todo items in parallel using isolated sub-agents (bounded by maxConcurrent). Tasks whose `dependsOn` prerequisites are not yet completed are automatically skipped. Use `useWorktree: true` when parallel workers will edit files.",
     category: "custom",
+    group: "agent",
     parameters: TodoRunParallelParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof TodoRunParallelParams>;

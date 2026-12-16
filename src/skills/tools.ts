@@ -116,6 +116,7 @@ export function createSkillTools(skillManager: SkillManager): ToolDefinition[] {
     description:
       "List all discovered skills with their lightweight Tier 1 metadata (name, scope, description, bundled file count).",
     category: "read",
+    group: "skills",
     async execute() {
       const skills = skillManager.list();
       if (skills.length === 0) {
@@ -134,6 +135,7 @@ export function createSkillTools(skillManager: SkillManager): ToolDefinition[] {
     description:
       "Tier 2 progressive load: fetch the full SKILL.md instructions and bundled resource file list for a specific skill by name.",
     category: "read",
+    group: "skills",
     parameters: SkillLoadParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof SkillLoadParams>;
@@ -153,6 +155,7 @@ export function createSkillTools(skillManager: SkillManager): ToolDefinition[] {
     description:
       "Tier 3 progressive load: read a specific bundled resource file (scripts/, references/, assets/) inside a skill's directory.",
     category: "read",
+    group: "skills",
     parameters: SkillReadResourceParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof SkillReadResourceParams>;
@@ -168,6 +171,7 @@ export function createSkillTools(skillManager: SkillManager): ToolDefinition[] {
     description:
       "Create or update a reusable skill (SKILL.md) capturing a procedure worth repeating later. Skills are procedural memory: unlike memory_save (which stores facts), a skill is a step-by-step how-to that future sessions load with skill_load. Requires approval like any other write.",
     category: "write",
+    group: "skills",
     parameters: SkillWriteParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof SkillWriteParams>;
@@ -232,6 +236,7 @@ export function createSkillTools(skillManager: SkillManager): ToolDefinition[] {
     description:
       "Remove an authored skill and its directory. Use when a skill turned out to be wrong or obsolete so it stops polluting the Tier 1 index.",
     category: "write",
+    group: "skills",
     parameters: SkillDeleteParams,
     async execute(rawArgs) {
       const args = rawArgs as z.infer<typeof SkillDeleteParams>;

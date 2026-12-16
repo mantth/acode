@@ -56,6 +56,7 @@ export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[
     description:
       "Save a durable fact, architectural decision, session note, or user preference into multi-layer memory (session/workspace/global).",
     category: "memory",
+    group: "memory",
     parameters: MemorySaveParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof MemorySaveParams>;
@@ -74,6 +75,7 @@ export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[
     description:
       "Search multi-layer memories visible to the current isolated session (L1 session, L2 workspace, L3 global).",
     category: "memory",
+    group: "memory",
     parameters: MemorySearchParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof MemorySearchParams>;
@@ -96,6 +98,7 @@ export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[
     name: "memory_delete",
     description: "Delete an outdated or incorrect memory by ID within visible scopes.",
     category: "memory",
+    group: "memory",
     parameters: MemoryDeleteParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof MemoryDeleteParams>;
@@ -117,6 +120,7 @@ export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[
     description:
       "Update/rewrite an existing memory in place (content, category, tags, or importance) by ID within visible scopes.",
     category: "memory",
+    group: "memory",
     parameters: MemoryUpdateParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof MemoryUpdateParams>;

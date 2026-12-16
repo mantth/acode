@@ -116,7 +116,7 @@ export interface AgentMessage {
   metadata?: Record<string, unknown>;
 }
 
-/** Canonical tool categories — the single source of truth for schemas and UIs. */
+/** Canonical tool permission categories — governs authorization policy and execution safety. */
 export const TOOL_CATEGORIES = [
   "read",
   "write",
@@ -127,6 +127,35 @@ export const TOOL_CATEGORIES = [
   "custom",
 ] as const;
 export type ToolCategory = (typeof TOOL_CATEGORIES)[number];
+
+/** Canonical tool functional groups — governs UI presentation independently of permission category. */
+export const TOOL_GROUPS = [
+  "filesystem",
+  "shell",
+  "agent",
+  "memory",
+  "skills",
+  "quality",
+  "web",
+  "interaction",
+  "mcp",
+  "plugin",
+] as const;
+export type ToolGroup = (typeof TOOL_GROUPS)[number];
+
+export function resolveToolGroup(tool: { group?: ToolGroup; category: ToolCategory }): ToolGroup {
+  if (tool.group) return tool.group;
+  switch (tool.category) {
+    case "mcp":
+      return "mcp";
+    case "network":
+      return "web";
+    case "memory":
+      return "memory";
+    default:
+      return "plugin";
+  }
+}
 
 export type PermissionPolicy = "allow" | "ask" | "deny";
 
@@ -290,6 +319,8 @@ export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {
   name: string;
   description: string;
   category: ToolCategory;
+  /** Optional functional UI group (decoupled from permission category) */
+  group?: ToolGroup;
   /** Optional Zod schema for runtime validation & JSON Schema generation */
   parameters?: TSchema;
   /** Raw JSON Schema fallback (used by MCP or dynamically bridged tools) */

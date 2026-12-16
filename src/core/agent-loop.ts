@@ -1278,7 +1278,10 @@ export class AgentLoop {
   private isParallelSafeToolCall(tc: ToolCallContentBlock): boolean {
     const toolDef = this.deps.toolRegistry.get(tc.name);
     if (!toolDef) return false;
-    return toolDef.category === "read" || toolDef.name === "memory_search";
+    return (
+      (toolDef.category === "read" && toolDef.name !== "ask_question") ||
+      toolDef.name === "memory_search"
+    );
   }
 
   private async executeToolsConcurrently(

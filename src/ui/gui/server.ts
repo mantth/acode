@@ -45,6 +45,7 @@ import {
   normalizePermissionMode,
   PERMISSION_MODES,
   type PermissionMode,
+  resolveToolGroup,
   THINKING_LEVELS,
   type ThinkingLevel,
   type TodoItem,
@@ -141,6 +142,7 @@ export interface GuiSkillItem {
 export interface GuiToolSummary {
   name: string;
   category: string;
+  group: string;
   description: string;
 }
 
@@ -1638,6 +1640,7 @@ export class GuiServer {
     const tools: GuiToolSummary[] = controller.listTools().map((t) => ({
       name: t.name,
       category: t.category,
+      group: resolveToolGroup(t),
       description: t.description,
     }));
 

@@ -951,6 +951,7 @@ export function createTraceTools(params: { dir: string; config: TraceConfig }): 
     description:
       "Read the recorded execution trace and return aggregated metrics for a session: turns, tool calls, tool error rate, token usage, cache hit ratio, compaction and steering counts, and per-tool latency. Use it to measure whether a change actually improved agent behaviour.",
     category: "read",
+    group: "quality",
     parameters: TraceParams,
     async execute(rawArgs, ctx) {
       if (!params.config.enabled) {

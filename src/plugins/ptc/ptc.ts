@@ -960,6 +960,7 @@ export function createPtcExecuteTool(
     // bridges carry their own categories. "custom" has its own permission policy
     // (permissions.custom) instead of silently riding on network access.
     category: "custom",
+    group: "plugin",
     parameters: PtcExecuteParams,
     async execute(rawArgs, ctx) {
       const options = resolveOptions();
