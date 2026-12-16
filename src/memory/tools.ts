@@ -76,6 +76,7 @@ export function createMemoryTools(memoryManager: MemoryManager): ToolDefinition[
       "Search multi-layer memories visible to the current isolated session (L1 session, L2 workspace, L3 global).",
     category: "memory",
     group: "memory",
+    parallelSafe: true,
     parameters: MemorySearchParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof MemorySearchParams>;

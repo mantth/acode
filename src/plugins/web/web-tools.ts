@@ -380,6 +380,7 @@ export function createWebSearchTool(
       `Search the live web using the configured search provider (${provider.name}). Returns ranked results with title, URL, summary, and optional full page content.`,
     category: "network",
     group: "web",
+    parallelSafe: true,
     parameters: WebSearchParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof WebSearchParams>;
@@ -423,6 +424,7 @@ export function createWebFetchTool(
       `Fetch a web page as clean readable text/Markdown (${provider.name}). Useful for reading documentation, articles, or JSON endpoints.`,
     category: "network",
     group: "web",
+    parallelSafe: true,
     parameters: WebFetchParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof WebFetchParams>;

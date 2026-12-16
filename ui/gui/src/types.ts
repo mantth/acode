@@ -179,6 +179,7 @@ export interface GuiToolSummary {
   name: string;
   category: string;
   group?: string;
+  parallelSafe?: boolean;
   description: string;
 }
 

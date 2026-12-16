@@ -192,6 +192,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
       "Read a text file with line numbers. Supports offset (1-based) and limit for reading slices of large files, scratch artifacts, or external files (with explicit approval).",
     category: "read",
     group: "filesystem",
+    parallelSafe: true,
     parameters: ReadParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof ReadParams>;
@@ -471,6 +472,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
       "Find files matching a glob pattern (e.g., **/*.ts) inside the workspace or an approved external directory.",
     category: "read",
     group: "filesystem",
+    parallelSafe: true,
     parameters: GlobParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof GlobParams>;
@@ -501,6 +503,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     description: "Search file contents in the workspace using a regular expression.",
     category: "read",
     group: "filesystem",
+    parallelSafe: true,
     parameters: GrepParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof GrepParams>;

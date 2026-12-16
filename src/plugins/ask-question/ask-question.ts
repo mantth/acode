@@ -230,6 +230,7 @@ export function createAskQuestionTool(options: AskQuestionPluginOptions = {}): T
     // never be gated behind an approval prompt (which would ask the user twice).
     category: "read",
     group: "interaction",
+    parallelSafe: false,
     description:
       options.description ??
       "Ask the user a question and wait for their answer. Provide 1-8 recommended options " +

@@ -157,6 +157,20 @@ export function resolveToolGroup(tool: { group?: ToolGroup; category: ToolCatego
   }
 }
 
+/**
+ * Resolves whether a tool call may run concurrently alongside other parallel-safe tool calls
+ * within the same agent step. Honors an explicit `parallelSafe` flag on `ToolDefinition` first,
+ * falling back to read-only category heuristics.
+ */
+export function isToolParallelSafe(tool: {
+  name: string;
+  category: ToolCategory;
+  parallelSafe?: boolean;
+}): boolean {
+  if (typeof tool.parallelSafe === "boolean") return tool.parallelSafe;
+  return (tool.category === "read" && tool.name !== "ask_question") || tool.name === "memory_search";
+}
+
 export type PermissionPolicy = "allow" | "ask" | "deny";
 
 export const PERMISSION_MODES = ["default", "read-only", "auto-edit", "full-auto"] as const;
@@ -321,6 +335,8 @@ export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {
   category: ToolCategory;
   /** Optional functional UI group (decoupled from permission category) */
   group?: ToolGroup;
+  /** Whether this tool can safely run concurrently with other parallel-safe tools in one step */
+  parallelSafe?: boolean;
   /** Optional Zod schema for runtime validation & JSON Schema generation */
   parameters?: TSchema;
   /** Raw JSON Schema fallback (used by MCP or dynamically bridged tools) */

@@ -19,6 +19,7 @@ import {
   type ContentBlock,
   createUserMessage,
   type ImageContentBlock,
+  isToolParallelSafe,
   RUNTIME_EVENT_MESSAGE_KIND,
   type RuntimeNotification,
   type StopReason,
@@ -1278,10 +1279,7 @@ export class AgentLoop {
   private isParallelSafeToolCall(tc: ToolCallContentBlock): boolean {
     const toolDef = this.deps.toolRegistry.get(tc.name);
     if (!toolDef) return false;
-    return (
-      (toolDef.category === "read" && toolDef.name !== "ask_question") ||
-      toolDef.name === "memory_search"
-    );
+    return isToolParallelSafe(toolDef);
   }
 
   private async executeToolsConcurrently(

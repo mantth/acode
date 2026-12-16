@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { ToolDefinition, ToolExecutionContext, ToolExecutionResult } from "../core/types.js";
+import {
+  isToolParallelSafe,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  type ToolExecutionResult,
+} from "../core/types.js";
 import type { LLMToolSchema } from "../llm/types.js";
 
 /**
@@ -45,11 +50,18 @@ export class ToolRegistry {
     // never shuffle tool schemas and bust provider KV prefix caches.
     return this.list()
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: this.extractJsonSchema(tool),
-      }));
+      .map((tool) => {
+        const parallelTag = isToolParallelSafe(tool) ? " [parallel-safe]" : "";
+        const description =
+          parallelTag && !tool.description.includes("[parallel-safe]")
+            ? `${tool.description}${parallelTag}`
+            : tool.description;
+        return {
+          name: tool.name,
+          description,
+          parameters: this.extractJsonSchema(tool),
+        };
+      });
   }
 
   async execute(

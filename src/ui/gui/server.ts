@@ -42,6 +42,7 @@ import {
   type AgentMessage,
   type BackgroundProcessSummary,
   type ImageContentBlock,
+  isToolParallelSafe,
   normalizePermissionMode,
   PERMISSION_MODES,
   type PermissionMode,
@@ -143,6 +144,7 @@ export interface GuiToolSummary {
   name: string;
   category: string;
   group: string;
+  parallelSafe: boolean;
   description: string;
 }
 
@@ -1641,6 +1643,7 @@ export class GuiServer {
       name: t.name,
       category: t.category,
       group: resolveToolGroup(t),
+      parallelSafe: isToolParallelSafe(t),
       description: t.description,
     }));
 
