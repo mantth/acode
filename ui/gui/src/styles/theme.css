@@ -5603,3 +5603,149 @@ details.settings-hint[open] > summary {
 .sidebar-row.active .sidebar-row-title {
   color: var(--accent);
 }
+
+/* Settings Modal — Plugins Tab */
+.settings-plugin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-plugin-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.settings-plugin-card.enabled {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.settings-plugin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-plugin-toggle {
+  margin: 0;
+  gap: 8px;
+}
+
+.settings-plugin-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-plugin-id {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-code);
+  color: var(--text-secondary);
+}
+
+.settings-plugin-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-plugin-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  padding-left: 24px;
+}
+
+.settings-plugin-subconfig {
+  margin-top: 4px;
+  margin-left: 24px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-plugin-subconfig-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-pill-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.settings-pill-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.settings-pill-check input[type="checkbox"] {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+}
+
+.settings-pill-check.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.settings-plugin-custom-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-plugin-custom-add input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-plugin-custom-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-plugin-custom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+}

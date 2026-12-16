@@ -5,7 +5,14 @@ import { resolveDefaultModelForProvider } from "../utils/provider-default-model"
 import { FlatSelect } from "./FlatSelect";
 import { CloseIcon, EyeIcon, PlusIcon, SaveIcon, TrashIcon } from "./Icons";
 
-type SettingsTab = "general" | "providers" | "security" | "context" | "subagents" | "json";
+type SettingsTab =
+  | "general"
+  | "providers"
+  | "security"
+  | "context"
+  | "subagents"
+  | "plugins"
+  | "json";
 
 interface SettingsModalProps {
   open: boolean;
@@ -20,6 +27,95 @@ const THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh"] as const;
 const PROVIDER_PROTOCOLS = ["openai-compat", "openai-responses", "anthropic", "gemini"] as const;
 const SANDBOX_MODES = ["off", "auto", "bwrap", "seatbelt", "mxc", "docker"] as const;
 const MXC_CONTAINMENTS = ["process", "isolation_session"] as const;
+const PTC_TOOL_CATEGORIES = [
+  "read",
+  "write",
+  "execute",
+  "network",
+  "memory",
+  "mcp",
+  "custom",
+] as const;
+const PTC_OUTPUT_FORMATS = ["json", "text"] as const;
+
+interface BundledPluginMeta {
+  id: string;
+  labelEn: string;
+  labelZh: string;
+  descEn: string;
+  descZh: string;
+  hasSettings?: boolean;
+}
+
+const BUNDLED_OPTIONAL_PLUGINS: BundledPluginMeta[] = [
+  {
+    id: "ptc",
+    labelEn: "Programmatic Tool Calling (PTC)",
+    labelZh: "程序化工具调用 (PTC)",
+    descEn:
+      "Injects `ptc_execute` to compose allowlisted tools inside an isolated QuickJS sandbox.",
+    descZh: "注入 `ptc_execute`，在隔离的 QuickJS 沙箱中用 JS 编排组合允许调用的工具。",
+    hasSettings: true,
+  },
+  {
+    id: "ripgrep",
+    labelEn: "Ripgrep Search (rg)",
+    labelZh: "Ripgrep 快速搜索 (rg)",
+    descEn: "Auto-detects local `rg` binary and injects the fast `rg` search tool when available.",
+    descZh: "自动探测本地 `rg` 命令，可用时注入高性能 `rg` 搜索工具。",
+  },
+  {
+    id: "trace-inspector",
+    labelEn: "Trace Replay Inspector",
+    labelZh: "Trace 回放分析面板",
+    descEn: "Adds a right-sidebar panel for step-by-step trace replay and context growth charts.",
+    descZh: "在右侧栏注入 Trace 回放、耗时统计与上下文增长曲线面板。",
+  },
+  {
+    id: "ask-question",
+    labelEn: "Ask Question",
+    labelZh: "结构化提问 (ask_question)",
+    descEn: "Allows the agent to ask structured multiple-choice / write-in questions in the UI.",
+    descZh: "允许智能体在界面中弹出结构化选项/输入卡片向用户提问。",
+  },
+  {
+    id: "web-search",
+    labelEn: "Web Search",
+    labelZh: "网页搜索 (web_search)",
+    descEn: "Enables live web search via configured search providers.",
+    descZh: "启用联网搜索工具 `web_search`。",
+  },
+  {
+    id: "web-fetch",
+    labelEn: "Web Fetch",
+    labelZh: "网页抓取 (web_fetch)",
+    descEn: "Fetches web pages and converts them into clean readable Markdown.",
+    descZh: "抓取网页内容并转换为易读的 Markdown 文本。",
+  },
+  {
+    id: "deepseek-search",
+    labelEn: "DeepSeek Search",
+    labelZh: "DeepSeek 联网搜索",
+    descEn: "Registers DeepSeek-backed web search provider support.",
+    descZh: "注册 DeepSeek 搜索提供商支持。",
+  },
+  {
+    id: "arbor-inbox",
+    labelEn: "Arbor MCP Inbox",
+    labelZh: "Arbor MCP 收件箱",
+    descEn: "Proactively syncs Arbor MCP inbox messages, approvals, and sidebar panel.",
+    descZh: "主动同步 Arbor MCP 收件箱消息、审批与侧边栏面板。",
+  },
+  {
+    id: "opencode-provider",
+    labelEn: "OpenCode Provider",
+    labelZh: "OpenCode 提供商适配",
+    descEn: "Adds OpenCode Go session header support for compatible endpoints.",
+    descZh: "为 OpenCode Go 兼容接口自动注入会话请求头。",
+  },
+];
+
+const BUNDLED_PLUGIN_IDS = new Set(BUNDLED_OPTIONAL_PLUGINS.map((p) => p.id));
 const MXC_DRIVE_LETTERS = [
   "Z",
   "Y",
@@ -157,6 +253,8 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
   const [selectedProvider, setSelectedProvider] = useState("openai");
   const [newProviderName, setNewProviderName] = useState("");
   const [newModelId, setNewModelId] = useState("");
+  const [newPluginSpecifier, setNewPluginSpecifier] = useState("");
+  const [ptcAllowedToolsText, setPtcAllowedToolsText] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
 
   const syncDraftFromData = useCallback(
@@ -169,6 +267,12 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
       setExternalRootsText(
         Array.isArray(mergedPermissions.allowedExternalRoots)
           ? (mergedPermissions.allowedExternalRoots as string[]).join("\n")
+          : "",
+      );
+      const mergedPtc = getNested(cloned, resp.effectiveConfig, "ptc");
+      setPtcAllowedToolsText(
+        Array.isArray(mergedPtc.allowedTools)
+          ? (mergedPtc.allowedTools as string[]).join(", ")
           : "",
       );
       const effectiveDefault = asString(
@@ -380,6 +484,48 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
   const contextMerged = getNested(draft, effective, "context");
   const memoryMerged = getNested(draft, effective, "memory");
   const subAgentsMerged = getNested(draft, effective, "subAgents");
+  const ptcMerged = getNested(draft, effective, "ptc");
+
+  const configuredPlugins: string[] = Array.isArray(draft.plugins)
+    ? draft.plugins.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : Array.isArray(effective.plugins)
+      ? effective.plugins.filter(
+          (item): item is string => typeof item === "string" && item.trim() !== "",
+        )
+      : [];
+  const configuredPluginsSet = new Set(configuredPlugins);
+  const customPlugins = configuredPlugins.filter((p) => !BUNDLED_PLUGIN_IDS.has(p));
+  const loadedPluginsSet = new Set(data?.pluginStatus?.loadedPlugins ?? []);
+
+  const ptcAllowedCategories: string[] = Array.isArray(ptcMerged.allowedCategories)
+    ? ptcMerged.allowedCategories.filter((c): c is string => typeof c === "string")
+    : ["read"];
+  const ptcAllowedCategoriesSet = new Set(ptcAllowedCategories);
+
+  const togglePlugin = (specifier: string, enabled: boolean) => {
+    updateDraft((next) => {
+      const current = Array.isArray(next.plugins)
+        ? next.plugins.filter((p): p is string => typeof p === "string" && p.trim() !== "")
+        : [...configuredPlugins];
+      const filtered = current.filter((p) => p !== specifier);
+      next.plugins = enabled ? [...filtered, specifier] : filtered;
+      return next;
+    });
+  };
+
+  const handleAddCustomPlugin = () => {
+    const trimmed = newPluginSpecifier.trim();
+    if (!trimmed) return;
+    togglePlugin(trimmed, true);
+    setNewPluginSpecifier("");
+  };
+
+  const togglePtcCategory = (cat: string, enabled: boolean) => {
+    const nextCats = enabled
+      ? [...new Set([...ptcAllowedCategories, cat])]
+      : ptcAllowedCategories.filter((c) => c !== cat);
+    setSectionField("ptc", "allowedCategories", nextCats);
+  };
 
   const activeFilePath =
     scope === "project" ? (data?.projectConfigPath ?? "") : (data?.globalConfigPath ?? "");
@@ -392,6 +538,7 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
     { id: "security", label: isZh ? "权限与沙箱" : "Security" },
     { id: "context", label: isZh ? "上下文与记忆" : "Context & Memory" },
     { id: "subagents", label: isZh ? "子智能体" : "Sub-Agents" },
+    { id: "plugins", label: isZh ? "插件" : "Plugins" },
     { id: "json", label: "JSON" },
   ];
 
@@ -1719,6 +1866,299 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                         }
                       />
                     </label>
+                  </div>
+                )}
+
+                {tab === "plugins" && (
+                  <div className="settings-stack">
+                    <h4 className="settings-section-title">
+                      {isZh ? "内置可选插件 (plugins)" : "Bundled Optional Plugins"}
+                    </h4>
+                    <p className="settings-hint">
+                      {isZh
+                        ? "新启用的插件保存后立即生效；停用已加载的插件将在下次重启或重新打开工作区后生效。"
+                        : "Newly enabled plugins load immediately on save; disabling an already-loaded plugin takes effect on next restart or workspace reload."}
+                    </p>
+
+                    <div className="settings-plugin-list">
+                      {BUNDLED_OPTIONAL_PLUGINS.map((plugin) => {
+                        const isEnabled = configuredPluginsSet.has(plugin.id);
+                        const isLoaded = loadedPluginsSet.has(plugin.id);
+                        const rgStatus =
+                          plugin.id === "ripgrep" ? data?.pluginStatus?.ripgrep : undefined;
+
+                        return (
+                          <div
+                            key={plugin.id}
+                            className={`settings-plugin-card${isEnabled ? " enabled" : ""}`}
+                          >
+                            <div className="settings-plugin-head">
+                              <label className="settings-check settings-plugin-toggle">
+                                <input
+                                  type="checkbox"
+                                  checked={isEnabled}
+                                  onChange={(e) => togglePlugin(plugin.id, e.target.checked)}
+                                />
+                                <span className="settings-plugin-title">
+                                  <strong>{isZh ? plugin.labelZh : plugin.labelEn}</strong>
+                                  <code className="settings-plugin-id mono">{plugin.id}</code>
+                                </span>
+                              </label>
+                              <div className="settings-plugin-badges">
+                                {isLoaded && (
+                                  <span className="pill success">{isZh ? "已加载" : "Loaded"}</span>
+                                )}
+                                {rgStatus && (
+                                  <span
+                                    className={`pill mono${rgStatus.available ? " accent" : ""}`}
+                                    title={rgStatus.version ?? "rg not found in PATH"}
+                                  >
+                                    {rgStatus.available
+                                      ? (rgStatus.version ?? "rg ok")
+                                      : isZh
+                                        ? "未检测到 rg"
+                                        : "rg not found"}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <p className="settings-plugin-desc">
+                              {isZh ? plugin.descZh : plugin.descEn}
+                            </p>
+
+                            {plugin.id === "ptc" && isEnabled && (
+                              <div className="settings-plugin-subconfig">
+                                <div className="settings-plugin-subconfig-title">
+                                  {isZh ? "PTC 沙箱配置 (ptc)" : "PTC Sandbox Settings (ptc)"}
+                                </div>
+                                <div className="settings-grid">
+                                  <label className="settings-field">
+                                    <span>
+                                      {isZh ? "返回格式 (outputFormat)" : "Output Format"}
+                                    </span>
+                                    <FlatSelect
+                                      size="lg"
+                                      value={asString(ptcMerged.outputFormat, "json")}
+                                      options={PTC_OUTPUT_FORMATS.map((fmt) => ({
+                                        value: fmt,
+                                        label: fmt,
+                                      }))}
+                                      onChange={(val) =>
+                                        setSectionField("ptc", "outputFormat", val)
+                                      }
+                                    />
+                                  </label>
+
+                                  <label className="settings-field">
+                                    <span>
+                                      {isZh
+                                        ? "单次最大工具调用数 (maxToolCalls)"
+                                        : "Max Tool Calls (1-500)"}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={500}
+                                      placeholder="24"
+                                      value={
+                                        ptcMerged.maxToolCalls !== undefined
+                                          ? asNumber(ptcMerged.maxToolCalls, 24)
+                                          : ""
+                                      }
+                                      onChange={(e) => {
+                                        const raw = e.target.value.trim();
+                                        if (!raw) {
+                                          setSectionField("ptc", "maxToolCalls", undefined);
+                                          return;
+                                        }
+                                        const num = Number(raw);
+                                        if (Number.isFinite(num) && num >= 1) {
+                                          setSectionField(
+                                            "ptc",
+                                            "maxToolCalls",
+                                            Math.min(500, Math.round(num)),
+                                          );
+                                        }
+                                      }}
+                                    />
+                                  </label>
+
+                                  <label className="settings-field">
+                                    <span>
+                                      {isZh
+                                        ? "执行超时毫秒 (timeoutMs)"
+                                        : "Timeout (ms, 100-300000)"}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={100}
+                                      max={300000}
+                                      step={1000}
+                                      placeholder="60000"
+                                      value={
+                                        ptcMerged.timeoutMs !== undefined
+                                          ? asNumber(ptcMerged.timeoutMs, 60000)
+                                          : ""
+                                      }
+                                      onChange={(e) => {
+                                        const raw = e.target.value.trim();
+                                        if (!raw) {
+                                          setSectionField("ptc", "timeoutMs", undefined);
+                                          return;
+                                        }
+                                        const num = Number(raw);
+                                        if (Number.isFinite(num) && num >= 100) {
+                                          setSectionField(
+                                            "ptc",
+                                            "timeoutMs",
+                                            Math.min(300000, Math.round(num)),
+                                          );
+                                        }
+                                      }}
+                                    />
+                                  </label>
+
+                                  <label className="settings-field">
+                                    <span>
+                                      {isZh
+                                        ? "内存上限 MB (memoryLimitMb)"
+                                        : "Memory Limit (MB, 8-512)"}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={8}
+                                      max={512}
+                                      placeholder="64"
+                                      value={
+                                        ptcMerged.memoryLimitMb !== undefined
+                                          ? asNumber(ptcMerged.memoryLimitMb, 64)
+                                          : ""
+                                      }
+                                      onChange={(e) => {
+                                        const raw = e.target.value.trim();
+                                        if (!raw) {
+                                          setSectionField("ptc", "memoryLimitMb", undefined);
+                                          return;
+                                        }
+                                        const num = Number(raw);
+                                        if (Number.isFinite(num) && num >= 8) {
+                                          setSectionField(
+                                            "ptc",
+                                            "memoryLimitMb",
+                                            Math.min(512, Math.round(num)),
+                                          );
+                                        }
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+
+                                <div className="settings-field">
+                                  <span>
+                                    {isZh
+                                      ? "允许桥接的权限分类 (allowedCategories)"
+                                      : "Allowed Tool Categories (allowedCategories)"}
+                                  </span>
+                                  <div className="settings-pill-checks">
+                                    {PTC_TOOL_CATEGORIES.map((cat) => (
+                                      <label
+                                        key={cat}
+                                        className={`settings-pill-check${ptcAllowedCategoriesSet.has(cat) ? " active" : ""}`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={ptcAllowedCategoriesSet.has(cat)}
+                                          onChange={(e) => togglePtcCategory(cat, e.target.checked)}
+                                        />
+                                        <span className="mono">{cat}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <label className="settings-field">
+                                  <span>
+                                    {isZh
+                                      ? "指定工具白名单 (allowedTools，逗号或换行分隔)"
+                                      : "Explicit Tool Allowlist (allowedTools, comma or newline separated)"}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    className="mono"
+                                    placeholder={
+                                      isZh
+                                        ? "留空则按上方 allowedCategories 过滤，例如：read, glob, grep, rg"
+                                        : "Leave empty to use allowedCategories, e.g. read, glob, grep, rg"
+                                    }
+                                    value={ptcAllowedToolsText}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      setPtcAllowedToolsText(raw);
+                                      const parsed = raw
+                                        .split(/[\s,]+/)
+                                        .map((s) => s.trim())
+                                        .filter(Boolean);
+                                      setSectionField("ptc", "allowedTools", parsed);
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <h4 className="settings-section-title">
+                      {isZh ? "自定义 / 外部插件" : "Custom / External Plugins"}
+                    </h4>
+                    <div className="settings-plugin-custom-add">
+                      <input
+                        type="text"
+                        className="mono"
+                        value={newPluginSpecifier}
+                        placeholder={
+                          isZh
+                            ? "输入本地路径或包名，例如 ./plugins/my-plugin.js"
+                            : "Local path or package specifier, e.g. ./plugins/my-plugin.js"
+                        }
+                        onChange={(e) => setNewPluginSpecifier(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddCustomPlugin();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={!newPluginSpecifier.trim()}
+                        onClick={handleAddCustomPlugin}
+                      >
+                        <PlusIcon size={13} />
+                        <span>{isZh ? "添加" : "Add"}</span>
+                      </button>
+                    </div>
+                    {customPlugins.length > 0 && (
+                      <div className="settings-plugin-custom-list">
+                        {customPlugins.map((spec) => (
+                          <div key={spec} className="settings-plugin-custom-row">
+                            <code className="mono">{spec}</code>
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              title={isZh ? "移除插件" : "Remove plugin"}
+                              aria-label={isZh ? "移除插件" : "Remove plugin"}
+                              onClick={() => togglePlugin(spec, false)}
+                            >
+                              <TrashIcon size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

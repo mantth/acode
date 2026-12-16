@@ -280,6 +280,15 @@ export interface GuiSettingsResponse {
     platform: string;
     error?: string;
   };
+  /** Runtime plugin status for the active workspace */
+  pluginStatus?: {
+    loadedPlugins: string[];
+    availableTools: string[];
+    ripgrep?: {
+      available: boolean;
+      version?: string;
+    };
+  };
 }
 
 export interface WorktreeStatusSummary {

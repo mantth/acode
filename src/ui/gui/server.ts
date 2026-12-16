@@ -75,6 +75,7 @@ import {
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
 import { resolvePromptTokenAccounting } from "../../llm/usage.js";
+import { probeRipgrep } from "../../plugins/ripgrep/index.js";
 import type {
   AgentController,
   MCPServerStatus,
@@ -2268,6 +2269,19 @@ export class GuiServer {
         }
       })();
 
+      const rgProbe = probeRipgrep();
+      const pluginStatus = {
+        loadedPlugins:
+          controller && isSessionRuntime(controller)
+            ? controller.pluginHost.listPlugins().map((p) => p.name)
+            : [],
+        availableTools: controller ? controller.listTools().map((t) => t.name) : [],
+        ripgrep: {
+          available: rgProbe.available,
+          ...(rgProbe.version ? { version: rgProbe.version } : {}),
+        },
+      };
+
       sendJson(res, 200, {
         workspaceRoot,
         globalConfigPath,
@@ -2279,6 +2293,7 @@ export class GuiServer {
         effectiveConfig,
         builtinProviders: Object.keys(BUILTIN_PROVIDERS),
         sandboxStatus,
+        pluginStatus,
       });
       return;
     }
@@ -2380,6 +2395,21 @@ export class GuiServer {
             if (Object.keys(toConnect).length > 0) {
               await entry.container.mcpManager.connectAll(toConnect).catch(() => {});
               entry.container.mcpManager.startHealthCheck();
+            }
+          }
+
+          // Hot-load any newly enabled plugins so tools/panels appear immediately
+          const loadedNames = new Set(entry.container.pluginHost.listPlugins().map((p) => p.name));
+          for (const specifier of nextForEntry.plugins) {
+            if (!specifier || loadedNames.has(specifier)) continue;
+            try {
+              const loaded = await entry.container.pluginHost.loadExternalPlugin(
+                specifier,
+                entry.workspaceRoot,
+              );
+              loadedNames.add(loaded.name);
+            } catch {
+              // Keep saving settings even if an optional/external plugin fails to load
             }
           }
         }
