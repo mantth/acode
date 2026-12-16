@@ -1,0 +1,28 @@
+appId: dev.acode.desktop
+productName: acode
+extraMetadata:
+  main: electron/main.mjs
+directories:
+  output: release
+files:
+  - electron/**/*
+  - package.json
+extraResources:
+  - from: dist
+    to: dist
+mac:
+  icon: electron/icons/icon.png
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+    - zip
+win:
+  icon: electron/icons/icon.ico
+  target:
+    - nsis
+linux:
+  icon: electron/icons/icon.png
+  category: Development
+  target:
+    - AppImage
+    - deb

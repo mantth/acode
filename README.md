@@ -119,20 +119,19 @@ pnpm dev -p "Summarize the files in this repository"
 pnpm build
 pnpm dev --frontend gui --port 3789
 
-# Cross-platform Desktop App (Tauri v2)
+# Cross-platform Desktop App (Electron)
 pnpm dev:desktop
 pnpm build:desktop
 ```
 
-### Desktop App (Tauri v2)
+### Desktop App (Electron)
 
-`src-tauri/` wraps the local `acode` GUI workbench into a native cross-platform desktop app. On startup, the Rust host automatically spawns `node dist/cli.js --frontend gui` on an ephemeral `127.0.0.1` port, waits for `/api/health`, opens the workbench in the native webview, and terminates the child process cleanly on exit.
+`electron/` wraps the local `acode` GUI workbench into a native cross-platform desktop app via Electron and `electron-builder` (`electron-builder.yml`). On startup, the Electron main process spawns `dist/desktop-backend.mjs --frontend gui` on an ephemeral `127.0.0.1` port using Electron's embedded Node.js runtime (`ELECTRON_RUN_AS_NODE=1`), waits for `/api/health`, opens the workbench in the window, and terminates the child process cleanly on exit.
 
-- **Prerequisites**: [Rust toolchain](https://rustup.rs/) (`rustc`/`cargo`) and [Tauri v2 system dependencies](https://v2.tauri.app/start/prerequisites/) (on Debian/Ubuntu: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`).
 - **Environment overrides**:
   - `ACODE_GUI_URL`: attach the desktop window to an already-running GUI server URL.
   - `ACODE_WORKSPACE`: initial workspace directory for the spawned backend.
-  - `ACODE_NODE_BIN` / `ACODE_CLI_ENTRY`: custom Node.js binary or `dist/cli.js` entry path.
+  - `ACODE_NODE_BIN` / `ACODE_CLI_ENTRY`: custom Node.js binary or `dist/desktop-backend.mjs` / `dist/cli.js` entry path.
 
 ## Configuration (`.acode/config.json` or `~/.acode/config.json`)
 

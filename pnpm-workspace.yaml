@@ -6,4 +6,6 @@
 registry: https://registry.npmjs.org/
 
 allowBuilds:
+  electron: true
+  electron-winstaller: true
   esbuild: true

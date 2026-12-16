@@ -3,9 +3,7 @@ node_modules/
 
 # Build output
 dist/
-src-tauri/target/
-src-tauri/gen/
-src-tauri/binaries/
+release/
 
 # Test coverage
 coverage/
