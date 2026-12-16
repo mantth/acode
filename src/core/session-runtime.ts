@@ -970,6 +970,10 @@ export class SessionRuntime implements AgentController {
     this.authorizer.setWorkspaceRootOverride(this.getEffectiveWorkspaceRoot());
     this.authorizer.resetSessionApprovals();
     this.activeLoop = this.createLoopForSession(session);
+    void this.pluginHost.emitSessionStart({
+      sessionId: session.sessionId,
+      workspaceId: session.workspaceId,
+    });
   }
 
   private clearBackgroundWakeup(): void {

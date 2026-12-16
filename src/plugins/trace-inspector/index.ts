@@ -1129,15 +1129,18 @@ ${statusMessage ? `<div class="notice">${escapeHtml(statusMessage)}</div>` : ""}
 export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions): AgentPlugin {
   const maxTimelineRecords = options.maxTimelineRecords ?? 400;
   let apiRef: PluginAPI | null = null;
-  let selectedSessionId: string | null = null;
-  let pinnedByUser = false;
+  let activeSessionId: string | null = null;
+  let pinnedSessionId: string | null = null;
   let activeTab: "analysis" | "replay" = "analysis";
   let chartMode: TraceChartMode = "curve";
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   const renderPanel = (statusMessage: string | null = null): TraceInspectorSnapshot => {
-    const snapshot = loadTraceSnapshot(options.tracesDir, selectedSessionId, maxTimelineRecords);
-    selectedSessionId = snapshot.selectedSessionId;
+    const preferredSessionId = pinnedSessionId ?? activeSessionId;
+    const snapshot = loadTraceSnapshot(options.tracesDir, preferredSessionId, maxTimelineRecords);
+    if (pinnedSessionId && snapshot.selectedSessionId !== pinnedSessionId) {
+      pinnedSessionId = null;
+    }
 
     if (!apiRef) return snapshot;
 
@@ -1166,8 +1169,7 @@ export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions)
           if (!existsSync(expected)) {
             throw new Error(`Trace file not found for session: ${sid}`);
           }
-          selectedSessionId = sid;
-          pinnedByUser = true;
+          pinnedSessionId = sid;
           return renderPanel(null);
         }
         if (action === "set_tab") {
@@ -1208,10 +1210,13 @@ export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions)
 
       api.registerHooks({
         onSessionStart({ sessionId }) {
-          if (!pinnedByUser) {
-            selectedSessionId = sessionId;
+          activeSessionId = sessionId;
+          pinnedSessionId = null;
+          if (refreshTimer) {
+            clearTimeout(refreshTimer);
+            refreshTimer = null;
           }
-          scheduleRefresh();
+          renderPanel(null);
         },
         afterModelCall() {
           scheduleRefresh();
@@ -1231,8 +1236,7 @@ export function createTraceInspectorPlugin(options: TraceInspectorPluginOptions)
         execute(ctx) {
           const arg = ctx.args.trim();
           if (arg) {
-            selectedSessionId = arg;
-            pinnedByUser = true;
+            pinnedSessionId = arg;
           }
           const snap = renderPanel(null);
           if (!snap.summary) {

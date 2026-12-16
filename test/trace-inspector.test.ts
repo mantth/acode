@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -343,5 +343,93 @@ describe("trace-inspector optional right-sidebar plugin", () => {
       promptTokens: 1200,
       deltaTokens: 700,
     });
+  });
+
+  it("defaults to and follows the active session on start/switch even when newer traces exist", async () => {
+    const homeDir = makeTempDir("acode-trace-active-home-");
+    const wsRoot = makeTempDir("acode-trace-active-ws-");
+    const tracesDir = join(wsRoot, "traces");
+    mkdirSync(tracesDir, { recursive: true });
+
+    const olderFile = join(tracesDir, "sess-older.jsonl");
+    const newerFile = join(tracesDir, "sess-newer.jsonl");
+    writeFileSync(
+      olderFile,
+      `${JSON.stringify({
+        seq: 1,
+        ts: "2026-01-01T00:00:00.000Z",
+        sessionId: "sess-older",
+        workspaceId: "ws-1",
+        kind: "turn_end",
+        data: { turnIndex: 1, durationMs: 100 },
+      })}\n`,
+      "utf8",
+    );
+    writeFileSync(
+      newerFile,
+      `${JSON.stringify({
+        seq: 1,
+        ts: "2026-01-02T00:00:00.000Z",
+        sessionId: "sess-newer",
+        workspaceId: "ws-1",
+        kind: "turn_end",
+        data: { turnIndex: 1, durationMs: 200 },
+      })}\n`,
+      "utf8",
+    );
+    utimesSync(olderFile, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+    utimesSync(newerFile, new Date("2026-01-02T00:00:00Z"), new Date("2026-01-02T00:00:00Z"));
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      overrides: { homeDir, defaultModel: "gpt-4o-mini" },
+    });
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+      plugins: [createTraceInspectorPlugin({ tracesDir })],
+    });
+    try {
+      // Switching to sess-older must immediately select sess-older (no 250ms delay)
+      await runtime.pluginHost.emitSessionStart({
+        sessionId: "sess-older",
+        workspaceId: "ws-1",
+      });
+      const olderPanel = runtime.pluginHost.listPanels().find((p) => p.id === "trace-inspector");
+      expect(olderPanel?.html).toContain('<option value="sess-older" selected>');
+
+      // Pinning sess-newer manually works until the user switches to a different session
+      await runtime.pluginHost.invokePanelAction("trace-inspector", "select_session", {
+        sessionId: "sess-newer",
+      });
+      const pinnedPanel = runtime.pluginHost.listPanels().find((p) => p.id === "trace-inspector");
+      expect(pinnedPanel?.html).toContain('<option value="sess-newer" selected>');
+
+      // Switching to a brand-new session whose trace file does not exist yet must not clobber activeSessionId
+      await runtime.pluginHost.emitSessionStart({
+        sessionId: "sess-fresh",
+        workspaceId: "ws-1",
+      });
+      const freshFile = join(tracesDir, "sess-fresh.jsonl");
+      writeFileSync(
+        freshFile,
+        `${JSON.stringify({
+          seq: 1,
+          ts: "2026-01-03T00:00:00.000Z",
+          sessionId: "sess-fresh",
+          workspaceId: "ws-1",
+          kind: "turn_end",
+          data: { turnIndex: 1, durationMs: 50 },
+        })}\n`,
+        "utf8",
+      );
+      await runtime.pluginHost.invokePanelAction("trace-inspector", "refresh", {});
+      const freshPanel = runtime.pluginHost.listPanels().find((p) => p.id === "trace-inspector");
+      expect(freshPanel?.html).toContain('<option value="sess-fresh" selected>');
+    } finally {
+      await runtime.dispose();
+    }
   });
 });

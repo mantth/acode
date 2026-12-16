@@ -3093,10 +3093,17 @@ export class GuiServer {
           : undefined;
       if (!sessionId) throw new HttpError(400, "Missing 'sessionId'");
 
+      const wasCached = this.sessionSlots.has(sessionId);
       const slot = await this.getOrCreateSessionSlot(sessionId, { workspaceId, workspaceRoot });
       this.activeWorkspaceId = slot.workspaceId;
       this.activeSessionId = slot.sessionId;
       const session = slot.controller.getSessionInfo();
+      if (wasCached && isSessionRuntime(slot.controller)) {
+        await slot.controller.pluginHost.emitSessionStart({
+          sessionId: session.sessionId,
+          workspaceId: session.workspaceId,
+        });
+      }
       const state = await this.buildStateSnapshot(slot.sessionId);
 
       this.broadcastSse("state_changed", {
