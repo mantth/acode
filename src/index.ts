@@ -196,6 +196,7 @@ export {
   aggregateTrace,
   createTraceSink,
   createTraceTools,
+  deleteTraceFiles,
   formatTraceSummary,
   readTraceFile,
   redactSecrets,

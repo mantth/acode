@@ -648,6 +648,12 @@ export class GuiServer {
       return false;
     }
 
+    for (const slot of this.sessionSlots.values()) {
+      if (slot.workspaceId === entry.workspaceId && isSessionRuntime(slot.controller)) {
+        slot.controller.traceSink?.discardSession(sessionId);
+      }
+    }
+
     await this.ensureActiveSessionNot(sessionId, entry);
     return true;
   }

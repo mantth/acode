@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { deleteTraceFiles } from "../core/trace.js";
 import { type AgentMessage, extractTextFromBlocks, type TokenUsage } from "../core/types.js";
 import { getSessionScratchDir, type WorkspaceContext } from "../core/workspace.js";
 import {
@@ -133,6 +134,7 @@ export class SessionRepository {
 
     rmSync(existing.jsonlPath, { force: true });
     rmSync(getSessionScratchDir(this.workspace, sessionId), { recursive: true, force: true });
+    deleteTraceFiles(join(this.workspace.workspaceDataDir, "traces"), sessionId);
     return true;
   }
 

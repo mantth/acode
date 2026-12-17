@@ -8,6 +8,7 @@ import { createSelfCheckTools } from "../src/core/selfcheck.js";
 import {
   aggregateTrace,
   createTraceTools,
+  deleteTraceFiles,
   formatTraceSummary,
   readTraceFile,
   redactSecrets,
@@ -944,5 +945,100 @@ describe("Trace liveness (readable mid-run)", () => {
     expect(records.map((r) => r.kind)).toEqual(["delta_summary", "message_end"]);
     expect(records[0]?.data?.chunks).toBe(100);
     sink.close();
+  });
+});
+
+describe("Trace cleanup on session deletion", () => {
+  it("deleteTraceFiles removes active and rotated files for the target session only", () => {
+    const dir = makeTempDir("acode-trace-del-");
+    const targetPath = traceFilePath(dir, "sess_target");
+    const otherPath = traceFilePath(dir, "sess_other");
+
+    writeFileSync(targetPath, '{"kind":"agent_start"}\n', "utf8");
+    writeFileSync(`${targetPath}.1`, '{"kind":"agent_start"}\n', "utf8");
+    writeFileSync(`${targetPath}.2`, '{"kind":"agent_start"}\n', "utf8");
+    writeFileSync(otherPath, '{"kind":"agent_start"}\n', "utf8");
+    writeFileSync(`${otherPath}.1`, '{"kind":"agent_start"}\n', "utf8");
+
+    deleteTraceFiles(dir, "sess_target");
+
+    expect(existsSync(targetPath)).toBe(false);
+    expect(existsSync(`${targetPath}.1`)).toBe(false);
+    expect(existsSync(`${targetPath}.2`)).toBe(false);
+    expect(existsSync(otherPath)).toBe(true);
+    expect(existsSync(`${otherPath}.1`)).toBe(true);
+  });
+
+  it("SessionRuntime.deleteSession removes trace files and discards buffered trace events", async () => {
+    const { loadConfig } = await import("../src/config/loader.js");
+    const { SessionRuntime } = await import("../src/core/session-runtime.js");
+
+    const homeDir = makeTempDir("acode-trace-del-home-");
+    const workspaceRoot = makeTempDir("acode-trace-del-ws-");
+
+    const config = loadConfig({
+      workspaceRoot,
+      homeDir,
+      overrides: {
+        defaultProvider: "mock-del",
+        defaultModel: "mock-m1",
+        providers: { "mock-del": { protocol: "openai-compat", models: ["mock-m1"] } },
+      },
+    });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot,
+      homeDir,
+      config,
+      connectMcp: false,
+      syncRemoteModels: false,
+    });
+
+    try {
+      const deletedSessionId = runtime.getSessionInfo().sessionId;
+      const keptSession = runtime.createNewSession("keep me");
+      const tracesDir = join(runtime.workspace.workspaceDataDir, "traces");
+      const deletedTracePath = traceFilePath(tracesDir, deletedSessionId);
+      const keptTracePath = traceFilePath(tracesDir, keptSession.sessionId);
+
+      // Write flushed + rotated trace files for both sessions, plus an unflushed buffered event for the deleted session.
+      runtime.traceSink?.handle({
+        type: "agent_end",
+        sessionId: deletedSessionId,
+        totalTurns: 1,
+        stopReason: "stop",
+        timestamp: ts(),
+      });
+      runtime.traceSink?.handle({
+        type: "info",
+        sessionId: deletedSessionId,
+        message: "buffered before delete",
+        timestamp: ts(10),
+      });
+      runtime.traceSink?.handle({
+        type: "agent_end",
+        sessionId: keptSession.sessionId,
+        totalTurns: 1,
+        stopReason: "stop",
+        timestamp: ts(20),
+      });
+      writeFileSync(`${deletedTracePath}.1`, '{"kind":"agent_start"}\n', "utf8");
+
+      expect(existsSync(deletedTracePath)).toBe(true);
+      expect(existsSync(`${deletedTracePath}.1`)).toBe(true);
+      expect(existsSync(keptTracePath)).toBe(true);
+
+      expect(runtime.deleteSession(deletedSessionId)).toBe(true);
+
+      expect(existsSync(deletedTracePath)).toBe(false);
+      expect(existsSync(`${deletedTracePath}.1`)).toBe(false);
+      expect(existsSync(keptTracePath)).toBe(true);
+
+      // Flushing/closing later must not recreate the deleted session's trace file from memory.
+      runtime.traceSink?.flush();
+      expect(existsSync(deletedTracePath)).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
   });
 });

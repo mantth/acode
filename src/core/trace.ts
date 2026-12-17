@@ -180,6 +180,33 @@ export function traceFilePath(dir: string, sessionId: string): string {
   return join(dir, `${sanitizeSessionFileName(sessionId)}.jsonl`);
 }
 
+/** Removes a session's trace file and any rotated copies (`<file>.1`, `<file>.2`, ...). */
+export function deleteTraceFiles(dir: string, sessionId: string): void {
+  const baseName = `${sanitizeSessionFileName(sessionId)}.jsonl`;
+  try {
+    rmSync(join(dir, baseName), { force: true });
+  } catch {
+    // Best-effort cleanup; ignore filesystem errors.
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const rotatedPrefix = `${baseName}.`;
+  for (const name of entries) {
+    if (!name.startsWith(rotatedPrefix)) continue;
+    const suffix = name.slice(rotatedPrefix.length);
+    if (!/^\d+$/.test(suffix)) continue;
+    try {
+      rmSync(join(dir, name), { force: true });
+    } catch {
+      // Best-effort cleanup; ignore filesystem errors.
+    }
+  }
+}
+
 type DeltaTarget = "message_text" | "message_thinking" | "tool_args" | "tool_output";
 
 interface DeltaAccumulator {
@@ -283,6 +310,11 @@ export class TraceSink {
       this.flushDeltas(id);
       this.flushBuffer(id);
     }
+  }
+
+  /** Discards any buffered records and pending delta summaries for a deleted session. */
+  discardSession(sessionId: string): void {
+    this.writers.delete(sessionId);
   }
 
   close(): void {

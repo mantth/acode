@@ -465,6 +465,7 @@ export class SessionRuntime implements AgentController {
     const existing = this.repo.getSession(sessionId);
     const deleted = this.repo.deleteSession(sessionId);
     if (!deleted) return false;
+    this.traceSink?.discardSession(sessionId);
 
     if (existing?.worktreePath) {
       try {
