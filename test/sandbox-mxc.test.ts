@@ -16,6 +16,7 @@ import {
   resolveMxcExecForConfig,
   resolveMxcExecPath,
   resolveSandboxBackend,
+  rewriteMxcVirtualDrivePaths,
   toMxcPath,
   wrapCommandWithSandbox,
 } from "../src/core/sandbox.js";
@@ -576,6 +577,85 @@ describe("MXC optional-install discovery", () => {
         blocked: false,
       });
       expect(detectMxcSandboxBlock("EPERM: F:\\", 0, "F:\\dev")).toEqual({ blocked: false });
+    });
+
+    it("sets explicit process.cwd, binds tempDir to TEMP/TMP and readwritePaths, and rewrites virtual drive paths in output", () => {
+      const exe = "C:\\fake\\wxc-exec.exe";
+      const scratch = "C:\\Users\\alice\\.acode\\workspaces\\ws1\\scratch\\sess_1";
+
+      const spec = wrapCommandWithSandbox("pnpm test", "F:\\dev\\app", mxcConfig(exe), {
+        platform: "win32",
+        env: { PATH: "C:\\Windows\\System32", TEMP: "C:\\Users\\alice\\AppData\\Local\\Temp" },
+        tempDir: scratch,
+        fileExists: (p) => p === exe,
+        substDrive: () => true,
+        unsubstDrive: () => {},
+      });
+
+      const policyIdx = spec.args.indexOf("--config-base64");
+      const policy = JSON.parse(
+        Buffer.from(spec.args[policyIdx + 1] ?? "", "base64").toString("utf8"),
+      ) as {
+        process: { cwd?: string };
+        filesystem: { readwritePaths: string[] };
+      };
+
+      expect(policy.process.cwd).toBe("Z:\\");
+      expect(policy.filesystem.readwritePaths).toContain("Z:\\");
+      expect(policy.filesystem.readwritePaths).toContain("F:\\dev\\app");
+      expect(policy.filesystem.readwritePaths).toContain(scratch);
+      expect(spec.env?.TEMP).toBe(scratch);
+      expect(spec.env?.TMP).toBe(scratch);
+      expect(spec.env?.TMPDIR).toBe(scratch);
+      expect(
+        spec.rewriteOutput?.("Wrote Z:\\dist\\out.txt and z:/tmp/a.log (not fooZ:\\bar)"),
+      ).toBe("Wrote F:\\dev\\app\\dist\\out.txt and F:/dev/app/tmp/a.log (not fooZ:\\bar)");
+      spec.cleanup?.();
+    });
+
+    it("disables subst virtual drive under isolation_session and sets process.cwd to workspaceRoot", () => {
+      const mounted: string[] = [];
+      const exe = "C:\\fake\\wxc-exec.exe";
+
+      const spec = wrapCommandWithSandbox(
+        "pnpm test",
+        "F:\\dev\\app",
+        mxcConfig(exe, { mxcContainment: "isolation_session", mxcVirtualDrive: true }),
+        {
+          platform: "win32",
+          env: { PATH: "C:\\Windows\\System32" },
+          fileExists: (p) => p === exe,
+          substDrive: (letter) => {
+            mounted.push(letter);
+            return true;
+          },
+          unsubstDrive: () => {},
+        },
+      );
+
+      expect(mounted).toEqual([]);
+      expect(spec.cwd).toBeUndefined();
+      expect(spec.rewriteOutput).toBeUndefined();
+
+      const policyIdx = spec.args.indexOf("--config-base64");
+      const policy = JSON.parse(
+        Buffer.from(spec.args[policyIdx + 1] ?? "", "base64").toString("utf8"),
+      ) as {
+        process: { cwd?: string };
+        filesystem: { readwritePaths: string[] };
+      };
+      expect(policy.process.cwd).toBe("F:\\dev\\app");
+      expect(policy.filesystem.readwritePaths).toEqual(["F:\\dev\\app"]);
+    });
+
+    it("rewriteMxcVirtualDrivePaths handles backslash, forward slash, and case-insensitive drive letters", () => {
+      expect(
+        rewriteMxcVirtualDrivePaths(
+          "PASS Z:\\test\\a.test.ts\nReport: z:/coverage/index.html",
+          "Z",
+          "F:\\dev\\repo\\",
+        ),
+      ).toBe("PASS F:\\dev\\repo\\test\\a.test.ts\nReport: F:/dev/repo/coverage/index.html");
     });
   });
 });

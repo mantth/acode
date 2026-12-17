@@ -362,7 +362,8 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
                 ? `\n[Terminated by signal ${signal}]`
                 : "";
             const exitInfo = code !== 0 ? `\n[Exit code: ${code ?? -1}]` : "";
-            const cleanedOutput = cleanPowerShellClixml(output).trimEnd();
+            const rawCleaned = cleanPowerShellClixml(output).trimEnd();
+            const cleanedOutput = spec.rewriteOutput ? spec.rewriteOutput(rawCleaned) : rawCleaned;
             resolvePromise({
               content: `${cleanedOutput}${truncNote}${suffix}${exitInfo}`.trim() || "(no output)",
               isError: timedOut || (code !== null && code !== 0) || Boolean(signal),
@@ -402,7 +403,8 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
               const remaining = MAX_STREAMED_UPDATE_CHARS - streamedChars;
               const piece = text.length <= remaining ? text : text.slice(0, remaining);
               streamedChars += piece.length;
-              ctx.emitUpdate(cleanPowerShellClixml(piece));
+              const cleanedPiece = cleanPowerShellClixml(piece);
+              ctx.emitUpdate(spec.rewriteOutput ? spec.rewriteOutput(cleanedPiece) : cleanedPiece);
             }
           };
 
@@ -417,9 +419,19 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
           });
         });
 
+      if (ctx.scratchDir) {
+        try {
+          mkdirSync(ctx.scratchDir, { recursive: true });
+        } catch {
+          // Best effort: MXC will still run with workspaceRoot even if scratchDir cannot be created.
+        }
+      }
+
       let spec: SandboxedSpawnSpec;
       try {
-        spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, effectiveSandbox);
+        spec = wrapCommandWithSandbox(args.command, ctx.workspaceRoot, effectiveSandbox, {
+          tempDir: ctx.scratchDir,
+        });
       } catch (err) {
         return {
           content: err instanceof Error ? err.message : String(err),

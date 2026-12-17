@@ -142,6 +142,7 @@ export {
   type ResolvedSandboxBackend,
   resolveMxcExecPath,
   resolveSandboxBackend,
+  rewriteMxcVirtualDrivePaths,
   type SandboxedSpawnSpec,
   type SandboxProbeEnv,
   toMxcPath,

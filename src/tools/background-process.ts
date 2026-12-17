@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { z } from "zod";
 import type { SandboxConfig } from "../config/types.js";
 import {
@@ -264,6 +265,7 @@ export class BackgroundProcessManager {
     waitMs?: number;
     notifyOnExit?: NotifyOnExitOption;
     extraReadOnlyPaths?: string[];
+    tempDir?: string;
   }): Promise<{ snapshot: BackgroundProcessSnapshot; initialOutput: string }> {
     const runningCount = [...this.processes.values()].filter((p) => p.status === "running").length;
     if (runningCount >= MAX_RUNNING_PROCESSES) {
@@ -279,7 +281,9 @@ export class BackgroundProcessManager {
       this.getSandbox(),
       params.extraReadOnlyPaths,
     );
-    const spec = wrapCommandWithSandbox(params.command, params.cwd, effectiveSandbox);
+    const spec = wrapCommandWithSandbox(params.command, params.cwd, effectiveSandbox, {
+      tempDir: params.tempDir,
+    });
     const seccompFd = spec.seccompBpf ? openSeccompFilterFd(spec.seccompBpf) : undefined;
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -320,7 +324,8 @@ export class BackgroundProcessManager {
     };
 
     const appendOutput = (chunk: Buffer) => {
-      const text = cleanPowerShellClixml(chunk.toString("utf8"));
+      const cleaned = cleanPowerShellClixml(chunk.toString("utf8"));
+      const text = spec.rewriteOutput ? spec.rewriteOutput(cleaned) : cleaned;
       entry.output += text;
       if (entry.output.length > MAX_BUFFER_CHARS) {
         const overflow = entry.output.length - MAX_BUFFER_CHARS;
@@ -689,6 +694,13 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
     parameters: StartBgParams,
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof StartBgParams>;
+      if (ctx.scratchDir) {
+        try {
+          mkdirSync(ctx.scratchDir, { recursive: true });
+        } catch {
+          // Best effort
+        }
+      }
       const { snapshot, initialOutput } = await manager.start({
         command: args.command,
         cwd: ctx.workspaceRoot,
@@ -696,6 +708,7 @@ export function createBackgroundProcessTools(manager: BackgroundProcessManager):
         waitMs: args.waitMs,
         notifyOnExit: args.notifyOnExit,
         extraReadOnlyPaths: ctx.allowedExternalPaths,
+        tempDir: ctx.scratchDir,
       });
       const body = initialOutput.trimEnd();
       let callbackHint = "";
