@@ -21,6 +21,7 @@ import {
 } from "../../core/sandbox.js";
 import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
 import { inspectScopedPath, resolveScopedPath } from "../../core/workspace.js";
+import { applyTextEdit } from "./edit-match.js";
 
 const ReadParams = z.object({
   path: z
@@ -236,22 +237,19 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
       const args = rawArgs as z.infer<typeof EditParams>;
       const filePath = resolveToolPath(args.path, ctx);
       const content = readFileSync(filePath, "utf8");
-      const occurrences = content.split(args.oldText).length - 1;
-      if (occurrences === 0) {
+      const result = applyTextEdit(content, args.oldText, args.newText, args.replaceAll ?? false);
+      if (!result.ok) {
+        if (result.reason === "multiple_matches") {
+          return {
+            content: `oldText matched ${result.occurrences} times in ${args.path}. Provide more surrounding context or set replaceAll: true.`,
+            isError: true,
+          };
+        }
         return { content: `oldText was not found in ${args.path}`, isError: true };
       }
-      if (occurrences > 1 && !args.replaceAll) {
-        return {
-          content: `oldText matched ${occurrences} times in ${args.path}. Provide more surrounding context or set replaceAll: true.`,
-          isError: true,
-        };
-      }
-      const updated = args.replaceAll
-        ? content.replaceAll(args.oldText, args.newText)
-        : content.replace(args.oldText, args.newText);
-      writeFileSync(filePath, updated, "utf8");
+      writeFileSync(filePath, result.content, "utf8");
       return {
-        content: `Updated ${args.path} (${args.replaceAll ? occurrences : 1} replacement${occurrences > 1 && args.replaceAll ? "s" : ""})`,
+        content: `Updated ${args.path} (${result.replacements} replacement${result.replacements > 1 ? "s" : ""})`,
       };
     },
   };

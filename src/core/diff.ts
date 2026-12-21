@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { applyTextEdit } from "../tools/builtin/edit-match.js";
 
 interface DiffOp {
   type: "equal" | "delete" | "insert";
@@ -214,7 +215,7 @@ export function buildToolApprovalDiff(
   if (!oldText) return undefined;
 
   const replaceAll = args.replaceAll === true;
-  if (!before.includes(oldText)) return undefined;
-  const after = replaceAll ? before.split(oldText).join(newText) : before.replace(oldText, newText);
-  return generateUnifiedDiff(before, after, displayPath);
+  const result = applyTextEdit(before, oldText, newText, replaceAll);
+  if (!result.ok) return undefined;
+  return generateUnifiedDiff(before, result.content, displayPath);
 }

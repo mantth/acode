@@ -448,6 +448,14 @@ export {
   type BackgroundProcessStatus,
   createBackgroundProcessTools,
 } from "./tools/background-process.js";
+export {
+  applyLineEnding,
+  applyTextEdit,
+  detectLineEnding,
+  type LineEnding,
+  normalizeLineEndings,
+  type TextEditResult,
+} from "./tools/builtin/edit-match.js";
 export { createBuiltinTools } from "./tools/builtin/index.js";
 export {
   type GuardedOutput,
