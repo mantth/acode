@@ -331,6 +331,8 @@ export class LLMProviderRegistry {
           baseUrl: providerCfg.baseUrl,
           apiKey,
           headers: providerCfg.headers,
+          sendSessionIdHeader: providerCfg.sendSessionIdHeader,
+          sessionIdHeaderName: providerCfg.sessionIdHeaderName,
           fetchImpl: this.fetchImpl,
         });
       case "openai-responses":
@@ -339,6 +341,8 @@ export class LLMProviderRegistry {
           baseUrl: providerCfg.baseUrl,
           apiKey,
           headers: providerCfg.headers,
+          sendSessionIdHeader: providerCfg.sendSessionIdHeader,
+          sessionIdHeaderName: providerCfg.sessionIdHeaderName,
           store: providerCfg.store,
           reasoningEffort: providerCfg.reasoningEffort,
           fetchImpl: this.fetchImpl,
@@ -349,6 +353,8 @@ export class LLMProviderRegistry {
           baseUrl: providerCfg.baseUrl,
           apiKey,
           headers: providerCfg.headers,
+          sendSessionIdHeader: providerCfg.sendSessionIdHeader,
+          sessionIdHeaderName: providerCfg.sessionIdHeaderName,
           fetchImpl: this.fetchImpl,
         });
       case "gemini":
@@ -357,6 +363,8 @@ export class LLMProviderRegistry {
           baseUrl: providerCfg.baseUrl,
           apiKey,
           headers: providerCfg.headers,
+          sendSessionIdHeader: providerCfg.sendSessionIdHeader,
+          sessionIdHeaderName: providerCfg.sessionIdHeaderName,
           fetchImpl: this.fetchImpl,
         });
     }

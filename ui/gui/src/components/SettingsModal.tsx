@@ -106,13 +106,6 @@ const BUNDLED_OPTIONAL_PLUGINS: BundledPluginMeta[] = [
     descEn: "Proactively syncs Arbor MCP inbox messages, approvals, and sidebar panel.",
     descZh: "主动同步 Arbor MCP 收件箱消息、审批与侧边栏面板。",
   },
-  {
-    id: "opencode-provider",
-    labelEn: "OpenCode Provider",
-    labelZh: "OpenCode 提供商适配",
-    descEn: "Adds OpenCode Go session header support for compatible endpoints.",
-    descZh: "为 OpenCode Go 兼容接口自动注入会话请求头。",
-  },
 ];
 
 const BUNDLED_PLUGIN_IDS = new Set(BUNDLED_OPTIONAL_PLUGINS.map((p) => p.id));
@@ -1104,6 +1097,47 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                             ? "优先从远端 /models 接口拉取模型列表"
                             : "Prefer fetching remote /models list"}
                         </span>
+                      </label>
+
+                      <label className="settings-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={asBoolean(activeProviderMerged.sendSessionIdHeader, false)}
+                          onChange={(e) =>
+                            setProviderField(
+                              selectedProvider,
+                              "sendSessionIdHeader",
+                              e.target.checked,
+                            )
+                          }
+                        />
+                        <span>
+                          {isZh
+                            ? "携带会话 ID 请求头 (sendSessionIdHeader)"
+                            : "Send session ID header (sendSessionIdHeader)"}
+                        </span>
+                      </label>
+
+                      <label className="settings-field">
+                        <span>
+                          {isZh
+                            ? "会话 ID 请求头名称 (sessionIdHeaderName)"
+                            : "Session ID Header Name (sessionIdHeaderName)"}
+                        </span>
+                        <input
+                          type="text"
+                          className="mono"
+                          disabled={!asBoolean(activeProviderMerged.sendSessionIdHeader, false)}
+                          value={asString(activeProviderMerged.sessionIdHeaderName, "")}
+                          placeholder="x-session-id (e.g. x-opencode-session)"
+                          onChange={(e) =>
+                            setProviderField(
+                              selectedProvider,
+                              "sessionIdHeaderName",
+                              e.target.value,
+                            )
+                          }
+                        />
                       </label>
                     </div>
 

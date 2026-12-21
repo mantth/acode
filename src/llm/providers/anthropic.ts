@@ -3,8 +3,9 @@ import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream, safeJsonParseObject } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../types.js";
 import { partitionSystemSegments } from "./prompt-cache.js";
+import { type SessionIdHeaderOptions, SessionIdHeaderResolver } from "./session-header.js";
 
-export interface AnthropicProviderOptions {
+export interface AnthropicProviderOptions extends SessionIdHeaderOptions {
   name?: string;
   baseUrl?: string;
   apiKey?: string;
@@ -170,6 +171,7 @@ export class AnthropicProvider implements LLMProvider {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
   private readonly headers: Record<string, string>;
+  private readonly sessionIdHeader: SessionIdHeaderResolver;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: AnthropicProviderOptions = {}) {
@@ -177,6 +179,10 @@ export class AnthropicProvider implements LLMProvider {
     this.baseUrl = (options.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.headers = options.headers ?? {};
+    this.sessionIdHeader = new SessionIdHeaderResolver({
+      sendSessionIdHeader: options.sendSessionIdHeader,
+      sessionIdHeaderName: options.sessionIdHeaderName,
+    });
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -231,14 +237,15 @@ export class AnthropicProvider implements LLMProvider {
       }));
     }
 
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       "Content-Type": "application/json",
       "anthropic-version": "2023-06-01",
       ...this.headers,
     };
     if (this.apiKey) {
-      headers["x-api-key"] = this.apiKey;
+      baseHeaders["x-api-key"] = this.apiKey;
     }
+    const headers = this.sessionIdHeader.apply(baseHeaders, request.sessionId);
 
     const endpoint = `${this.baseUrl}/v1/messages`;
     const response = await this.fetchImpl(endpoint, {
@@ -367,13 +374,14 @@ export class AnthropicProvider implements LLMProvider {
   }
 
   async listModels(signal?: AbortSignal): Promise<Array<{ id: string; label?: string }>> {
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       "anthropic-version": "2023-06-01",
       ...this.headers,
     };
     if (this.apiKey) {
-      headers["x-api-key"] = this.apiKey;
+      baseHeaders["x-api-key"] = this.apiKey;
     }
+    const headers = this.sessionIdHeader.apply(baseHeaders);
     const response = await this.fetchImpl(`${this.baseUrl}/v1/models`, {
       method: "GET",
       headers,

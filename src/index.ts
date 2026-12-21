@@ -251,6 +251,13 @@ export {
   type OpenAIResponsesProviderOptions,
 } from "./llm/providers/openai-responses.js";
 export {
+  DEFAULT_SESSION_ID_HEADER,
+  normalizeSessionIdHeaderName,
+  type SessionIdHeaderOptions,
+  SessionIdHeaderResolver,
+  sanitizeSessionId,
+} from "./llm/providers/session-header.js";
+export {
   type ListModelsOptions,
   LLMProviderRegistry,
   type ProviderFactory,
@@ -315,17 +322,6 @@ export {
 } from "./plugins/ask-question/index.js";
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
-export {
-  createOpencodeProviderPlugin,
-  isOpencodeGoBaseUrl,
-  isOpencodeProviderConfig,
-  OPENCODE_GO_BASE_URL,
-  OPENCODE_GO_SESSION_HEADER,
-  OPENCODE_PROVIDER_NAMES,
-  OPENCODE_USER_AGENT,
-  type OpencodeProviderPluginOptions,
-  opencodeProviderPlugin,
-} from "./plugins/opencode/index.js";
 export {
   createPtcExecuteTool,
   createPtcPlugin,

@@ -4,8 +4,9 @@ import { parseSSEStream, safeJsonParseObject } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent, RemoteModelInfo } from "../types.js";
 import { fetchOpenAICompatModels } from "./openai-models.js";
 import { partitionSystemSegments } from "./prompt-cache.js";
+import { type SessionIdHeaderOptions, SessionIdHeaderResolver } from "./session-header.js";
 
-export interface OpenAICompatProviderOptions {
+export interface OpenAICompatProviderOptions extends SessionIdHeaderOptions {
   name?: string;
   baseUrl?: string;
   apiKey?: string;
@@ -184,6 +185,7 @@ export class OpenAICompatProvider implements LLMProvider {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
   private readonly headers: Record<string, string>;
+  private readonly sessionIdHeader: SessionIdHeaderResolver;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OpenAICompatProviderOptions = {}) {
@@ -191,6 +193,10 @@ export class OpenAICompatProvider implements LLMProvider {
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.headers = options.headers ?? {};
+    this.sessionIdHeader = new SessionIdHeaderResolver({
+      sendSessionIdHeader: options.sendSessionIdHeader,
+      sessionIdHeaderName: options.sessionIdHeaderName,
+    });
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -226,13 +232,14 @@ export class OpenAICompatProvider implements LLMProvider {
       }));
     }
 
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       "Content-Type": "application/json",
       ...this.headers,
     };
     if (this.apiKey) {
-      headers.Authorization = `Bearer ${this.apiKey}`;
+      baseHeaders.Authorization = `Bearer ${this.apiKey}`;
     }
+    const headers = this.sessionIdHeader.apply(baseHeaders, request.sessionId);
 
     const endpoint = `${this.baseUrl}/chat/completions`;
     const response = await this.fetchImpl(endpoint, {
@@ -351,7 +358,7 @@ export class OpenAICompatProvider implements LLMProvider {
       providerName: this.name,
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
-      headers: this.headers,
+      headers: this.sessionIdHeader.apply(this.headers),
       fetchImpl: this.fetchImpl,
       signal,
     });

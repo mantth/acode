@@ -37,6 +37,10 @@ export const ProviderConfigSchema = z.object({
   /** When true, fetch remote /models by default and override configured models (auto-enabled by OPENAI_BASE_URL) */
   preferRemoteModels: z.boolean().optional(),
   headers: z.record(z.string(), z.string()).optional(),
+  /** Whether to attach the current session ID as an HTTP request header (default false) */
+  sendSessionIdHeader: z.boolean().optional(),
+  /** HTTP header name used when `sendSessionIdHeader` is enabled (default "x-session-id") */
+  sessionIdHeaderName: z.string().optional(),
   contextWindow: z.number().int().positive().optional(),
   maxOutputTokens: z.number().int().positive().optional(),
   /** Optional server-side response storage flag for OpenAI Responses API (default false) */

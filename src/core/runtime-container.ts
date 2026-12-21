@@ -10,10 +10,6 @@ import { createMemoryTools } from "../memory/tools.js";
 import { createArborInboxPlugin } from "../plugins/arbor-inbox/index.js";
 import { createAskQuestionPlugin } from "../plugins/ask-question/index.js";
 import { PluginHost } from "../plugins/host.js";
-import {
-  createOpencodeProviderPlugin,
-  isOpencodeProviderConfig,
-} from "../plugins/opencode/index.js";
 import { createPtcPlugin } from "../plugins/ptc/index.js";
 import { createRipgrepPlugin } from "../plugins/ripgrep/index.js";
 import { createTraceInspectorPlugin } from "../plugins/trace-inspector/index.js";
@@ -140,9 +136,6 @@ function initCapabilitiesLayer(params: {
   );
   pluginHost.registerOptionalPluginFactory("ask-question", () => createAskQuestionPlugin());
   pluginHost.registerOptionalPluginFactory("arbor-inbox", () => createArborInboxPlugin());
-  pluginHost.registerOptionalPluginFactory("opencode-provider", () =>
-    createOpencodeProviderPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
-  );
   pluginHost.registerOptionalPluginFactory("ptc", () => createPtcPlugin(() => params.config.ptc));
   pluginHost.registerOptionalPluginFactory("ripgrep", () => createRipgrepPlugin());
   pluginHost.registerOptionalPluginFactory("trace-inspector", () =>
@@ -232,15 +225,6 @@ async function initExtensionsLayer(params: {
 
   for (const specifier of params.config.plugins) {
     await params.pluginHost.loadExternalPlugin(specifier, params.workspace.workspaceRoot);
-  }
-
-  // OpenCode Go rejects chat requests without x-opencode-session. Auto-wrap matching
-  // providers so an existing config works without explicitly listing the plugin.
-  if (
-    !params.config.plugins.includes("opencode-provider") &&
-    isOpencodeProviderConfig(params.config)
-  ) {
-    await params.pluginHost.loadExternalPlugin("opencode-provider", params.workspace.workspaceRoot);
   }
 
   if (params.connectMcp !== false && Object.keys(params.config.mcpServers).length > 0) {

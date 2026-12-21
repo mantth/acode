@@ -4,8 +4,9 @@ import { createLLMHttpError } from "../retry.js";
 import { parseSSEStream } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent } from "../types.js";
 import { partitionSystemSegments } from "./prompt-cache.js";
+import { type SessionIdHeaderOptions, SessionIdHeaderResolver } from "./session-header.js";
 
-export interface GeminiProviderOptions {
+export interface GeminiProviderOptions extends SessionIdHeaderOptions {
   name?: string;
   baseUrl?: string;
   apiKey?: string;
@@ -157,6 +158,7 @@ export class GeminiProvider implements LLMProvider {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
   private readonly headers: Record<string, string>;
+  private readonly sessionIdHeader: SessionIdHeaderResolver;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: GeminiProviderOptions = {}) {
@@ -167,6 +169,10 @@ export class GeminiProvider implements LLMProvider {
     );
     this.apiKey = options.apiKey;
     this.headers = options.headers ?? {};
+    this.sessionIdHeader = new SessionIdHeaderResolver({
+      sendSessionIdHeader: options.sendSessionIdHeader,
+      sessionIdHeaderName: options.sessionIdHeaderName,
+    });
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -215,13 +221,14 @@ export class GeminiProvider implements LLMProvider {
       ];
     }
 
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       "Content-Type": "application/json",
       ...this.headers,
     };
     if (this.apiKey) {
-      headers["x-goog-api-key"] = this.apiKey;
+      baseHeaders["x-goog-api-key"] = this.apiKey;
     }
+    const headers = this.sessionIdHeader.apply(baseHeaders, request.sessionId);
 
     const endpoint = `${this.baseUrl}/models/${encodeURIComponent(request.model)}:streamGenerateContent?alt=sse`;
     const response = await this.fetchImpl(endpoint, {
@@ -305,10 +312,11 @@ export class GeminiProvider implements LLMProvider {
   ): Promise<
     Array<{ id: string; label?: string; contextWindow?: number; maxOutputTokens?: number }>
   > {
-    const headers: Record<string, string> = { ...this.headers };
+    const baseHeaders: Record<string, string> = { ...this.headers };
     if (this.apiKey) {
-      headers["x-goog-api-key"] = this.apiKey;
+      baseHeaders["x-goog-api-key"] = this.apiKey;
     }
+    const headers = this.sessionIdHeader.apply(baseHeaders);
     const response = await this.fetchImpl(`${this.baseUrl}/models`, {
       method: "GET",
       headers,

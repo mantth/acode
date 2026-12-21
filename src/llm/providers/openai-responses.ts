@@ -4,8 +4,9 @@ import { parseSSEStream, safeJsonParseObject } from "../sse.js";
 import type { LLMProvider, LLMRequest, LLMStreamEvent, RemoteModelInfo } from "../types.js";
 import { fetchOpenAICompatModels } from "./openai-models.js";
 import { partitionSystemSegments } from "./prompt-cache.js";
+import { type SessionIdHeaderOptions, SessionIdHeaderResolver } from "./session-header.js";
 
-export interface OpenAIResponsesProviderOptions {
+export interface OpenAIResponsesProviderOptions extends SessionIdHeaderOptions {
   name?: string;
   baseUrl?: string;
   apiKey?: string;
@@ -167,6 +168,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
   private readonly headers: Record<string, string>;
+  private readonly sessionIdHeader: SessionIdHeaderResolver;
   private readonly store: boolean;
   private readonly reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   private readonly fetchImpl: typeof fetch;
@@ -176,6 +178,10 @@ export class OpenAIResponsesProvider implements LLMProvider {
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.headers = options.headers ?? {};
+    this.sessionIdHeader = new SessionIdHeaderResolver({
+      sendSessionIdHeader: options.sendSessionIdHeader,
+      sessionIdHeaderName: options.sessionIdHeaderName,
+    });
     this.store = options.store ?? false;
     this.reasoningEffort = options.reasoningEffort;
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -235,13 +241,14 @@ export class OpenAIResponsesProvider implements LLMProvider {
       }));
     }
 
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       "Content-Type": "application/json",
       ...this.headers,
     };
     if (this.apiKey) {
-      headers.Authorization = `Bearer ${this.apiKey}`;
+      baseHeaders.Authorization = `Bearer ${this.apiKey}`;
     }
+    const headers = this.sessionIdHeader.apply(baseHeaders, request.sessionId);
 
     const endpoint = `${this.baseUrl}/responses`;
     const response = await this.fetchImpl(endpoint, {
@@ -468,7 +475,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
       providerName: this.name,
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
-      headers: this.headers,
+      headers: this.sessionIdHeader.apply(this.headers),
       fetchImpl: this.fetchImpl,
       signal,
     });
