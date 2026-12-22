@@ -5756,25 +5756,44 @@ details.settings-hint[open] > summary {
 }
 
 .interactive-ui-card {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg, 12px);
-  background: var(--bg-surface);
+  border-radius: 9px;
+  border: none;
+  background: var(--bg-subtle);
+  box-shadow: none;
   overflow: hidden;
-  box-shadow: var(--shadow-sm);
 }
 
 .interactive-ui-card.is-pending {
-  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .interactive-ui-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-hairline);
+  gap: 6px;
+  padding-right: 6px;
+  background: transparent;
+}
+
+.interactive-ui-header:hover {
+  background: var(--bg-hover);
+}
+
+.interactive-ui-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
 }
 
 .interactive-ui-title-wrap {
@@ -5786,8 +5805,7 @@ details.settings-hint[open] > summary {
 }
 
 .interactive-ui-title {
-  font-size: 13px;
-  font-weight: 600;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5796,7 +5814,7 @@ details.settings-hint[open] > summary {
 .interactive-ui-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
@@ -5806,15 +5824,16 @@ details.settings-hint[open] > summary {
 }
 
 .interactive-ui-desc {
-  padding: 7px 14px;
+  padding: 7px 12px;
   font-size: 12.5px;
   color: var(--text-secondary);
   background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-hairline);
+  border-top: 1px solid var(--border-hairline);
 }
 
 .interactive-ui-body {
   background: var(--bg-surface);
+  border-top: 1px solid var(--border-hairline);
 }
 
 .interactive-ui-iframe {
@@ -5833,7 +5852,7 @@ details.settings-hint[open] > summary {
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-primary);
-  background: var(--bg-canvas);
+  background: var(--bg-code);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -5855,16 +5874,25 @@ details.settings-hint[open] > summary {
 }
 
 .interactive-ui-modal-backdrop {
-  z-index: 60;
+  z-index: 80;
+}
+
+.interactive-ui-modal-backdrop .modal-backdrop-dismiss {
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(4px);
 }
 
 .interactive-ui-modal {
   width: min(1040px, 92vw);
   height: min(820px, 88vh);
   max-width: none;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+}
+
+.interactive-ui-modal .modal-header {
+  background: var(--bg-subtle);
+  padding: 12px 16px;
 }
 
 .interactive-ui-modal-body {
@@ -5880,6 +5908,6 @@ details.settings-hint[open] > summary {
   width: 100%;
   height: 100%;
   border: none;
-  background: transparent;
+  background: var(--bg-surface);
 }
 

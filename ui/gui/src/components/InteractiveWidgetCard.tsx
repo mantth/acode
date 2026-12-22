@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { GuiMessages } from "../i18n";
 import type { InteractiveUIPlacement, InteractiveUIResponse } from "../types";
 import {
@@ -119,25 +120,24 @@ export function InteractiveWidgetCard({
 
   return (
     <>
-      <div className={`interactive-ui-card${isPending ? " is-pending" : ""}`}>
+      <div
+        className={`interactive-ui-card${isPending ? " is-pending" : ""}${collapsed ? " is-collapsed" : ""}`}
+      >
         <div className="interactive-ui-header">
-          <div className="interactive-ui-title-wrap">
-            <button
-              type="button"
-              className="icon-btn compact-icon-btn"
-              title={collapsed ? t.interactiveUiExpand : t.interactiveUiCollapse}
-              aria-label={collapsed ? t.interactiveUiExpand : t.interactiveUiCollapse}
-              aria-expanded={!collapsed}
-              onClick={() => setCollapsed((v) => !v)}
-            >
-              {collapsed ? <ChevronRightIcon size={13} /> : <ChevronDownIcon size={13} />}
-            </button>
+          <button
+            type="button"
+            className="interactive-ui-trigger"
+            title={collapsed ? t.interactiveUiExpand : t.interactiveUiCollapse}
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((v) => !v)}
+          >
+            {collapsed ? <ChevronRightIcon size={14} /> : <ChevronDownIcon size={14} />}
             <SparkleIcon size={13} />
             <span className="interactive-ui-title" title={title}>
               {title}
             </span>
             {renderStatusPill()}
-          </div>
+          </button>
 
           <div className="interactive-ui-actions">
             <button
@@ -210,65 +210,73 @@ export function InteractiveWidgetCard({
         )}
       </div>
 
-      {expanded && (
-        <div
-          className="modal-backdrop interactive-ui-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-        >
-          <div className="modal-dialog interactive-ui-modal">
-            <div className="modal-header">
-              <div className="interactive-ui-title-wrap">
-                <SparkleIcon size={14} />
-                <h3>{title}</h3>
-                {renderStatusPill()}
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                title={uiMessages.common.dismiss}
-                aria-label={uiMessages.common.dismiss}
-                onClick={() => setExpanded(false)}
-              >
-                <CloseIcon size={15} />
-              </button>
-            </div>
-            {description && <div className="interactive-ui-desc modal-desc">{description}</div>}
-            <div className="interactive-ui-modal-body">
-              <InteractiveFrame
-                frameId={`modal:${widgetId}`}
-                title={title}
-                html={html}
-                autoResize={false}
-                className="interactive-ui-modal-iframe"
-                isRunning={isRunning}
-                onSendText={(text) => {
-                  setExpanded(false);
-                  onSendText(text);
-                }}
-                onSubmit={handleSubmit}
-                onCancel={handleCancel}
-              />
-            </div>
-            {isPending && (
-              <div className="interactive-ui-footer">
-                <span className="interactive-ui-hint">
-                  {submitHint || t.interactiveUiPendingHint}
-                </span>
+      {expanded &&
+        createPortal(
+          <div
+            className="modal-backdrop interactive-ui-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={title}
+          >
+            <button
+              type="button"
+              className="modal-backdrop-dismiss"
+              aria-label={uiMessages.common.dismiss}
+              onClick={() => setExpanded(false)}
+            />
+            <div className="modal-card interactive-ui-modal">
+              <div className="modal-header">
+                <div className="interactive-ui-title-wrap">
+                  <SparkleIcon size={14} />
+                  <h3 className="modal-title">{title}</h3>
+                  {renderStatusPill()}
+                </div>
                 <button
                   type="button"
-                  className="btn"
-                  disabled={submitting}
-                  onClick={() => handleCancel?.()}
+                  className="icon-btn compact-icon-btn"
+                  title={uiMessages.common.dismiss}
+                  aria-label={uiMessages.common.dismiss}
+                  onClick={() => setExpanded(false)}
                 >
-                  {t.interactiveUiDismiss}
+                  <CloseIcon size={15} />
                 </button>
               </div>
-            )}
-          </div>
-        </div>
-      )}
+              {description && <div className="interactive-ui-desc modal-desc">{description}</div>}
+              <div className="interactive-ui-modal-body">
+                <InteractiveFrame
+                  frameId={`modal:${widgetId}`}
+                  title={title}
+                  html={html}
+                  autoResize={false}
+                  className="interactive-ui-modal-iframe"
+                  isRunning={isRunning}
+                  onSendText={(text) => {
+                    setExpanded(false);
+                    onSendText(text);
+                  }}
+                  onSubmit={handleSubmit}
+                  onCancel={handleCancel}
+                />
+              </div>
+              {isPending && (
+                <div className="interactive-ui-footer">
+                  <span className="interactive-ui-hint">
+                    {submitHint || t.interactiveUiPendingHint}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={submitting}
+                    onClick={() => handleCancel?.()}
+                  >
+                    {t.interactiveUiDismiss}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }
