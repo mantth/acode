@@ -16,30 +16,50 @@ const IGNORED_DIRS = new Set([
   "target",
 ]);
 
-const MAX_SCAN_FILES = 2_000;
+const MAX_SCAN_ENTRIES = 3_000;
 const CACHE_TTL_MS = 3_000;
+
+export interface WorkspacePathEntry {
+  /** Workspace-relative POSIX path (directories end with `/`). */
+  path: string;
+  kind: "file" | "directory";
+}
+
+export interface FileMentionItem {
+  /** Workspace-relative POSIX path (directories end with `/`). */
+  path: string;
+  kind: "file" | "directory";
+  /** Display label prefixed with `@`. */
+  label: string;
+  description: string;
+}
+
+export interface FileMentionResult {
+  items: FileMentionItem[];
+  totalMatched: number;
+}
 
 interface FileIndexCache {
   workspaceRoot: string;
-  files: string[];
+  entries: WorkspacePathEntry[];
   scannedAt: number;
 }
 
 let cachedIndex: FileIndexCache | null = null;
 
-function scanWorkspaceFiles(workspaceRoot: string): string[] {
+function scanWorkspaceEntries(workspaceRoot: string): WorkspacePathEntry[] {
   const now = Date.now();
   if (
     cachedIndex &&
     cachedIndex.workspaceRoot === workspaceRoot &&
     now - cachedIndex.scannedAt < CACHE_TTL_MS
   ) {
-    return cachedIndex.files;
+    return cachedIndex.entries;
   }
 
-  const out: string[] = [];
+  const out: WorkspacePathEntry[] = [];
   const walk = (absDir: string, relDir: string) => {
-    if (out.length >= MAX_SCAN_FILES) return;
+    if (out.length >= MAX_SCAN_ENTRIES) return;
     let entries: Dirent[];
     try {
       entries = readdirSync(absDir, { withFileTypes: true });
@@ -47,19 +67,25 @@ function scanWorkspaceFiles(workspaceRoot: string): string[] {
       return;
     }
     for (const entry of entries) {
-      if (out.length >= MAX_SCAN_FILES) return;
+      if (out.length >= MAX_SCAN_ENTRIES) return;
+      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue;
-        walk(join(absDir, entry.name), relDir ? `${relDir}/${entry.name}` : entry.name);
+        const nextRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+        out.push({ path: `${nextRel}/`, kind: "directory" });
+        walk(join(absDir, entry.name), nextRel);
       } else if (entry.isFile()) {
-        out.push(relDir ? `${relDir}/${entry.name}` : entry.name);
+        out.push({
+          path: relDir ? `${relDir}/${entry.name}` : entry.name,
+          kind: "file",
+        });
       }
     }
   };
 
   walk(workspaceRoot, "");
-  out.sort((a, b) => a.localeCompare(b));
-  cachedIndex = { workspaceRoot, files: out, scannedAt: now };
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  cachedIndex = { workspaceRoot, entries: out, scannedAt: now };
   return out;
 }
 
@@ -96,16 +122,33 @@ export function extractActiveAtMention(line: string, cursor: number): ActiveAtMe
   return { start: atIdx, end: safeCursor, query };
 }
 
-function scoreFileMatch(filePath: string, query: string): number {
-  if (!query) return 1;
-  const lowerPath = filePath.toLowerCase();
-  const lowerQuery = query.toLowerCase();
-  const basename = lowerPath.slice(lowerPath.lastIndexOf("/") + 1);
+function pathDepth(entryPath: string): number {
+  const trimmed = entryPath.endsWith("/") ? entryPath.slice(0, -1) : entryPath;
+  if (!trimmed) return 0;
+  return trimmed.split("/").length - 1;
+}
 
-  if (basename === lowerQuery) return 100;
-  if (basename.startsWith(lowerQuery)) return 80;
+function scoreEntryMatch(entry: WorkspacePathEntry, query: string): number {
+  const normalizedPath = entry.path.endsWith("/") ? entry.path.slice(0, -1) : entry.path;
+  if (!query) {
+    // Prefer shallower top-level folders/files when the user just typed `@`
+    const depthPenalty = Math.min(pathDepth(entry.path) * 10, 60);
+    const kindBonus = entry.kind === "directory" ? 5 : 0;
+    return Math.max(1, 100 - depthPenalty + kindBonus);
+  }
+
+  const lowerPath = entry.path.toLowerCase();
+  const lowerTrimmed = normalizedPath.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  const trimmedQuery = lowerQuery.endsWith("/") ? lowerQuery.slice(0, -1) : lowerQuery;
+  const basename = lowerTrimmed.slice(lowerTrimmed.lastIndexOf("/") + 1);
+
+  if (lowerPath === lowerQuery || lowerTrimmed === lowerQuery || basename === trimmedQuery) {
+    return 100;
+  }
+  if (trimmedQuery && basename.startsWith(trimmedQuery)) return 80;
   if (lowerPath.startsWith(lowerQuery)) return 70;
-  if (basename.includes(lowerQuery)) return 55;
+  if (trimmedQuery && basename.includes(trimmedQuery)) return 55;
   if (lowerPath.includes(lowerQuery)) return 40;
 
   // Subsequence fuzzy match
@@ -117,7 +160,48 @@ function scoreFileMatch(filePath: string, query: string): number {
 }
 
 /**
- * Returns workspace file suggestions for an active `@mention` at the cursor.
+ * Searches workspace files and folders matching a `@` mention query.
+ */
+export function searchWorkspaceMentions(
+  query: string,
+  workspaceRoot: string,
+  maxItems = 12,
+  locale: Locale = "en",
+): FileMentionResult {
+  const entries = scanWorkspaceEntries(workspaceRoot);
+  const scored: Array<{ entry: WorkspacePathEntry; score: number }> = [];
+  for (const entry of entries) {
+    const score = scoreEntryMatch(entry, query);
+    if (score > 0) {
+      scored.push({ entry, score });
+    }
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.entry.path.length - b.entry.path.length ||
+      a.entry.path.localeCompare(b.entry.path),
+  );
+
+  const fileDesc = pickText(locale, "Workspace file", "工作区文件");
+  const folderDesc = pickText(locale, "Workspace folder", "工作区文件夹");
+
+  const items: FileMentionItem[] = scored.slice(0, maxItems).map(({ entry }) => ({
+    path: entry.path,
+    kind: entry.kind,
+    label: `@${entry.path}`,
+    description: entry.kind === "directory" ? folderDesc : fileDesc,
+  }));
+
+  return {
+    items,
+    totalMatched: scored.length,
+  };
+}
+
+/**
+ * Returns workspace file and folder suggestions for an active `@mention` at the cursor.
  */
 export function getAtFileSuggestions(
   line: string,
@@ -129,26 +213,19 @@ export function getAtFileSuggestions(
   const mention = extractActiveAtMention(line, cursor);
   if (!mention) return null;
 
-  const files = scanWorkspaceFiles(workspaceRoot);
-  const scored: Array<{ path: string; score: number }> = [];
-  for (const f of files) {
-    const score = scoreFileMatch(f, mention.query);
-    if (score > 0) {
-      scored.push({ path: f, score });
-    }
-  }
-
-  scored.sort(
-    (a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path),
+  const { items: rawItems, totalMatched } = searchWorkspaceMentions(
+    mention.query,
+    workspaceRoot,
+    maxItems,
+    locale,
   );
 
   const prefix = line.slice(0, mention.start);
   const suffix = line.slice(mention.end);
-  const fileDesc = pickText(locale, "Workspace file", "工作区文件");
 
-  const items: SlashSuggestion[] = scored.slice(0, maxItems).map((entry) => ({
-    label: `@${entry.path}`,
-    description: fileDesc,
+  const items: SlashSuggestion[] = rawItems.map((entry) => ({
+    label: entry.label,
+    description: entry.description,
     completion: `${prefix}@${entry.path} ${suffix.replace(/^\s+/, "")}`,
     requiresArg: false,
   }));
@@ -157,7 +234,7 @@ export function getAtFileSuggestions(
     mention,
     result: {
       items,
-      totalMatched: scored.length,
+      totalMatched,
     },
   };
 }

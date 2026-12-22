@@ -270,6 +270,34 @@ export interface SlashSuggestionResult {
   totalMatched: number;
 }
 
+export interface FileMentionItem {
+  path: string;
+  kind: "file" | "directory";
+  label: string;
+  description: string;
+}
+
+export interface FileMentionResult {
+  items: FileMentionItem[];
+  totalMatched: number;
+}
+
+export interface PromptFileAttachment {
+  name: string;
+  mediaType: string;
+  /** Base64-encoded file bytes */
+  data: string;
+  /** Original file size in bytes (for UI display) */
+  size?: number;
+}
+
+export interface MessageFileAttachment {
+  name: string;
+  mediaType: string;
+  size: number;
+  path: string;
+}
+
 export interface WorkspaceRecord {
   workspaceId: string;
   workspaceRoot: string;

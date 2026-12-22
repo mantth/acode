@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   AgentMessage,
   DirectoryListing,
+  FileMentionResult,
   GitDiffResponse,
   GuiStateSnapshot,
   ImageContentBlock,
@@ -16,6 +17,7 @@ import type {
   PendingQuestionItem,
   PermissionMode,
   PluginNotificationEvent,
+  PromptFileAttachment,
   SessionRecord,
   SlashSuggestionResult,
   TerminalExecResponse,
@@ -277,9 +279,11 @@ export const guiApi = {
     text: string,
     images?: ImageContentBlock[],
     sessionId?: string,
+    files?: PromptFileAttachment[],
   ): Promise<{ ok: boolean; queued: string; sessionId: string }> {
     const payload: Record<string, unknown> = { text };
     if (images && images.length > 0) payload.images = images;
+    if (files && files.length > 0) payload.files = files;
     if (sessionId) payload.sessionId = sessionId;
     return apiFetch("/api/prompt", {
       method: "POST",
@@ -319,6 +323,16 @@ export const guiApi = {
     const params = new URLSearchParams({ q, limit: "12" });
     if (locale) params.set("lang", locale);
     return apiFetch(`/api/slash-hints?${params.toString()}`);
+  },
+
+  getFileHints(
+    q: string,
+    options?: { sessionId?: string; locale?: Locale; limit?: number },
+  ): Promise<FileMentionResult> {
+    const params = new URLSearchParams({ q, limit: String(options?.limit ?? 15) });
+    if (options?.sessionId) params.set("sessionId", options.sessionId);
+    if (options?.locale) params.set("lang", options.locale);
+    return apiFetch(`/api/file-hints?${params.toString()}`);
   },
 
   createSession(options?: {

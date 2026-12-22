@@ -222,6 +222,10 @@ export interface GuiMessages {
     slashPaletteAria: string;
     commandsCount: (n: number) => string;
     slashPaletteHint: string;
+    mentionPaletteAria: string;
+    mentionsCount: (n: number) => string;
+    mentionPaletteHint: string;
+    mentionNoMatches: string;
     placeholderRunning: string;
     placeholderIdle: string;
     activeModelAria: string;
@@ -239,8 +243,12 @@ export interface GuiMessages {
     stop: string;
     send: string;
     attachImageTitle: string;
+    attachFileTitle: string;
+    mentionFileTitle: string;
     removeImageTitle: string;
+    removeAttachmentTitle: string;
     imageAttachmentAlt: string;
+    fileTooLargeNotice: (names: string, maxMb: number) => string;
     contextUsageTooltip: (pct: string, used: string, limit: string) => string;
     contextUsageAria: (pct: string) => string;
   };
@@ -641,8 +649,12 @@ const EN_MESSAGES: GuiMessages = {
     slashPaletteAria: "Slash command suggestions",
     commandsCount: (n) => `Commands (${n})`,
     slashPaletteHint: "Tab to complete · Esc to hide",
+    mentionPaletteAria: "Workspace file and folder mentions",
+    mentionsCount: (n) => `Files & folders (${n})`,
+    mentionPaletteHint: "Tab / Enter to insert · Esc to hide",
+    mentionNoMatches: "No matching files or folders",
     placeholderRunning: "Type to steer or queue a follow-up...",
-    placeholderIdle: "Ask acode anything, or type / for commands...",
+    placeholderIdle: "Ask acode anything, type @ for files/folders, or / for commands...",
     activeModelAria: "Active model",
     remoteTag: " (remote)",
     refreshRemoteModelsTitle: "Refresh remote models from provider API",
@@ -674,8 +686,12 @@ const EN_MESSAGES: GuiMessages = {
     stop: "Stop",
     send: "Send",
     attachImageTitle: "Attach image (or paste from clipboard)",
+    attachFileTitle: "Upload local files or images (or paste / drag & drop)",
+    mentionFileTitle: "Reference workspace file or folder (@)",
     removeImageTitle: "Remove image",
+    removeAttachmentTitle: "Remove attachment",
     imageAttachmentAlt: "Attached image",
+    fileTooLargeNotice: (names, maxMb) => `Skipped files larger than ${maxMb} MB: ${names}`,
     contextUsageTooltip: (pct, used, limit) => `Context usage: ${pct} (${used} / ${limit} tokens)`,
     contextUsageAria: (pct) => `Context usage ${pct}`,
   },
@@ -1092,8 +1108,12 @@ const ZH_MESSAGES: GuiMessages = {
     slashPaletteAria: "斜杠命令提示",
     commandsCount: (n) => `命令 (${n})`,
     slashPaletteHint: "Tab 补全 · Esc 隐藏",
+    mentionPaletteAria: "工作区文件与文件夹引用",
+    mentionsCount: (n) => `文件与文件夹 (${n})`,
+    mentionPaletteHint: "Tab / Enter 插入 · Esc 隐藏",
+    mentionNoMatches: "未找到匹配的文件或文件夹",
     placeholderRunning: "输入内容以中途纠偏或追加后续任务...",
-    placeholderIdle: "向 acode 提问，或输入 / 查看命令...",
+    placeholderIdle: "向 acode 提问，输入 @ 选择文件/文件夹，或 / 查看命令...",
     activeModelAria: "当前模型",
     remoteTag: " (远程)",
     refreshRemoteModelsTitle: "从提供商 API 刷新远程模型列表",
@@ -1125,8 +1145,12 @@ const ZH_MESSAGES: GuiMessages = {
     stop: "停止",
     send: "发送",
     attachImageTitle: "添加图片（或直接粘贴截图）",
+    attachFileTitle: "上传本地文件或图片（支持粘贴与拖拽）",
+    mentionFileTitle: "引用工作区文件或文件夹 (@)",
     removeImageTitle: "移除图片",
+    removeAttachmentTitle: "移除附件",
     imageAttachmentAlt: "附件图片",
+    fileTooLargeNotice: (names, maxMb) => `已跳过超过 ${maxMb} MB 的文件：${names}`,
     contextUsageTooltip: (pct, used, limit) => `上下文使用率：${pct}（${used} / ${limit} tokens）`,
     contextUsageAria: (pct) => `上下文使用率 ${pct}`,
   },

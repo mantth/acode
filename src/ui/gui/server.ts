@@ -60,6 +60,7 @@ import {
 import {
   computeWorkspaceId,
   discoverWorkspaceManifests,
+  getSessionScratchDir,
   resolveScopedPath,
   WORKSPACE_MANIFEST_FILE,
 } from "../../core/workspace.js";
@@ -93,6 +94,7 @@ import type {
   SqliteStore,
   WorkspaceRecord,
 } from "../../storage/sqlite-store.js";
+import { searchWorkspaceMentions } from "../tui/file-hints.js";
 import { getSlashSuggestions } from "../tui/slash-hints.js";
 import { spawnTerminalPtySession, type TerminalPtySession } from "./terminal-pty.js";
 
@@ -272,8 +274,11 @@ const MIME_TYPES: Record<string, string> = {
 
 const VALID_MEMORY_SCOPES: ReadonlySet<string> = new Set(["session", "workspace", "global"]);
 const VALID_DECISIONS: ReadonlySet<string> = new Set(["allow", "allow_session", "deny"]);
-const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_BODY_BYTES = 24 * 1024 * 1024;
 const MAX_PROMPT_IMAGES = 6;
+const MAX_PROMPT_FILES = 10;
+const MAX_PROMPT_FILE_BYTES = 10 * 1024 * 1024;
+const INLINE_TEXT_FILE_MAX_BYTES = 24 * 1024;
 const INITIAL_HISTORY_LIMIT = 40;
 const MAX_HISTORY_PAGE_LIMIT = 200;
 const MAX_FILE_PREVIEW_BYTES = 512 * 1024;
@@ -1907,6 +1912,131 @@ export class GuiServer {
     return parsed;
   }
 
+  private parsePromptFiles(
+    raw: unknown,
+  ): Array<{ name: string; mediaType: string; bytes: Buffer }> | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (!Array.isArray(raw)) {
+      throw new HttpError(400, "'files' must be an array");
+    }
+    if (raw.length === 0) return undefined;
+    if (raw.length > MAX_PROMPT_FILES) {
+      throw new HttpError(400, `At most ${MAX_PROMPT_FILES} files are allowed per prompt`);
+    }
+    const parsed: Array<{ name: string; mediaType: string; bytes: Buffer }> = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") {
+        throw new HttpError(400, "Each file must be an object");
+      }
+      const item = entry as Record<string, unknown>;
+      const rawName =
+        typeof item.name === "string"
+          ? item.name.trim()
+          : typeof item.filename === "string"
+            ? item.filename.trim()
+            : "";
+      if (!rawName) {
+        throw new HttpError(400, "Each file must include a non-empty 'name'");
+      }
+      if (typeof item.data !== "string") {
+        throw new HttpError(400, `File "${rawName}" must include base64 'data'`);
+      }
+      const mediaType =
+        typeof item.mediaType === "string" && item.mediaType.trim()
+          ? item.mediaType.trim()
+          : "application/octet-stream";
+      const bytes = Buffer.from(item.data, "base64");
+      if (bytes.byteLength > MAX_PROMPT_FILE_BYTES) {
+        throw new HttpError(
+          413,
+          `File "${rawName}" exceeds the ${Math.round(MAX_PROMPT_FILE_BYTES / (1024 * 1024))} MB per-file limit`,
+        );
+      }
+      parsed.push({ name: basename(rawName), mediaType, bytes });
+    }
+    return parsed;
+  }
+
+  private stagePromptFiles(
+    slot: SessionSlot,
+    files: Array<{ name: string; mediaType: string; bytes: Buffer }>,
+  ): Array<{
+    name: string;
+    mediaType: string;
+    size: number;
+    path: string;
+    inlineText?: string;
+  }> {
+    const baseScratchDir = isSessionRuntime(slot.controller)
+      ? getSessionScratchDir(slot.controller.workspace, slot.sessionId)
+      : join(this.getEffectiveRootForController(slot.controller), ".acode", "uploads", slot.sessionId);
+    const uploadsDir = join(baseScratchDir, "uploads");
+    mkdirSync(uploadsDir, { recursive: true });
+
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const binaryMimeRe =
+      /^(?:image|audio|video|font)\/|^application\/(?:pdf|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|vnd\.)/i;
+
+    return files.map((file) => {
+      const safeName =
+        file.name
+          .replace(/[^\p{L}\p{N}._+-]+/gu, "_")
+          .replace(/^\.+/, "")
+          .slice(0, 120) || "attachment";
+      const storedName = `${randomBytes(4).toString("hex")}-${safeName}`;
+      const storedPath = join(uploadsDir, storedName);
+      writeFileSync(storedPath, file.bytes);
+
+      let inlineText: string | undefined;
+      if (
+        file.bytes.byteLength <= INLINE_TEXT_FILE_MAX_BYTES &&
+        !binaryMimeRe.test(file.mediaType) &&
+        !file.bytes.includes(0)
+      ) {
+        try {
+          inlineText = decoder.decode(file.bytes);
+        } catch {
+          inlineText = undefined;
+        }
+      }
+
+      return {
+        name: file.name,
+        mediaType: file.mediaType,
+        size: file.bytes.byteLength,
+        path: storedPath,
+        ...(inlineText !== undefined ? { inlineText } : {}),
+      };
+    });
+  }
+
+  private buildPromptWithFiles(
+    userText: string,
+    stagedFiles: Array<{
+      name: string;
+      mediaType: string;
+      size: number;
+      path: string;
+      inlineText?: string;
+    }>,
+  ): string {
+    const sections = stagedFiles.map((file) => {
+      const header = `- ${file.name} (${file.mediaType}, ${file.size} bytes)\n  Saved path: ${file.path}`;
+      if (file.inlineText === undefined) {
+        return `${header}\n  (Binary or large file — use tools to inspect the saved path if needed.)`;
+      }
+      const longestTicks = Math.max(
+        3,
+        ...Array.from(file.inlineText.matchAll(/`+/g), (m) => m[0].length + 1),
+      );
+      const fence = "`".repeat(longestTicks);
+      return `${header}\n${fence}\n${file.inlineText}\n${fence}`;
+    });
+
+    const attachmentBlock = `<attached-files>\n${sections.join("\n\n")}\n</attached-files>`;
+    return userText ? `${userText}\n\n${attachmentBlock}` : attachmentBlock;
+  }
+
   private expandUserPath(rawPath: string): string {
     const trimmed = rawPath.trim();
     if (trimmed === "~") return homedir();
@@ -3061,25 +3191,60 @@ export class GuiServer {
       return;
     }
 
+    if (pathname === "/api/file-hints" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId");
+      const slot = await this.resolveTargetSlot(sessionId);
+      const root = this.getEffectiveRootForController(slot.controller);
+      const q = url.searchParams.get("q") ?? "";
+      const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "15", 10);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 50) : 15;
+      const hintLocale =
+        normalizeLocale(url.searchParams.get("lang") ?? url.searchParams.get("locale")) ??
+        slot.controller.getLocale();
+      const result = searchWorkspaceMentions(q, root, limit, hintLocale);
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === "/api/prompt" && method === "POST") {
       const body = await readJsonBody(req);
       const text = typeof body.text === "string" ? body.text.trim() : "";
       const images = this.parsePromptImages(body.images);
+      const files = this.parsePromptFiles(body.files);
       const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : undefined;
-      if (!text && (!images || images.length === 0)) {
-        throw new HttpError(400, "Missing non-empty 'text' or 'images'");
+      if (!text && (!images || images.length === 0) && (!files || files.length === 0)) {
+        throw new HttpError(400, "Missing non-empty 'text', 'images', or 'files'");
       }
 
       const slot = await this.resolveTargetSlot(sessionId);
 
+      let promptText = text;
+      let metadata: Record<string, unknown> | undefined;
+      if (files && files.length > 0) {
+        const staged = this.stagePromptFiles(slot, files);
+        promptText = this.buildPromptWithFiles(text, staged);
+        metadata = {
+          displayText: text,
+          attachments: staged.map(({ name, mediaType, size, path }) => ({
+            name,
+            mediaType,
+            size,
+            path,
+          })),
+        };
+      }
+
       if (this.isSlotRunning(slot)) {
-        slot.controller.followUp(text || "[image attached]");
+        slot.controller.followUp(
+          promptText || (images && images.length > 0 ? "[image attached]" : "[file attached]"),
+          metadata,
+        );
         sendJson(res, 202, { ok: true, queued: "follow_up", sessionId: slot.sessionId });
         return;
       }
 
       const run = slot.controller
-        .prompt(text, images)
+        .prompt(promptText, images, metadata)
         .catch((err) => {
           const errorEvent: AgentEvent = {
             type: "error",

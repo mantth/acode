@@ -8,6 +8,7 @@ import type {
   InteractiveUIResponse,
   LiveSubAgentActivity,
   LiveToolActivity,
+  MessageFileAttachment,
   PendingApprovalItem,
   PendingInteractiveUIItem,
   PendingQuestionItem,
@@ -34,6 +35,7 @@ import {
   CloseIcon,
   CompassIcon,
   EyeIcon,
+  FileTextIcon,
   FolderPlusIcon,
   LayersIcon,
   RefreshIcon,
@@ -503,17 +505,28 @@ export function MessageList({
         seg.msg.metadata?.kind !== "background_task_callback" &&
         seg.msg.metadata?.kind !== "runtime_event"
       ) {
-        const rawText = seg.msg.content
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join(" ")
-          .replace(/\s+/g, " ")
-          .trim();
-        const preview = rawText
-          ? rawText.length > 72
-            ? `${rawText.slice(0, 72)}…`
-            : rawText
-          : "[image]";
+        const displayOverride =
+          typeof seg.msg.metadata?.displayText === "string"
+            ? seg.msg.metadata.displayText.replace(/\s+/g, " ").trim()
+            : null;
+        const rawText =
+          displayOverride !== null
+            ? displayOverride
+            : seg.msg.content
+                .filter((b) => b.type === "text")
+                .map((b) => b.text)
+                .join(" ")
+                .replace(/\s+/g, " ")
+                .trim();
+        const attachedNames = Array.isArray(seg.msg.metadata?.attachments)
+          ? (seg.msg.metadata.attachments as Array<{ name?: unknown }>)
+              .map((a) => (typeof a?.name === "string" ? a.name : ""))
+              .filter(Boolean)
+          : [];
+        const fallback =
+          attachedNames.length > 0 ? `[file] ${attachedNames.join(", ")}` : "[image]";
+        const sourceText = rawText || fallback;
+        const preview = sourceText.length > 72 ? `${sourceText.slice(0, 72)}…` : sourceText;
         turns.push({ id: seg.msg.id, index: turns.length + 1, preview });
       }
     }
@@ -966,6 +979,25 @@ export function MessageList({
                 }
 
                 const images = msg.content.filter((b) => b.type === "image");
+                const fileAttachments: MessageFileAttachment[] = Array.isArray(
+                  msg.metadata?.attachments,
+                )
+                  ? (msg.metadata.attachments as unknown[]).filter(
+                      (item): item is MessageFileAttachment =>
+                        Boolean(item) &&
+                        typeof item === "object" &&
+                        typeof (item as Record<string, unknown>).name === "string" &&
+                        typeof (item as Record<string, unknown>).path === "string",
+                    )
+                  : [];
+                const displayText =
+                  typeof msg.metadata?.displayText === "string" ? msg.metadata.displayText : text;
+                const formatFileSize = (size: number) => {
+                  if (!Number.isFinite(size) || size < 0) return "";
+                  if (size < 1024) return `${size} B`;
+                  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+                  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+                };
                 const isSteer = Boolean(msg.metadata?.steering);
                 return (
                   <div key={msg.id} data-turn-id={msg.id} className="msg-user-row">
@@ -988,7 +1020,26 @@ export function MessageList({
                           ))}
                         </div>
                       )}
-                      {text && <div>{text}</div>}
+                      {fileAttachments.length > 0 && (
+                        <div className="msg-attachments">
+                          {fileAttachments.map((file) => (
+                            <div
+                              key={`${file.path}-${file.name}`}
+                              className="msg-file-chip"
+                              title={file.path}
+                            >
+                              <FileTextIcon size={13} />
+                              <span className="msg-file-name">{file.name}</span>
+                              {typeof file.size === "number" && (
+                                <span className="msg-file-size mono">
+                                  {formatFileSize(file.size)}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {displayText && <div>{displayText}</div>}
                     </div>
                     <div className="msg-time">{timeLabel}</div>
                   </div>

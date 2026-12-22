@@ -254,11 +254,15 @@ export interface AgentController {
   isRunning(): boolean;
 
   /** Start or queue a user turn (runs Outer + Inner loop) */
-  prompt(text: string, images?: ImageContentBlock[]): Promise<void>;
+  prompt(
+    text: string,
+    images?: ImageContentBlock[],
+    metadata?: Record<string, unknown>,
+  ): Promise<void>;
   /** Inject mid-turn steering input to redirect the running agent */
   steer(text: string): void;
   /** Queue a follow-up turn to execute automatically after current turn completes */
-  followUp(text: string): void;
+  followUp(text: string, metadata?: Record<string, unknown>): void;
   /** Abort the currently running turn */
   abort(): void;
 

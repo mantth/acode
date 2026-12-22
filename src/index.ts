@@ -515,8 +515,12 @@ export {
 export {
   type ActiveAtMention,
   extractActiveAtMention,
+  type FileMentionItem,
+  type FileMentionResult,
   getAtFileSuggestions,
   invalidateFileHintsCache,
+  searchWorkspaceMentions,
+  type WorkspacePathEntry,
 } from "./ui/tui/file-hints.js";
 export {
   formatInlineMarkdown,

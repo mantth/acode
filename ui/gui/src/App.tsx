@@ -40,6 +40,7 @@ import type {
   PermissionMode,
   PluginAction,
   PluginNotification,
+  PromptFileAttachment,
   StreamingDraft,
   ThemePreference,
   ThinkingLevel,
@@ -906,7 +907,11 @@ export function App() {
     }
   };
 
-  const handleSend = async (text: string, images?: ImageContentBlock[]) => {
+  const handleSend = async (
+    text: string,
+    images?: ImageContentBlock[],
+    files?: PromptFileAttachment[],
+  ) => {
     setErrorBanner(null);
     const sid = activeSessionId || undefined;
     try {
@@ -961,7 +966,7 @@ export function App() {
         setLiveToolsBySession((prev) => ({ ...prev, [sid]: [] }));
         setLiveSubAgentsBySession((prev) => ({ ...prev, [sid]: [] }));
       }
-      await guiApi.sendPrompt(text, images, sid);
+      await guiApi.sendPrompt(text, images, sid, files);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -1724,6 +1729,7 @@ export function App() {
             {snapshot && snapshot.session && (
               <Composer
                 locale={locale}
+                sessionId={activeSessionId}
                 messages={uiMessages}
                 value={composerValue}
                 onChange={setComposerValue}
@@ -1735,7 +1741,7 @@ export function App() {
                 permissionMode={snapshot.permissionMode}
                 contextUsage={snapshot.contextUsage}
                 refreshingModels={refreshingModels}
-                onSend={(text, images) => void handleSend(text, images)}
+                onSend={(text, images, files) => void handleSend(text, images, files)}
                 onSteer={(text) => void handleSteer(text)}
                 onFollowUp={(text) => void handleFollowUp(text)}
                 onAbort={() => void handleAbort()}
