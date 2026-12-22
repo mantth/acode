@@ -18,6 +18,7 @@ import { FlatSelect } from "./FlatSelect";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
+  BroomIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -25,6 +26,7 @@ import {
   FolderPlusIcon,
   ForkIcon,
   GitBranchIcon,
+  HoeIcon,
   PinIcon,
   PluginPanelIcon,
   PlusIcon,
@@ -33,7 +35,6 @@ import {
   SaveIcon,
   SearchIcon,
   ServerIcon,
-  SparkleIcon,
   TrashIcon,
 } from "./Icons";
 import { MemoryList } from "./MemoryList";
@@ -508,7 +509,7 @@ export function Sidebar({
             className={`segmented-tab-btn${tab === "skills" ? " active" : ""}`}
             onClick={() => setTab("skills")}
           >
-            <SparkleIcon size={14} />
+            <HoeIcon size={14} />
           </button>
           <button
             type="button"
@@ -1044,7 +1045,7 @@ export function Sidebar({
                       {reorganizingMemories ? (
                         <RefreshIcon size={13} className="spin-icon" />
                       ) : (
-                        <SparkleIcon size={13} />
+                        <BroomIcon size={13} />
                       )}
                     </button>
                   )}

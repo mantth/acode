@@ -524,6 +524,48 @@ export function AtSignIcon(props: IconProps) {
   );
 }
 
+export function HoeIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 20 14.5 9.5" />
+      <path d="M13 8 15.5 5.5 20 10 18.5 17.5 14.5 15.5 16 11Z" />
+    </Icon>
+  );
+}
+
+export function BrainIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" />
+      <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" />
+      <path d="M9 13a4.5 4.5 0 0 0 3-4" />
+      <path d="M15 13a4.5 4.5 0 0 1-3-4" />
+    </Icon>
+  );
+}
+
+export function AppWindowIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="M10 4v4" />
+      <path d="M2 8h20" />
+      <path d="M6 4v4" />
+    </Icon>
+  );
+}
+
+export function BroomIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m16 22-1-4" />
+      <path d="M19 13.99a1 1 0 0 0 1-1V12a2 2 0 0 0-2-2h-3a1 1 0 0 1-1-1V4a2 2 0 0 0-4 0v5a1 1 0 0 1-1 1H6a2 2 0 0 0-2 2v.99a1 1 0 0 0 1 1" />
+      <path d="M5 14h14l1.973 6.767A1 1 0 0 1 20 22H4a1 1 0 0 1-.973-1.233z" />
+      <path d="m8 22 1-4" />
+    </Icon>
+  );
+}
+
 export function PluginPanelIcon({
   icon,
   size = 14,
@@ -581,6 +623,19 @@ export function PluginPanelIcon({
       return <SettingsIcon {...props} />;
     case "play":
       return <PlayIcon {...props} />;
+    case "hoe":
+    case "skill":
+    case "skills":
+      return <HoeIcon {...props} />;
+    case "brain":
+    case "thinking":
+      return <BrainIcon {...props} />;
+    case "window":
+    case "ui":
+      return <AppWindowIcon {...props} />;
+    case "clean":
+    case "broom":
+      return <BroomIcon {...props} />;
     case "sparkles":
       return <SparkleIcon {...props} />;
     default: {
@@ -596,7 +651,7 @@ export function PluginPanelIcon({
           </span>
         );
       }
-      return <SparkleIcon {...props} />;
+      return <PuzzleIcon {...props} />;
     }
   }
 }

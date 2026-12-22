@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { GuiMessages } from "../i18n";
 import type { InteractiveUIPlacement, InteractiveUIResponse } from "../types";
 import {
+  AppWindowIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -10,7 +11,6 @@ import {
   ColumnsIcon,
   CopyIcon,
   FileTextIcon,
-  SparkleIcon,
 } from "./Icons";
 import { InteractiveFrame } from "./InteractiveFrame";
 
@@ -132,7 +132,7 @@ export function InteractiveWidgetCard({
             onClick={() => setCollapsed((v) => !v)}
           >
             {collapsed ? <ChevronRightIcon size={14} /> : <ChevronDownIcon size={14} />}
-            <SparkleIcon size={13} />
+            <AppWindowIcon size={13} />
             <span className="interactive-ui-title" title={title}>
               {title}
             </span>
@@ -227,7 +227,7 @@ export function InteractiveWidgetCard({
             <div className="modal-card interactive-ui-modal">
               <div className="modal-header">
                 <div className="interactive-ui-title-wrap">
-                  <SparkleIcon size={14} />
+                  <AppWindowIcon size={14} />
                   <h3 className="modal-title">{title}</h3>
                   {renderStatusPill()}
                 </div>

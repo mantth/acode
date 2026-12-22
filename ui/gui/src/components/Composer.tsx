@@ -26,6 +26,7 @@ import {
 import { FlatSelect } from "./FlatSelect";
 import {
   AtSignIcon,
+  BrainIcon,
   CheckIcon,
   CompassIcon,
   EyeIcon,
@@ -36,7 +37,6 @@ import {
   SendIcon,
   ShieldCheckIcon,
   ShieldIcon,
-  SparkleIcon,
   StopIcon,
   ZapIcon,
 } from "./Icons";
@@ -858,7 +858,7 @@ export function Composer({
                     title={`${t.thinkingPrefix} ${t.thinkingLabels[thinkingLevel]}`}
                     onClick={() => setOpenMenu((cur) => (cur === "thinking" ? null : "thinking"))}
                   >
-                    <SparkleIcon size={14} />
+                    <BrainIcon size={14} />
                     {THINKING_SHORT_BADGE[thinkingLevel] && (
                       <span className="composer-icon-badge mono">
                         {THINKING_SHORT_BADGE[thinkingLevel]}
@@ -881,7 +881,7 @@ export function Composer({
                           }}
                         >
                           <span className="composer-popover-item-main">
-                            <SparkleIcon size={13} />
+                            <BrainIcon size={13} />
                             <span>{t.thinkingLabels[lvl]}</span>
                           </span>
                           {lvl === thinkingLevel && <CheckIcon size={12} />}

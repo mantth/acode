@@ -29,6 +29,7 @@ import { computeSessionCacheStats, computeSessionSpeedStats } from "../utils/usa
 import {
   AcodeLogo,
   ArrowUpIcon,
+  BrainIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -41,7 +42,6 @@ import {
   RefreshIcon,
   ShieldCheckIcon,
   ShieldIcon,
-  SparkleIcon,
   WrenchIcon,
 } from "./Icons";
 import { InteractiveWidgetCard } from "./InteractiveWidgetCard";
@@ -131,7 +131,7 @@ function ThinkingBlock({
         onClick={() => setOpen((v) => !v)}
       >
         {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
-        <SparkleIcon size={13} />
+        <BrainIcon size={13} />
         <span>{streaming ? streamingLabel : doneLabel}</span>
         {streaming && <RefreshIcon size={12} className="spin-icon thinking-stream-spin" />}
       </button>
@@ -1438,7 +1438,7 @@ export function MessageList({
                   >
                     <span className="agent-working-icon" aria-hidden="true">
                       {isThinking ? (
-                        <SparkleIcon size={14} className="agent-thinking-spark" />
+                        <BrainIcon size={14} className="agent-thinking-spark" />
                       ) : (
                         <RefreshIcon size={14} className="spin-icon" />
                       )}
