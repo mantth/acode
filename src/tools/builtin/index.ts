@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import {
+  appendFileSync,
   type Dirent,
   mkdirSync,
   readdirSync,
@@ -39,7 +40,13 @@ const WriteParams = z.object({
     .describe(
       "Target file path relative to workspace root or external path (external writes require explicit user approval)",
     ),
-  content: z.string().describe("Full file content to write"),
+  content: z.string().describe("File content to write (or chunk to append when append is true)"),
+  append: z
+    .boolean()
+    .optional()
+    .describe(
+      "When true, append content to the end of the file (creating it if it does not exist) instead of overwriting. Useful for writing large files in chunks without hitting output token limits.",
+    ),
 });
 
 const EditParams = z.object({
@@ -212,7 +219,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
   const writeTool: ToolDefinition<typeof WriteParams> = {
     name: "write",
     description:
-      "Create or overwrite a file (inside workspace, or outside workspace with explicit user approval).",
+      "Create, overwrite, or append to a file (inside workspace, or outside workspace with explicit user approval). Set append: true to write large files in chunks without hitting output token limits.",
     category: "write",
     group: "filesystem",
     parameters: WriteParams,
@@ -220,8 +227,15 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
       const args = rawArgs as z.infer<typeof WriteParams>;
       const filePath = resolveToolPath(args.path, ctx);
       mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(filePath, args.content, "utf8");
       const bytes = Buffer.byteLength(args.content, "utf8");
+      if (args.append) {
+        appendFileSync(filePath, args.content, "utf8");
+        const totalBytes = statSync(filePath).size;
+        return {
+          content: `Appended ${bytes} bytes to ${args.path} (total ${totalBytes} bytes)`,
+        };
+      }
+      writeFileSync(filePath, args.content, "utf8");
       return { content: `Wrote ${bytes} bytes to ${args.path}` };
     },
   };

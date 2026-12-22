@@ -206,7 +206,8 @@ export function buildToolApprovalDiff(
 
   if (toolName === "write") {
     const content = typeof args.content === "string" ? args.content : "";
-    return generateUnifiedDiff(before, content, displayPath);
+    const after = args.append === true ? `${before}${content}` : content;
+    return generateUnifiedDiff(before, after, displayPath);
   }
 
   // edit tool

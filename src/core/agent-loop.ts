@@ -1312,7 +1312,8 @@ export class AgentLoop {
       return (
         `Tool call arguments for "${tc.name}" were truncated because the model response hit the output token limit ` +
         `(stopReason=length, ${rawLen} raw chars). Break the work into smaller incremental steps (for example, ` +
-        `write a smaller skeleton first and expand with "edit") instead of emitting one oversized tool call.`
+        `write in chunks using "write" with append: true, or write a smaller skeleton first and expand with "edit") ` +
+        `instead of emitting one oversized tool call.`
       );
     }
 
