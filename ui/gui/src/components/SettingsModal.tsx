@@ -79,6 +79,14 @@ const BUNDLED_OPTIONAL_PLUGINS: BundledPluginMeta[] = [
     descZh: "允许智能体在界面中弹出结构化选项/输入卡片向用户提问。",
   },
   {
+    id: "interactive-ui",
+    labelEn: "Interactive UI (render_ui)",
+    labelZh: "交互式界面 (render_ui)",
+    descEn:
+      "Lets the agent render sandboxed interactive HTML/SVG/JS widgets inline in chat with optional form submission.",
+    descZh: "允许智能体在对话流中直接渲染沙箱隔离的交互式 HTML/SVG/JS 界面组件，并支持表单数据回传。",
+  },
+  {
     id: "web-search",
     labelEn: "Web Search",
     labelZh: "网页搜索 (web_search)",

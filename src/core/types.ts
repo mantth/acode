@@ -277,6 +277,60 @@ export type UserQuestionHandler = (
   req: UserQuestionRequest,
 ) => Promise<UserQuestionResponse | null>;
 
+export type InteractiveUIPlacement = "inline" | "panel";
+
+/**
+ * An interactive HTML/SVG/JS widget rendered by the active GUI frontend.
+ *
+ * When `waitForResponse` is false (default), the GUI renders the widget inline in the
+ * conversation transcript (and optionally opens an enlarged view when `placement === "panel"`)
+ * and resolves immediately. When `waitForResponse` is true, the tool call blocks until the
+ * user calls `window.acodeUI.submit(data, text?)` or dismisses the widget.
+ * When no GUI frontend is attached (TUI, headless, sub-agent), the handler is absent or
+ * resolves to `null`, and the tool degrades gracefully to plain text.
+ */
+export interface InteractiveUIRequest {
+  sessionId: string;
+  workspaceId: string;
+  /** Tool call that raised this widget (used for inline correlation and deduplication). */
+  toolCallId?: string;
+  /** Short title displayed in the widget header bar. */
+  title: string;
+  /** Optional concise caption/subtitle shown in the widget header. */
+  description?: string;
+  /** Self-contained HTML/CSS/SVG/JS content rendered inside a sandboxed iframe. */
+  html: string;
+  /** Preferred display mode: inline in transcript or auto-expanded modal/panel. */
+  placement: InteractiveUIPlacement;
+  /** Optional initial iframe height in pixels for inline display (auto-resized via ResizeObserver). */
+  height?: number;
+  /** When true, blocks the tool call until the user submits or cancels from the widget. */
+  waitForResponse: boolean;
+  /** Optional hint shown in the action bar while waiting for user submission. */
+  submitHint?: string;
+  /** Aborted when the raising tool call is cancelled or times out; frontends should dismiss. */
+  signal?: AbortSignal;
+}
+
+export interface InteractiveUIResponse {
+  /** Structured payload submitted by the widget via `window.acodeUI.submit(data, text?)`. */
+  data?: unknown;
+  /** Optional plain-text summary submitted alongside or instead of structured data. */
+  text?: string;
+  /** True when the user dismissed/cancelled the interactive UI without submitting. */
+  cancelled?: boolean;
+}
+
+/**
+ * Frontend-provided interactive UI channel.
+ *
+ * Resolves to `null` when the frontend cannot render interactive HTML widgets (TUI,
+ * headless run, sub-agent), allowing tools to degrade gracefully instead of blocking.
+ */
+export type InteractiveUIHandler = (
+  req: InteractiveUIRequest,
+) => Promise<InteractiveUIResponse | null>;
+
 /**
  * Result of running a tool call through `ToolAuthorizer`.
  * Kept structural (rather than importing the authorizer) so `core/types` stays free of
@@ -321,6 +375,11 @@ export interface ToolExecutionContext {
    * frontend cannot prompt the user (headless/ACP/sub-agent runs), so tools must degrade.
    */
   requestUserQuestion?: UserQuestionHandler;
+  /**
+   * Interactive HTML/SVG UI rendering channel provided by GUI frontends. `undefined` when
+   * no interactive GUI frontend is attached (TUI/headless/sub-agent runs).
+   */
+  requestInteractiveUI?: InteractiveUIHandler;
 }
 
 export interface ToolExecutionResult {

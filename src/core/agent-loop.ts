@@ -19,6 +19,7 @@ import {
   type ContentBlock,
   createUserMessage,
   type ImageContentBlock,
+  type InteractiveUIHandler,
   isToolParallelSafe,
   RUNTIME_EVENT_MESSAGE_KIND,
   type RuntimeNotification,
@@ -90,6 +91,8 @@ export interface AgentLoopDependencies {
   requestUserApproval?: (req: ToolApprovalRequest) => Promise<ToolApprovalDecision>;
   /** Interactive question channel exposed to tools (undefined for headless frontends) */
   requestUserQuestion?: UserQuestionHandler;
+  /** Interactive HTML/SVG UI channel exposed to tools (undefined for non-GUI frontends) */
+  requestInteractiveUI?: InteractiveUIHandler;
   getAllowedExternalPaths?: () => string[];
   /**
    * Pull and acknowledge pending runtime notifications (e.g. completed background tasks).
@@ -1438,6 +1441,17 @@ export class AgentLoop {
                   ...question,
                   toolCallId: question.toolCallId ?? tc.id,
                   signal: question.signal ?? toolSignal,
+                });
+              }
+            : undefined,
+          requestInteractiveUI: this.deps.requestInteractiveUI
+            ? async (uiReq) => {
+                const handler = this.deps.requestInteractiveUI;
+                if (!handler) return null;
+                return await handler({
+                  ...uiReq,
+                  toolCallId: uiReq.toolCallId ?? tc.id,
+                  signal: uiReq.signal ?? toolSignal,
                 });
               }
             : undefined,

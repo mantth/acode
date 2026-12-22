@@ -42,6 +42,8 @@ import {
   type AgentMessage,
   type BackgroundProcessSummary,
   type ImageContentBlock,
+  type InteractiveUIRequest,
+  type InteractiveUIResponse,
   isToolParallelSafe,
   normalizePermissionMode,
   PERMISSION_MODES,
@@ -75,6 +77,7 @@ import {
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
 import { resolvePromptTokenAccounting } from "../../llm/usage.js";
+import { INTERACTIVE_UI_TOOL_NAME } from "../../plugins/interactive-ui/index.js";
 import { probeRipgrep } from "../../plugins/ripgrep/index.js";
 import type {
   AgentController,
@@ -130,6 +133,13 @@ export interface PendingApprovalItem {
 export interface PendingQuestionItem {
   id: string;
   request: UserQuestionRequest;
+  createdAt: string;
+}
+
+/** A blocking `render_ui` widget waiting for user submission or dismissal in the GUI. */
+export interface PendingInteractiveUIItem {
+  id: string;
+  request: Omit<InteractiveUIRequest, "signal">;
   createdAt: string;
 }
 
@@ -196,6 +206,7 @@ export interface GuiStateSnapshot {
   checkpoints: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
   pendingQuestions: PendingQuestionItem[];
+  pendingInteractiveUIs: PendingInteractiveUIItem[];
   isRunning: boolean;
   runningSessionIds: string[];
   activeWorktree: WorktreeStatusSummary | null;
@@ -214,6 +225,11 @@ interface PendingApprovalEntry {
 interface PendingQuestionEntry {
   item: PendingQuestionItem;
   resolve: (response: UserQuestionResponse) => void;
+}
+
+interface PendingInteractiveUIEntry {
+  item: PendingInteractiveUIItem;
+  resolve: (response: InteractiveUIResponse) => void;
 }
 
 interface WorkspaceHostEntry {
@@ -275,7 +291,11 @@ const IGNORED_TREE_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
 function hasVisibleConversationContent(msg: AgentMessage): boolean {
   if (msg.role === "user") return true;
   if (msg.role !== "assistant") return false;
-  return msg.content.some((b) => b.type === "text" && b.text.trim().length > 0);
+  return msg.content.some(
+    (b) =>
+      (b.type === "text" && b.text.trim().length > 0) ||
+      (b.type === "tool_call" && b.name === INTERACTIVE_UI_TOOL_NAME),
+  );
 }
 
 function resolveDefaultStaticDir(): string {
@@ -363,6 +383,36 @@ export function parseUserQuestionAnswer(
   return {
     ok: true,
     response: { selected: knownSelected, ...(text ? { text } : {}) },
+  };
+}
+
+export type InteractiveUIResponseParse =
+  | { ok: true; response: InteractiveUIResponse }
+  | { ok: false; error: string };
+
+/**
+ * Validates and normalizes the JSON body sent to `POST /api/interactive-ui/:id`.
+ */
+export function parseInteractiveUIResponse(
+  body: Record<string, unknown>,
+): InteractiveUIResponseParse {
+  if (body.cancelled === true) {
+    return { ok: true, response: { cancelled: true } };
+  }
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  const hasData = Object.hasOwn(body, "data") && body.data !== undefined;
+  if (!hasData && !text) {
+    return {
+      ok: false,
+      error: "Submission must include non-empty 'text', a 'data' payload, or cancelled: true",
+    };
+  }
+  return {
+    ok: true,
+    response: {
+      ...(hasData ? { data: body.data } : {}),
+      ...(text ? { text } : {}),
+    },
   };
 }
 
@@ -484,6 +534,7 @@ export class GuiServer {
   private readonly sseClients = new Set<ServerResponse>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
+  private readonly pendingInteractiveUIs = new Map<string, PendingInteractiveUIEntry>();
   private readonly guiModelCache = new Map<string, ListedModel[]>();
   private readonly gitRepoCache = new Map<string, { info: GitRepoInfo; expiresAt: number }>();
   private readonly initialRemoteAttempted = new Set<string>();
@@ -671,6 +722,7 @@ export class GuiServer {
 
     controller.setApprovalHandler((req) => this.handleApprovalRequest(req));
     controller.setUserQuestionHandler?.((req) => this.handleUserQuestionRequest(req));
+    controller.setInteractiveUIHandler?.((req) => this.handleInteractiveUIRequest(req));
     for (const extPath of this.sharedTemporaryExternalPaths) {
       controller.addTemporaryExternalPath?.(extPath);
     }
@@ -839,9 +891,11 @@ export class GuiServer {
     slot.unsubscribeEventBus();
     slot.controller.setApprovalHandler(null);
     slot.controller.setUserQuestionHandler?.(null);
+    slot.controller.setInteractiveUIHandler?.(null);
 
     this.denyPendingApprovals(sessionId);
     this.cancelPendingQuestions(sessionId);
+    this.cancelPendingInteractiveUIs(sessionId);
 
     if (slot.owned) {
       await slot.controller.dispose();
@@ -1065,6 +1119,11 @@ export class GuiServer {
       this.resolvePendingQuestion(id, { selected: [], cancelled: true });
     }
 
+    // Fail-safe dismiss any unanswered blocking interactive UIs
+    for (const id of [...this.pendingInteractiveUIs.keys()]) {
+      this.resolvePendingInteractiveUI(id, { cancelled: true });
+    }
+
     for (const [runId, run] of this.activeTerminalRuns) {
       try {
         run.kill();
@@ -1194,6 +1253,61 @@ export class GuiServer {
     for (const [id, entry] of this.pendingQuestions) {
       if (sessionId !== undefined && entry.item.request.sessionId !== sessionId) continue;
       this.resolvePendingQuestion(id, { selected: [], cancelled: true });
+    }
+  }
+
+  /**
+   * Handles a `render_ui` request from a running tool.
+   *
+   * - Non-blocking (`waitForResponse === false`): resolves immediately to confirm the GUI
+   *   frontend is active and will render the inline widget from the persisted tool call.
+   * - Blocking (`waitForResponse === true`): broadcasts `ui_required` over SSE and waits
+   *   until `POST /api/interactive-ui/:id` submits or dismisses (or the tool signal aborts).
+   */
+  private handleInteractiveUIRequest(
+    req: InteractiveUIRequest,
+  ): Promise<InteractiveUIResponse | null> {
+    if (!req.waitForResponse) {
+      return Promise.resolve({ data: { rendered: true } });
+    }
+
+    const id = randomUUID();
+    const { signal, ...serializable } = req;
+    const item: PendingInteractiveUIItem = {
+      id,
+      request: serializable,
+      createdAt: new Date().toISOString(),
+    };
+
+    return new Promise<InteractiveUIResponse | null>((resolveUI) => {
+      const onAbort = () => {
+        this.resolvePendingInteractiveUI(id, { cancelled: true });
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pendingInteractiveUIs.set(id, {
+        item,
+        resolve: (response) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolveUI(response);
+        },
+      });
+      this.broadcastSse("ui_required", item);
+    });
+  }
+
+  private resolvePendingInteractiveUI(id: string, response: InteractiveUIResponse): boolean {
+    const entry = this.pendingInteractiveUIs.get(id);
+    if (!entry) return false;
+    this.pendingInteractiveUIs.delete(id);
+    entry.resolve(response);
+    this.broadcastSse("ui_resolved", { id, response });
+    return true;
+  }
+
+  private cancelPendingInteractiveUIs(sessionId?: string): void {
+    for (const [id, entry] of this.pendingInteractiveUIs) {
+      if (sessionId !== undefined && entry.item.request.sessionId !== sessionId) continue;
+      this.resolvePendingInteractiveUI(id, { cancelled: true });
     }
   }
 
@@ -1613,6 +1727,7 @@ export class GuiServer {
         checkpoints: [],
         pendingApprovals: [],
         pendingQuestions: [],
+        pendingInteractiveUIs: [],
         isRunning: false,
         runningSessionIds: [],
         activeWorktree: null,
@@ -1706,6 +1821,7 @@ export class GuiServer {
       checkpoints: controller.listCheckpoints(),
       pendingApprovals: [...this.pendingApprovals.values()].map((e) => e.item),
       pendingQuestions: [...this.pendingQuestions.values()].map((e) => e.item),
+      pendingInteractiveUIs: [...this.pendingInteractiveUIs.values()].map((e) => e.item),
       isRunning: this.isSlotRunning(slot),
       runningSessionIds,
       activeWorktree,
@@ -3016,6 +3132,7 @@ export class GuiServer {
       const slot = await this.resolveTargetSlot(sessionId);
       this.denyPendingApprovals(slot.sessionId);
       this.cancelPendingQuestions(slot.sessionId);
+      this.cancelPendingInteractiveUIs(slot.sessionId);
       slot.controller.abort();
       sendJson(res, 200, { ok: true, sessionId: slot.sessionId });
       return;
@@ -4046,6 +4163,23 @@ export class GuiServer {
       }
       const response: UserQuestionResponse = parsedAnswer.response;
       this.resolvePendingQuestion(id, response);
+      sendJson(res, 200, { ok: true, id, response });
+      return;
+    }
+
+    if (pathname.startsWith("/api/interactive-ui/") && method === "POST") {
+      const id = decodeURIComponent(pathname.slice("/api/interactive-ui/".length));
+      const entry = this.pendingInteractiveUIs.get(id);
+      if (!entry) {
+        throw new HttpError(404, `Pending interactive UI "${id}" not found`);
+      }
+      const body = await readJsonBody(req);
+      const parsed = parseInteractiveUIResponse(body);
+      if (!parsed.ok) {
+        throw new HttpError(400, parsed.error);
+      }
+      const response: InteractiveUIResponse = parsed.response;
+      this.resolvePendingInteractiveUI(id, response);
       sendJson(res, 200, { ok: true, id, response });
       return;
     }

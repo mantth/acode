@@ -230,6 +230,33 @@ export interface PendingQuestionItem {
   createdAt: string;
 }
 
+export type InteractiveUIPlacement = "inline" | "panel";
+
+export interface InteractiveUIRequest {
+  sessionId: string;
+  workspaceId: string;
+  toolCallId?: string;
+  title: string;
+  description?: string;
+  html: string;
+  placement: InteractiveUIPlacement;
+  height?: number;
+  waitForResponse: boolean;
+  submitHint?: string;
+}
+
+export interface InteractiveUIResponse {
+  data?: unknown;
+  text?: string;
+  cancelled?: boolean;
+}
+
+export interface PendingInteractiveUIItem {
+  id: string;
+  request: InteractiveUIRequest;
+  createdAt: string;
+}
+
 export interface SlashSuggestion {
   label: string;
   usage?: string;
@@ -389,6 +416,7 @@ export interface GuiStateSnapshot {
   checkpoints?: CheckpointSummary[];
   pendingApprovals: PendingApprovalItem[];
   pendingQuestions?: PendingQuestionItem[];
+  pendingInteractiveUIs?: PendingInteractiveUIItem[];
   isRunning: boolean;
   runningSessionIds: string[];
   activeWorktree: WorktreeStatusSummary | null;

@@ -67,6 +67,7 @@ import { createTraceSink, type TraceSink } from "./trace.js";
 import {
   type AgentMessage,
   type ImageContentBlock,
+  type InteractiveUIHandler,
   type PermissionMode,
   type RuntimeNotification,
   THINKING_LEVELS,
@@ -139,6 +140,8 @@ export class SessionRuntime implements AgentController {
   private bgWakeupTimer: ReturnType<typeof setTimeout> | null = null;
   /** Frontend-provided interactive question channel (null when no UI can prompt) */
   private userQuestionHandler: UserQuestionHandler | null = null;
+  /** Frontend-provided interactive HTML/SVG UI channel (null when no GUI is attached) */
+  private interactiveUIHandler: InteractiveUIHandler | null = null;
 
   private constructor(container: RuntimeContainer, session: SessionRecord, ownsContainer: boolean) {
     this.container = container;
@@ -937,6 +940,15 @@ export class SessionRuntime implements AgentController {
     this.userQuestionHandler = handler;
   }
 
+  /**
+   * Registers the frontend handler used by tools that render interactive HTML/SVG UI widgets
+   * (e.g. the bundled `interactive-ui` plugin's `render_ui` tool). Passing `null` disables the
+   * channel so such tools fall back to plain text instead of blocking.
+   */
+  setInteractiveUIHandler(handler: InteractiveUIHandler | null): void {
+    this.interactiveUIHandler = handler;
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
@@ -1135,6 +1147,15 @@ export class SessionRuntime implements AgentController {
         if (!handler) return Promise.resolve(null);
         return handler({
           ...question,
+          sessionId,
+          workspaceId,
+        });
+      },
+      requestInteractiveUI: (uiReq) => {
+        const handler = this.interactiveUIHandler;
+        if (!handler) return Promise.resolve(null);
+        return handler({
+          ...uiReq,
           sessionId,
           workspaceId,
         });

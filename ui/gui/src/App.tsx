@@ -28,12 +28,14 @@ import type {
   CommandNotice,
   GuiStateSnapshot,
   ImageContentBlock,
+  InteractiveUIResponse,
   LiveSubAgentActivity,
   LiveToolActivity,
   Locale,
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PendingInteractiveUIItem,
   PendingQuestionItem,
   PermissionMode,
   PluginAction,
@@ -152,6 +154,9 @@ export function App() {
   const [runningSessionIds, setRunningSessionIds] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestionItem[]>([]);
+  const [pendingInteractiveUIs, setPendingInteractiveUIs] = useState<PendingInteractiveUIItem[]>(
+    [],
+  );
   const [notices, setNotices] = useState<CommandNotice[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [pluginNotifications, setPluginNotifications] = useState<PluginNotification[]>([]);
@@ -232,6 +237,7 @@ export function App() {
     setMemories(next.memories);
     setPendingApprovals(next.pendingApprovals);
     setPendingQuestions(next.pendingQuestions ?? []);
+    setPendingInteractiveUIs(next.pendingInteractiveUIs ?? []);
     setPluginNotifications(next.pluginNotifications ?? []);
     setRunningSessionIds(next.runningSessionIds ?? (next.isRunning && nextSid ? [nextSid] : []));
 
@@ -749,6 +755,12 @@ export function App() {
       onQuestionResolved: ({ id }) => {
         setPendingQuestions((prev) => prev.filter((q) => q.id !== id));
       },
+      onInteractiveUIRequired: (item) => {
+        setPendingInteractiveUIs((prev) => [...prev.filter((u) => u.id !== item.id), item]);
+      },
+      onInteractiveUIResolved: ({ id }) => {
+        setPendingInteractiveUIs((prev) => prev.filter((u) => u.id !== id));
+      },
       onStateChanged: (payload) => {
         if (
           payload.reason === "session_switched" &&
@@ -811,6 +823,9 @@ export function App() {
     (item) => !activeSessionId || item.request.sessionId === activeSessionId,
   );
   const activePendingQuestions = pendingQuestions.filter(
+    (item) => !activeSessionId || item.request.sessionId === activeSessionId,
+  );
+  const activePendingInteractiveUIs = pendingInteractiveUIs.filter(
     (item) => !activeSessionId || item.request.sessionId === activeSessionId,
   );
   const activePendingBreaker = useMemo<PendingBreakerItem | null>(() => {
@@ -1268,6 +1283,16 @@ export function App() {
     }
   };
 
+  const handleSubmitInteractiveUI = async (id: string, response: InteractiveUIResponse) => {
+    setPendingInteractiveUIs((prev) => prev.filter((item) => item.id !== id));
+    try {
+      await guiApi.submitInteractiveUI(id, response);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+      void refreshState();
+    }
+  };
+
   const handleAddExternalPath = async (targetPath: string) => {
     setErrorBanner(null);
     try {
@@ -1605,9 +1630,11 @@ export function App() {
               liveSubAgents={activeLiveSubAgents}
               pendingApprovals={activePendingApprovals}
               pendingQuestions={activePendingQuestions}
+              pendingInteractiveUIs={activePendingInteractiveUIs}
               pendingSteers={activePendingSteers}
               pendingBreaker={activePendingBreaker}
               onAnswerQuestion={(id, response) => void handleAnswerQuestion(id, response)}
+              onSubmitInteractiveUI={(id, response) => handleSubmitInteractiveUI(id, response)}
               onContinueBreaker={(id) => {
                 dismissBreaker(id);
                 void handleSend(uiMessages.messageList.breakerContinuePrompt);
@@ -1624,6 +1651,7 @@ export function App() {
               loadingHistory={loadingHistory}
               onLoadMoreHistory={() => void handleLoadMoreHistory()}
               onStarterPrompt={(prompt) => void handleSend(prompt)}
+              onSendText={(text) => void handleSend(text)}
               onResolveApproval={(id, dec, wl) => void handleResolveApproval(id, dec, wl)}
               onInspectSubAgent={(id) => void handleSwitchSession(id)}
             />

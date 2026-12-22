@@ -323,6 +323,15 @@ export {
 export { builtinCommandsPlugin } from "./plugins/builtin-commands.js";
 export { PluginHost } from "./plugins/host.js";
 export {
+  createInteractiveUIPlugin,
+  createInteractiveUITool,
+  INTERACTIVE_UI_TOOL_NAME,
+  INTERACTIVE_UI_UNAVAILABLE_MESSAGE,
+  type InteractiveUIPluginOptions,
+  interactiveUIPlugin,
+  type RenderUIArgs,
+} from "./plugins/interactive-ui/index.js";
+export {
   createPtcExecuteTool,
   createPtcPlugin,
   type PtcErrorKind,
@@ -488,6 +497,9 @@ export {
   type GuiStateSnapshot,
   type GuiToolSummary,
   type PendingApprovalItem,
+  type PendingInteractiveUIItem,
+  type PendingQuestionItem,
+  parseInteractiveUIResponse,
 } from "./ui/gui/server.js";
 export {
   type AnsiStyler,

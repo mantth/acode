@@ -53,20 +53,24 @@ export function countFailedToolCalls(
   return failed;
 }
 
+export const INTERACTIVE_UI_TOOL_NAME = "render_ui";
+
 export type RenderSegment =
   /** A message rendered as-is (user turns, and assistant answers without tools). */
   | { kind: "message"; msg: AgentMessage }
   /** The prose of a tool-calling step: text only, rendered in the outer layer. */
   | { kind: "prose"; id: string; msg: AgentMessage }
+  /** An inline interactive UI widget emitted via `render_ui`, always visible outside tool groups. */
+  | { kind: "interactive_ui"; id: string; msg: AgentMessage; call: ToolCallContentBlock }
   /** Folded process: reasoning + tool calls of one or more consecutive steps. */
   | { kind: "tool_group"; id: string; steps: AgentMessage[]; collapsedByDefault: boolean };
 
 /**
  * Turns the visible transcript into render segments.
  *
- * Assistant prose ("正文") always renders in the outer layer. Reasoning and tool
- * calls never do: they are collected into collapsible groups, and every
- * tool-calling step between two prose steps shares ONE group. A turn that runs
+ * Assistant prose ("正文") and `render_ui` interactive widgets always render in the outer
+ * layer. Reasoning and other tool calls never do: they are collected into collapsible groups,
+ * and every tool-calling step between two prose/widget steps shares ONE group. A turn that runs
  * `prose → tool → tool → prose → tool` therefore renders as
  * `[prose] [group: 2 steps] [prose] [group: 1 step]`, so a finished turn reads as a
  * normal conversation with the process folded between the paragraphs.
@@ -122,13 +126,50 @@ export function buildRenderSegments(
       continue;
     }
 
-    // Tool-calling step: its prose stays outside, its reasoning and tools go into
-    // the group that follows.
+    const toolCalls = msg.content.filter((b): b is ToolCallContentBlock => b.type === "tool_call");
+    const uiCalls = toolCalls.filter((call) => call.name === INTERACTIVE_UI_TOOL_NAME);
+
+    if (uiCalls.length === 0) {
+      // Standard tool-calling step: its prose stays outside, its reasoning and tools go into
+      // the group that follows.
+      if (isProseStep(msg)) {
+        flushGroup();
+        segments.push({ kind: "prose", id: `prose-${msg.id}`, msg });
+      }
+      pending.push(msg);
+      continue;
+    }
+
+    // Step contains one or more `render_ui` widgets: emit prose, keep any non-UI tool calls
+    // in the preceding tool group, then surface each widget directly in the outer transcript.
+    const otherCalls = toolCalls.filter((call) => call.name !== INTERACTIVE_UI_TOOL_NAME);
+    const hasThinking = msg.content.some(
+      (b) => b.type === "thinking" && b.thinking.trim().length > 0,
+    );
+
     if (isProseStep(msg)) {
       flushGroup();
       segments.push({ kind: "prose", id: `prose-${msg.id}`, msg });
     }
-    pending.push(msg);
+
+    if (otherCalls.length > 0 || (hasThinking && !isProseStep(msg))) {
+      pending.push({
+        ...msg,
+        content: msg.content.filter(
+          (b) => b.type !== "tool_call" || b.name !== INTERACTIVE_UI_TOOL_NAME,
+        ),
+      });
+    }
+
+    flushGroup();
+    for (const call of uiCalls) {
+      segments.push({
+        kind: "interactive_ui",
+        id: `ui-${call.id}`,
+        msg,
+        call,
+      });
+    }
   }
   flushGroup();
 

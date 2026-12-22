@@ -207,6 +207,16 @@ export interface GuiMessages {
     commandError: string;
     loadOlderHistoryTitle: string;
     loadingOlderHistory: string;
+    interactiveUiAwaitingInput: string;
+    interactiveUiSubmitted: string;
+    interactiveUiDismissed: string;
+    interactiveUiCollapse: string;
+    interactiveUiExpand: string;
+    interactiveUiViewSource: string;
+    interactiveUiPreview: string;
+    interactiveUiOpenModal: string;
+    interactiveUiDismiss: string;
+    interactiveUiPendingHint: string;
   };
   composer: {
     slashPaletteAria: string;
@@ -616,6 +626,16 @@ const EN_MESSAGES: GuiMessages = {
     commandError: "failed",
     loadOlderHistoryTitle: "Load older messages",
     loadingOlderHistory: "Loading older messages...",
+    interactiveUiAwaitingInput: "Waiting for input",
+    interactiveUiSubmitted: "Submitted",
+    interactiveUiDismissed: "Dismissed",
+    interactiveUiCollapse: "Collapse widget",
+    interactiveUiExpand: "Expand widget",
+    interactiveUiViewSource: "View HTML source",
+    interactiveUiPreview: "Show interactive preview",
+    interactiveUiOpenModal: "Expand to full view",
+    interactiveUiDismiss: "Dismiss",
+    interactiveUiPendingHint: "Complete the interactive view above to continue, or dismiss.",
   },
   composer: {
     slashPaletteAria: "Slash command suggestions",
@@ -1057,6 +1077,16 @@ const ZH_MESSAGES: GuiMessages = {
     commandError: "执行失败",
     loadOlderHistoryTitle: "加载更早的历史消息",
     loadingOlderHistory: "正在加载更早历史...",
+    interactiveUiAwaitingInput: "等待操作提交",
+    interactiveUiSubmitted: "已提交",
+    interactiveUiDismissed: "已关闭",
+    interactiveUiCollapse: "折叠界面",
+    interactiveUiExpand: "展开界面",
+    interactiveUiViewSource: "查看 HTML 源码",
+    interactiveUiPreview: "返回交互预览",
+    interactiveUiOpenModal: "放大到窗口视图",
+    interactiveUiDismiss: "关闭跳过",
+    interactiveUiPendingHint: "在上方交互界面中完成操作以继续，或点击关闭跳过。",
   },
   composer: {
     slashPaletteAria: "斜杠命令提示",

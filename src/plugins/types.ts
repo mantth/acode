@@ -4,6 +4,7 @@ import type { AgentEventBus } from "../core/event-bus.js";
 import type {
   AgentMessage,
   ImageContentBlock,
+  InteractiveUIHandler,
   PermissionMode,
   ThinkingLevel,
   TodoItem,
@@ -351,6 +352,12 @@ export interface AgentController {
    * of blocking the turn.
    */
   setUserQuestionHandler?(handler: UserQuestionHandler | null): void;
+
+  /**
+   * Registers the interactive HTML/SVG UI handler used by tools such as `render_ui`.
+   * When unset (or resolving to `null`) those tools degrade gracefully to plain text.
+   */
+  setInteractiveUIHandler?(handler: InteractiveUIHandler | null): void;
 
   dispose(): Promise<void>;
 }

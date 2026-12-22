@@ -57,6 +57,7 @@ function shape(segments: ReturnType<typeof buildRenderSegments>): string {
     .map((seg) => {
       if (seg.kind === "tool_group") return `group(${seg.steps.length})`;
       if (seg.kind === "prose") return `prose:${seg.msg.id}`;
+      if (seg.kind === "interactive_ui") return `ui:${seg.call.id}`;
       return `message:${seg.msg.id}`;
     })
     .join(" ");
@@ -173,6 +174,40 @@ describe("message list render segments", () => {
     );
     expect(shape(segments)).toBe("message:u1 message:a1");
     expect(groups(segments)).toHaveLength(0);
+  });
+
+  it("surfaces render_ui tool calls as outer interactive_ui segments outside tool groups", () => {
+    const mixedStep: AgentMessage = {
+      ...base,
+      id: "m1",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Here is a chart:" },
+        { type: "tool_call", id: "call-read", name: "read", arguments: { path: "data.json" } },
+        {
+          type: "tool_call",
+          id: "call-ui",
+          name: "render_ui",
+          arguments: { title: "Chart", html: "<svg/>" },
+        },
+      ],
+    } as AgentMessage;
+
+    const segments = buildRenderSegments(
+      [
+        userMsg("u1", "show chart"),
+        toolStep("s1", "bash"),
+        mixedStep,
+        toolStep("u_only", "render_ui"),
+        assistantText("done", "All set."),
+      ],
+      false,
+    );
+
+    expect(shape(segments)).toBe(
+      "message:u1 group(1) prose:m1 group(1) ui:call-ui ui:call-u_only message:done",
+    );
+    expect(groups(segments)).toHaveLength(2);
   });
 
   it("detects tool calls and prose independently", () => {

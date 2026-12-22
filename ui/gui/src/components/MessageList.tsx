@@ -4,9 +4,12 @@ import type { GuiMessages } from "../i18n";
 import type {
   AgentMessage,
   CommandNotice,
+  InteractiveUIPlacement,
+  InteractiveUIResponse,
   LiveSubAgentActivity,
   LiveToolActivity,
   PendingApprovalItem,
+  PendingInteractiveUIItem,
   PendingQuestionItem,
   StreamingDraft,
   ToolApprovalDecision,
@@ -39,6 +42,7 @@ import {
   SparkleIcon,
   WrenchIcon,
 } from "./Icons";
+import { InteractiveWidgetCard } from "./InteractiveWidgetCard";
 import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
 
@@ -69,6 +73,7 @@ interface MessageListProps {
   liveSubAgents: LiveSubAgentActivity[];
   pendingApprovals: PendingApprovalItem[];
   pendingQuestions: PendingQuestionItem[];
+  pendingInteractiveUIs?: PendingInteractiveUIItem[];
   pendingSteers?: PendingSteerItem[];
   pendingBreaker?: PendingBreakerItem | null;
   notices: CommandNotice[];
@@ -77,8 +82,10 @@ interface MessageListProps {
   loadingHistory?: boolean;
   onLoadMoreHistory?: () => void;
   onStarterPrompt: (prompt: string) => void;
+  onSendText?: (text: string) => void;
   onResolveApproval: (id: string, decision: ToolApprovalDecision, whitelistPath?: string) => void;
   onAnswerQuestion: (id: string, response: UserQuestionResponse) => void;
+  onSubmitInteractiveUI?: (id: string, response: InteractiveUIResponse) => Promise<void> | void;
   onContinueBreaker?: (checkpointId: string) => void;
   onTerminateBreaker?: (checkpointId: string) => void;
   onInspectSubAgent: (sessionId: string) => void;
@@ -365,9 +372,11 @@ export function MessageList({
   liveSubAgents,
   pendingApprovals,
   pendingQuestions,
+  pendingInteractiveUIs = [],
   pendingSteers = [],
   pendingBreaker = null,
   onAnswerQuestion,
+  onSubmitInteractiveUI,
   onContinueBreaker,
   onTerminateBreaker,
   notices,
@@ -376,6 +385,7 @@ export function MessageList({
   loadingHistory = false,
   onLoadMoreHistory,
   onStarterPrompt,
+  onSendText,
   onResolveApproval,
   onInspectSubAgent,
 }: MessageListProps) {
@@ -463,6 +473,27 @@ export function MessageList({
     () => buildRenderSegments(visibleMessages, isRunning),
     [visibleMessages, isRunning],
   );
+  const pendingUIByToolCallId = useMemo(() => {
+    const map = new Map<string, PendingInteractiveUIItem>();
+    for (const item of pendingInteractiveUIs) {
+      if (item.request.toolCallId) {
+        map.set(item.request.toolCallId, item);
+      }
+    }
+    return map;
+  }, [pendingInteractiveUIs]);
+  const unattachedPendingUIs = useMemo(() => {
+    if (pendingInteractiveUIs.length === 0) return pendingInteractiveUIs;
+    const renderedUiIds = new Set<string>();
+    for (const seg of segments) {
+      if (seg.kind === "interactive_ui") {
+        renderedUiIds.add(seg.call.id);
+      }
+    }
+    return pendingInteractiveUIs.filter(
+      (item) => !item.request.toolCallId || !renderedUiIds.has(item.request.toolCallId),
+    );
+  }, [pendingInteractiveUIs, segments]);
   const userTurns = useMemo(() => {
     const turns: Array<{ id: string; index: number; preview: string }> = [];
     for (const seg of segments) {
@@ -499,6 +530,7 @@ export function MessageList({
     notices.length === 0 &&
     pendingApprovals.length === 0 &&
     pendingQuestions.length === 0 &&
+    pendingInteractiveUIs.length === 0 &&
     pendingSteers.length === 0 &&
     !pendingBreaker;
 
@@ -747,6 +779,78 @@ export function MessageList({
                     isRunning={isRunning}
                     collapsedByDefault={seg.collapsedByDefault}
                   />
+                );
+              }
+
+              if (seg.kind === "interactive_ui") {
+                const args = seg.call.arguments ?? {};
+                const html = typeof args.html === "string" ? args.html : "";
+                const res = toolResultById.get(seg.call.id);
+                const pendingItem = pendingUIByToolCallId.get(seg.call.id);
+
+                if (!html.trim()) {
+                  return (
+                    <ToolExecutionCard
+                      key={seg.id}
+                      uiMessages={uiMessages}
+                      toolName={seg.call.name}
+                      args={args}
+                      output={res?.content}
+                      status={res?.isError ? "error" : "done"}
+                      truncated={res?.truncated}
+                      artifactPath={res?.artifactPath}
+                    />
+                  );
+                }
+
+                const title =
+                  typeof args.title === "string" && args.title.trim()
+                    ? args.title.trim()
+                    : "Interactive UI";
+                const description =
+                  typeof args.description === "string" && args.description.trim()
+                    ? args.description.trim()
+                    : undefined;
+                const placement: InteractiveUIPlacement =
+                  args.placement === "panel" ? "panel" : "inline";
+                const height =
+                  typeof args.height === "number" && Number.isFinite(args.height)
+                    ? args.height
+                    : undefined;
+                const waitForResponse = args.wait_for_response === true;
+                const submitHint =
+                  typeof args.submit_hint === "string" && args.submit_hint.trim()
+                    ? args.submit_hint.trim()
+                    : undefined;
+                const settledStatus: "submitted" | "cancelled" | "error" | undefined = pendingItem
+                  ? undefined
+                  : res?.isError
+                    ? "error"
+                    : res && waitForResponse
+                      ? /dismissed the interactive ui/i.test(res.content)
+                        ? "cancelled"
+                        : "submitted"
+                      : undefined;
+
+                return (
+                  <div key={seg.id} className="msg-assistant msg-interactive-ui">
+                    <InteractiveWidgetCard
+                      widgetId={seg.call.id}
+                      title={title}
+                      description={description}
+                      html={html}
+                      placement={placement}
+                      height={height}
+                      waitForResponse={waitForResponse}
+                      submitHint={submitHint}
+                      pendingUIId={pendingItem?.id}
+                      settledStatus={settledStatus}
+                      uiMessages={uiMessages}
+                      isRunning={isRunning}
+                      onSendText={onSendText ?? onStarterPrompt}
+                      onSubmitUI={onSubmitInteractiveUI}
+                    />
+                  </div>
                 );
               }
 
@@ -1081,6 +1185,26 @@ export function MessageList({
 
             {pendingQuestions.map((item) => (
               <QuestionCard key={item.id} item={item} messages={t} onAnswer={onAnswerQuestion} />
+            ))}
+
+            {unattachedPendingUIs.map((item) => (
+              <div key={item.id} className="msg-assistant msg-interactive-ui">
+                <InteractiveWidgetCard
+                  widgetId={item.request.toolCallId ?? item.id}
+                  title={item.request.title}
+                  description={item.request.description}
+                  html={item.request.html}
+                  placement={item.request.placement}
+                  height={item.request.height}
+                  waitForResponse={item.request.waitForResponse}
+                  submitHint={item.request.submitHint}
+                  pendingUIId={item.id}
+                  uiMessages={uiMessages}
+                  isRunning={isRunning}
+                  onSendText={onSendText ?? onStarterPrompt}
+                  onSubmitUI={onSubmitInteractiveUI}
+                />
+              </div>
             ))}
 
             {pendingBreaker &&

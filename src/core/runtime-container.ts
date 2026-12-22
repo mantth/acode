@@ -10,6 +10,7 @@ import { createMemoryTools } from "../memory/tools.js";
 import { createArborInboxPlugin } from "../plugins/arbor-inbox/index.js";
 import { createAskQuestionPlugin } from "../plugins/ask-question/index.js";
 import { PluginHost } from "../plugins/host.js";
+import { createInteractiveUIPlugin } from "../plugins/interactive-ui/index.js";
 import { createPtcPlugin } from "../plugins/ptc/index.js";
 import { createRipgrepPlugin } from "../plugins/ripgrep/index.js";
 import { createTraceInspectorPlugin } from "../plugins/trace-inspector/index.js";
@@ -135,6 +136,7 @@ function initCapabilitiesLayer(params: {
     createDeepSeekSearchPlugin({ env: params.env, fetchImpl: params.fetchImpl }),
   );
   pluginHost.registerOptionalPluginFactory("ask-question", () => createAskQuestionPlugin());
+  pluginHost.registerOptionalPluginFactory("interactive-ui", () => createInteractiveUIPlugin());
   pluginHost.registerOptionalPluginFactory("arbor-inbox", () => createArborInboxPlugin());
   pluginHost.registerOptionalPluginFactory("ptc", () => createPtcPlugin(() => params.config.ptc));
   pluginHost.registerOptionalPluginFactory("ripgrep", () => createRipgrepPlugin());

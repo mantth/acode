@@ -5,12 +5,14 @@ import type {
   GitDiffResponse,
   GuiStateSnapshot,
   ImageContentBlock,
+  InteractiveUIResponse,
   ListedModel,
   Locale,
   MCPServerStatus,
   MemoryRecord,
   MemoryScope,
   PendingApprovalItem,
+  PendingInteractiveUIItem,
   PendingQuestionItem,
   PermissionMode,
   PluginNotificationEvent,
@@ -66,6 +68,8 @@ export interface StreamHandlers {
   onApprovalResolved?: (payload: { id: string; decision: ToolApprovalDecision }) => void;
   onQuestionRequired?: (item: PendingQuestionItem) => void;
   onQuestionResolved?: (payload: { id: string; response: UserQuestionResponse }) => void;
+  onInteractiveUIRequired?: (item: PendingInteractiveUIItem) => void;
+  onInteractiveUIResolved?: (payload: { id: string; response: InteractiveUIResponse }) => void;
   onStateChanged?: (payload: { reason: string; sessionId?: string; workspaceId?: string }) => void;
   onPluginNotification?: (event: PluginNotificationEvent) => void;
   onError?: () => void;
@@ -689,6 +693,13 @@ export const guiApi = {
     });
   },
 
+  submitInteractiveUI(id: string, response: InteractiveUIResponse): Promise<{ ok: boolean }> {
+    return apiFetch(`/api/interactive-ui/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: JSON.stringify(response),
+    });
+  },
+
   resolveApproval(
     id: string,
     decision: ToolApprovalDecision,
@@ -755,6 +766,27 @@ export const guiApi = {
           response: UserQuestionResponse;
         };
         handlers.onQuestionResolved?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    source.addEventListener("ui_required", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as PendingInteractiveUIItem;
+        handlers.onInteractiveUIRequired?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    source.addEventListener("ui_resolved", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          id: string;
+          response: InteractiveUIResponse;
+        };
+        handlers.onInteractiveUIResolved?.(parsed);
       } catch {
         // ignore
       }

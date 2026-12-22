@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import type { Locale, PluginAction, PluginPanel } from "../types";
+import { readThemeSnapshot } from "./InteractiveFrame";
 import { Markdown } from "./Markdown";
 
 interface PluginPanelViewProps {
@@ -13,46 +14,6 @@ interface PluginPanelViewProps {
   onAction: (action: PluginAction) => void;
   onSendText: (text: string) => void;
   onStateRefresh?: () => void;
-}
-
-function readThemeSnapshot(): { theme: "light" | "dark"; themeCss: string } {
-  const styles = getComputedStyle(document.documentElement);
-  const vars = [
-    "--bg-canvas",
-    "--bg-surface",
-    "--bg-sidebar",
-    "--bg-subtle",
-    "--bg-hover",
-    "--text-primary",
-    "--text-secondary",
-    "--text-muted",
-    "--border-hairline",
-    "--border-subtle",
-    "--border-strong",
-    "--accent",
-    "--accent-ink",
-    "--accent-soft",
-    "--success",
-    "--success-soft",
-    "--warning",
-    "--warning-soft",
-    "--danger",
-    "--danger-soft",
-    "--shadow-sm",
-    "--font-sans",
-    "--font-mono",
-  ];
-  const entries = vars
-    .map((name) => {
-      const val = styles.getPropertyValue(name).trim();
-      return val ? `${name}: ${val};` : "";
-    })
-    .filter(Boolean);
-  const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  return {
-    theme,
-    themeCss: `:root { color-scheme: ${theme}; ${entries.join(" ")} }`,
-  };
 }
 
 function buildSandboxedSrcDoc(
