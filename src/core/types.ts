@@ -168,7 +168,9 @@ export function isToolParallelSafe(tool: {
   parallelSafe?: boolean;
 }): boolean {
   if (typeof tool.parallelSafe === "boolean") return tool.parallelSafe;
-  return (tool.category === "read" && tool.name !== "ask_question") || tool.name === "memory_search";
+  return (
+    (tool.category === "read" && tool.name !== "ask_question") || tool.name === "memory_search"
+  );
 }
 
 export type PermissionPolicy = "allow" | "ask" | "deny";
@@ -386,6 +388,8 @@ export interface ToolExecutionResult {
   content: string;
   isError?: boolean;
   details?: Record<string, unknown>;
+  /** Optional persisted artifact path (for example a self-contained interactive UI HTML snapshot). */
+  artifactPath?: string;
 }
 
 export interface ToolDefinition<TSchema extends z.ZodType = z.ZodType> {

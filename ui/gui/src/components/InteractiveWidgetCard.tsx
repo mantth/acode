@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { guiApi } from "../api/client";
 import type { GuiMessages } from "../i18n";
 import type { InteractiveUIPlacement, InteractiveUIResponse } from "../types";
 import {
@@ -14,11 +15,18 @@ import {
 } from "./Icons";
 import { InteractiveFrame } from "./InteractiveFrame";
 
+const widgetHtmlCache = new Map<string, string>();
+
 export interface InteractiveWidgetCardProps {
   widgetId: string;
   title: string;
   description?: string;
   html: string;
+  /** Optional workspace/scratch HTML path used to load file-backed `render_ui` widgets. */
+  sourcePath?: string;
+  /** Optional fallback workspace file_path when a scratch snapshot is unavailable. */
+  fallbackSourcePath?: string;
+  sessionId?: string | null;
   placement?: InteractiveUIPlacement;
   height?: number;
   waitForResponse?: boolean;
@@ -38,6 +46,9 @@ export function InteractiveWidgetCard({
   title,
   description,
   html,
+  sourcePath,
+  fallbackSourcePath,
+  sessionId,
   placement = "inline",
   height,
   waitForResponse = false,
@@ -56,7 +67,68 @@ export function InteractiveWidgetCard({
   const [expanded, setExpanded] = useState(() => Boolean(pendingUIId && placement === "panel"));
   const [submitting, setSubmitting] = useState(false);
 
+  const cacheKey = sourcePath ? `${sessionId ?? ""}:${sourcePath}` : "";
+  const [loadedHtml, setLoadedHtml] = useState<string>(() =>
+    html ? html : cacheKey ? (widgetHtmlCache.get(cacheKey) ?? "") : "",
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadingHtml, setLoadingHtml] = useState<boolean>(
+    () => !html && Boolean(sourcePath) && !widgetHtmlCache.has(cacheKey),
+  );
+
+  const effectiveHtml = html || loadedHtml;
   const isPending = Boolean(pendingUIId);
+
+  useEffect(() => {
+    if (html) {
+      setLoadError(null);
+      setLoadingHtml(false);
+      return;
+    }
+    if (!sourcePath) return;
+
+    const cached = widgetHtmlCache.get(cacheKey);
+    if (cached) {
+      setLoadedHtml(cached);
+      setLoadError(null);
+      setLoadingHtml(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingHtml(true);
+    setLoadError(null);
+
+    const fetchWithFallback = async () => {
+      try {
+        const res = await guiApi.getInteractiveUIContent(sourcePath, sessionId);
+        return res.html;
+      } catch (primaryErr) {
+        if (fallbackSourcePath && fallbackSourcePath !== sourcePath) {
+          const fallbackRes = await guiApi.getInteractiveUIContent(fallbackSourcePath, sessionId);
+          return fallbackRes.html;
+        }
+        throw primaryErr;
+      }
+    };
+
+    void fetchWithFallback()
+      .then((content) => {
+        if (cancelled) return;
+        widgetHtmlCache.set(cacheKey, content);
+        setLoadedHtml(content);
+        setLoadingHtml(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : String(err));
+        setLoadingHtml(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [html, sourcePath, fallbackSourcePath, sessionId, cacheKey]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -70,7 +142,8 @@ export function InteractiveWidgetCard({
   }, [expanded]);
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(html).then(() => {
+    if (!effectiveHtml) return;
+    void navigator.clipboard?.writeText(effectiveHtml).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     });
@@ -145,6 +218,7 @@ export function InteractiveWidgetCard({
               className={`icon-btn compact-icon-btn${showSource ? " is-active" : ""}`}
               title={showSource ? t.interactiveUiPreview : t.interactiveUiViewSource}
               aria-label={showSource ? t.interactiveUiPreview : t.interactiveUiViewSource}
+              disabled={!effectiveHtml}
               onClick={() => {
                 setCollapsed(false);
                 setShowSource((v) => !v);
@@ -157,6 +231,7 @@ export function InteractiveWidgetCard({
               className="icon-btn compact-icon-btn"
               title={copied ? uiMessages.common.copied : uiMessages.common.copy}
               aria-label={copied ? uiMessages.common.copied : uiMessages.common.copy}
+              disabled={!effectiveHtml}
               onClick={handleCopy}
             >
               {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
@@ -166,6 +241,7 @@ export function InteractiveWidgetCard({
               className="icon-btn compact-icon-btn"
               title={t.interactiveUiOpenModal}
               aria-label={t.interactiveUiOpenModal}
+              disabled={!effectiveHtml}
               onClick={() => setExpanded(true)}
             >
               <ColumnsIcon size={13} />
@@ -177,13 +253,17 @@ export function InteractiveWidgetCard({
 
         {!collapsed && (
           <div className="interactive-ui-body">
-            {showSource ? (
-              <pre className="interactive-ui-source mono">{html}</pre>
+            {loadingHtml && !effectiveHtml ? (
+              <div className="interactive-ui-desc">Loading...</div>
+            ) : loadError && !effectiveHtml ? (
+              <div className="interactive-ui-desc">{loadError}</div>
+            ) : showSource ? (
+              <pre className="interactive-ui-source mono">{effectiveHtml}</pre>
             ) : (
               <InteractiveFrame
                 frameId={`inline:${widgetId}`}
                 title={title}
-                html={html}
+                html={effectiveHtml}
                 autoResize
                 initialHeight={height}
                 isRunning={isRunning}
@@ -211,6 +291,7 @@ export function InteractiveWidgetCard({
       </div>
 
       {expanded &&
+        effectiveHtml &&
         createPortal(
           <div
             className="modal-backdrop interactive-ui-modal-backdrop"
@@ -246,7 +327,7 @@ export function InteractiveWidgetCard({
                 <InteractiveFrame
                   frameId={`modal:${widgetId}`}
                   title={title}
-                  html={html}
+                  html={effectiveHtml}
                   autoResize={false}
                   className="interactive-ui-modal-iframe"
                   isRunning={isRunning}

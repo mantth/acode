@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config/loader.js";
 import type { AgentConfig } from "../src/config/types.js";
+import { ContextBuilder } from "../src/context/builder.js";
 import type {
+  AgentMessage,
   InteractiveUIRequest,
   InteractiveUIResponse,
   ToolDefinition,
@@ -27,6 +33,20 @@ function makeCtx(overrides: Partial<ToolExecutionContext> = {}): ToolExecutionCo
 }
 
 describe("interactive-ui plugin (render_ui)", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makeTempDir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
   it("registers the render_ui tool via plugin setup", () => {
     const tools: ToolDefinition[] = [];
     const api = {
@@ -168,6 +188,180 @@ describe("interactive-ui plugin (render_ui)", () => {
 
     expect(res.isError).toBe(true);
     expect(res.content).toContain("exceeds the maximum allowed size");
+  });
+
+  it("validates mutual exclusivity of html and file_path", async () => {
+    const tool = createInteractiveUITool();
+    const missing = await tool.execute(
+      { title: "Empty" },
+      makeCtx({ requestInteractiveUI: async () => ({ data: { rendered: true } }) }),
+    );
+    expect(missing.isError).toBe(true);
+    expect(missing.content).toContain("Missing UI content");
+
+    const both = await tool.execute(
+      { title: "Both", html: "<div>hi</div>", file_path: "ui.html" },
+      makeCtx({ requestInteractiveUI: async () => ({ data: { rendered: true } }) }),
+    );
+    expect(both.isError).toBe(true);
+    expect(both.content).toContain("not both");
+  });
+
+  it("loads file_path, inlines local CSS/JS assets, persists a snapshot, and blocks path traversal", async () => {
+    const wsRoot = makeTempDir("acode-iui-file-ws-");
+    const scratchDir = makeTempDir("acode-iui-file-scratch-");
+    const uiDir = join(wsRoot, ".acode", "ui");
+    mkdirSync(uiDir, { recursive: true });
+    writeFileSync(join(uiDir, "style.css"), "body { color: var(--accent); }", "utf8");
+    writeFileSync(join(uiDir, "app.js"), "console.log('ready </script>');", "utf8");
+    writeFileSync(
+      join(uiDir, "dashboard.html"),
+      [
+        "<!doctype html><html><head>",
+        '<link rel="stylesheet" href="./style.css">',
+        '<link rel="stylesheet" href="https://cdn.example.com/ext.css">',
+        "</head><body>",
+        '<div id="app">Dashboard</div>',
+        '<script type="module" src="./app.js"></script>',
+        '<script src="../../outside.js"></script>',
+        "</body></html>",
+      ].join("\n"),
+      "utf8",
+    );
+
+    let captured: InteractiveUIRequest | undefined;
+    const tool = createInteractiveUITool();
+    const res = await tool.execute(
+      {
+        title: "Complex Dashboard",
+        file_path: ".acode/ui/dashboard.html",
+      },
+      makeCtx({
+        workspaceRoot: wsRoot,
+        scratchDir,
+        requestInteractiveUI: async (req) => {
+          captured = req;
+          return { data: { rendered: true } };
+        },
+      }),
+    );
+
+    expect(res.isError).toBeFalsy();
+    expect(res.artifactPath).toBeTruthy();
+    expect(captured?.html).toContain('<style data-inlined-src="./style.css">');
+    expect(captured?.html).toContain("body { color: var(--accent); }");
+    expect(captured?.html).toContain('<script type="module" data-inlined-src="./app.js">');
+    expect(captured?.html).toContain("<\\/script>");
+    expect(captured?.html).toContain('href="https://cdn.example.com/ext.css"');
+    expect(res.content).toContain("Inlined local assets: ./style.css, ./app.js");
+    expect(res.content).toContain("skipped missing/out-of-scope local asset(s): ../../outside.js");
+    expect(readFileSync(res.artifactPath as string, "utf8")).toBe(captured?.html);
+
+    // Reject path traversal outside workspace/scratch
+    const escaped = await tool.execute(
+      {
+        title: "Escaped",
+        file_path: "../../../etc/passwd",
+      },
+      makeCtx({
+        workspaceRoot: wsRoot,
+        scratchDir,
+        requestInteractiveUI: async () => ({ data: { rendered: true } }),
+      }),
+    );
+    expect(escaped.isError).toBe(true);
+    expect(escaped.content).toContain("Failed to load interactive UI from file_path");
+  });
+
+  it("folds oversized historical render_ui inline html and truncated _raw args in ContextBuilder without mutating source messages", () => {
+    const bigHtml = `<div>${"x".repeat(3_000)}</div>`;
+    const smallHtml = "<div>Small widget</div>";
+    const bigRaw = `{"title":"Trunc","html":"<div>${"y".repeat(2_000)}`;
+    const messages: AgentMessage[] = [
+      {
+        id: "u1",
+        role: "user",
+        content: [{ type: "text", text: "Build a chart" }],
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        content: [
+          {
+            type: "tool_call",
+            id: "c_big_old",
+            name: "render_ui",
+            arguments: { title: "Old Big Chart", placement: "panel", html: bigHtml },
+          },
+          {
+            type: "tool_call",
+            id: "c_small_old",
+            name: "render_ui",
+            arguments: { title: "Old Small Badge", html: smallHtml },
+          },
+        ],
+        createdAt: "2026-01-01T00:00:01.000Z",
+      },
+      {
+        id: "u2",
+        role: "user",
+        content: [{ type: "text", text: "Now build a dashboard" }],
+        createdAt: "2026-01-01T00:01:00.000Z",
+      },
+      {
+        id: "a2",
+        role: "assistant",
+        content: [
+          {
+            type: "tool_call",
+            id: "c_trunc_now",
+            name: "render_ui",
+            arguments: { _raw: bigRaw },
+          },
+          {
+            type: "tool_call",
+            id: "c_big_now",
+            name: "render_ui",
+            arguments: { title: "Current Turn Chart", html: bigHtml },
+          },
+        ],
+        createdAt: "2026-01-01T00:01:01.000Z",
+      },
+    ];
+
+    const config = loadConfig({ workspaceRoot: "/tmp/ws-ui-test" });
+    const built = new ContextBuilder().build({
+      config,
+      workspaceId: "ws-ui-test",
+      workspaceRoot: "/tmp/ws-ui-test",
+      homeDir: "/tmp/acode-home-test",
+      sessionId: "sess-ui-test",
+      compactionSummary: null,
+      messages,
+      tools: [],
+    });
+
+    const a1Calls = built.messages[1]?.content.filter((b) => b.type === "tool_call") ?? [];
+    const oldBig = a1Calls.find((b) => b.id === "c_big_old");
+    const oldSmall = a1Calls.find((b) => b.id === "c_small_old");
+    expect(oldBig?.arguments.title).toBe("Old Big Chart");
+    expect(oldBig?.arguments.placement).toBe("panel");
+    expect(String(oldBig?.arguments.html)).toContain("Earlier render_ui inline HTML omitted");
+    expect(String(oldBig?.arguments.html)).toContain(`${bigHtml.length} chars`);
+    expect(oldSmall?.arguments.html).toBe(smallHtml);
+
+    const a2Calls = built.messages[3]?.content.filter((b) => b.type === "tool_call") ?? [];
+    const curTrunc = a2Calls.find((b) => b.id === "c_trunc_now");
+    const curBig = a2Calls.find((b) => b.id === "c_big_now");
+    expect(String(curTrunc?.arguments._raw)).toContain("truncated raw tool arguments omitted");
+    expect(String(curTrunc?.arguments._raw).length).toBeLessThan(bigRaw.length);
+    // Current-turn inline html stays intact for in-turn reasoning
+    expect(curBig?.arguments.html).toBe(bigHtml);
+
+    // Original persisted messages must never be mutated
+    const origA1Call = messages[1]?.content[0];
+    expect(origA1Call?.type === "tool_call" ? origA1Call.arguments.html : "").toBe(bigHtml);
   });
 
   it("validates POST /api/interactive-ui/:id payloads", () => {

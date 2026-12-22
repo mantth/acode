@@ -714,6 +714,20 @@ export const guiApi = {
     });
   },
 
+  getInteractiveUIContent(
+    path: string,
+    sessionId?: string | null,
+  ): Promise<{
+    html: string;
+    resolvedPath: string;
+    inlinedAssets: string[];
+    skippedAssets: string[];
+  }> {
+    const params = new URLSearchParams({ path });
+    if (sessionId) params.set("sessionId", sessionId);
+    return apiFetch(`/api/interactive-ui/content?${params.toString()}`);
+  },
+
   resolveApproval(
     id: string,
     decision: ToolApprovalDecision,

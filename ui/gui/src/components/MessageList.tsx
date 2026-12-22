@@ -797,11 +797,29 @@ export function MessageList({
 
               if (seg.kind === "interactive_ui") {
                 const args = seg.call.arguments ?? {};
-                const html = typeof args.html === "string" ? args.html : "";
                 const res = toolResultById.get(seg.call.id);
                 const pendingItem = pendingUIByToolCallId.get(seg.call.id);
+                const inlineHtml =
+                  typeof args.html === "string" && args.html.trim() ? args.html : "";
+                const pendingHtml =
+                  typeof pendingItem?.request.html === "string" && pendingItem.request.html.trim()
+                    ? pendingItem.request.html
+                    : "";
+                const html = inlineHtml || pendingHtml;
+                const argFilePath =
+                  typeof args.file_path === "string" && args.file_path.trim()
+                    ? args.file_path.trim()
+                    : undefined;
+                const artifactPath =
+                  typeof res?.artifactPath === "string" && res.artifactPath.trim()
+                    ? res.artifactPath.trim()
+                    : undefined;
+                const sourcePath =
+                  !html && !res?.isError ? (artifactPath ?? argFilePath) : undefined;
+                const fallbackSourcePath =
+                  sourcePath && argFilePath && argFilePath !== sourcePath ? argFilePath : undefined;
 
-                if (!html.trim()) {
+                if ((!html.trim() && !sourcePath) || (res?.isError && !pendingItem)) {
                   return (
                     <ToolExecutionCard
                       key={seg.id}
@@ -852,6 +870,9 @@ export function MessageList({
                       title={title}
                       description={description}
                       html={html}
+                      sourcePath={sourcePath}
+                      fallbackSourcePath={fallbackSourcePath}
+                      sessionId={sessionId}
                       placement={placement}
                       height={height}
                       waitForResponse={waitForResponse}

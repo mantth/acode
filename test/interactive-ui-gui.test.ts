@@ -304,4 +304,138 @@ describe.skipIf(!loopbackAvailable)("interactive-ui (render_ui) over the GUI gat
       await runtime.dispose();
     }
   });
+
+  it("guides recovery on length-truncated render_ui calls and serves file_path snapshots via GET /api/interactive-ui/content", async () => {
+    const homeDir = makeTempDir("acode-iui-file-home-");
+    const wsRoot = makeTempDir("acode-iui-file-ws-");
+    const staticDir = makeTempDir("acode-iui-file-static-");
+    writeFileSync(
+      join(staticDir, "index.html"),
+      "<!doctype html><html><head><title>acode</title></head><body><div id='root'></div></body></html>",
+      "utf8",
+    );
+    writeFileSync(join(wsRoot, "widget.css"), ".box { padding: 8px; }", "utf8");
+    writeFileSync(
+      join(wsRoot, "widget.html"),
+      '<link rel="stylesheet" href="./widget.css"><div class="box">Recovered Widget</div>',
+      "utf8",
+    );
+
+    let turnCall = 0;
+    const seenToolErrors: string[] = [];
+    const mockProvider: LLMProvider = {
+      name: "mock-iui-recover",
+      protocol: "openai-compat",
+      async *stream(req: LLMRequest): AsyncIterable<LLMStreamEvent> {
+        turnCall++;
+        if (turnCall === 1) {
+          yield {
+            type: "tool_call_complete",
+            id: "call_ui_trunc",
+            name: "render_ui",
+            arguments: { _raw: '{"title":"Big App","html":"<div>truncated...' },
+          };
+          yield { type: "done", stopReason: "length" };
+          return;
+        }
+        if (turnCall === 2) {
+          for (const msg of req.messages) {
+            if (msg.role === "tool") {
+              for (const b of msg.content) {
+                if (b.type === "tool_result") {
+                  seenToolErrors.push(b.content);
+                }
+              }
+            }
+          }
+          yield {
+            type: "tool_call_complete",
+            id: "call_ui_file",
+            name: "render_ui",
+            arguments: {
+              title: "Recovered Widget",
+              file_path: "widget.html",
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text_delta", delta: "Rendered via file_path." };
+        yield { type: "done", stopReason: "stop" };
+      },
+    };
+
+    const mockPlugin: AgentPlugin = {
+      name: "mock-iui-recover-provider",
+      setup(api) {
+        api.registerProvider("mock-iui-recover", mockProvider);
+      },
+    };
+
+    const config = loadConfig({
+      workspaceRoot: wsRoot,
+      overrides: {
+        homeDir,
+        defaultProvider: "mock-iui-recover",
+        defaultModel: "mock-model-1",
+        providers: {
+          "mock-iui-recover": {
+            protocol: "openai-compat",
+            models: ["mock-model-1"],
+          },
+        },
+      },
+    });
+
+    const runtime = await SessionRuntime.create({
+      workspaceRoot: wsRoot,
+      config,
+      plugins: [builtinCommandsPlugin, createGuiPlugin(), createInteractiveUIPlugin(), mockPlugin],
+    });
+
+    const server = createGuiServer(runtime, { host: "127.0.0.1", port: 0, staticDir });
+    const { url } = await server.start();
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      await runtime.prompt("Build a complex dashboard");
+      expect(turnCall).toBe(3);
+      expect(seenToolErrors.some((msg) => msg.includes("stopReason=length"))).toBe(true);
+      expect(seenToolErrors.some((msg) => msg.includes("file_path"))).toBe(true);
+
+      const stateRes = await fetch(`${url}/api/state`, { headers: authHeaders });
+      const state = (await stateRes.json()) as GuiStateSnapshot;
+      const toolResults = state.messages
+        .filter((m) => m.role === "tool")
+        .flatMap((m) => m.content)
+        .filter((b) => b.type === "tool_result");
+      const fileUiRes = toolResults.find((b) => b.toolCallId === "call_ui_file");
+      expect(fileUiRes?.isError).toBeFalsy();
+      expect(fileUiRes?.artifactPath).toBeTruthy();
+
+      // Load snapshot via GET /api/interactive-ui/content
+      const contentRes = await fetch(
+        `${url}/api/interactive-ui/content?path=${encodeURIComponent(fileUiRes?.artifactPath as string)}`,
+        { headers: authHeaders },
+      );
+      expect(contentRes.status).toBe(200);
+      const contentJson = (await contentRes.json()) as { html: string };
+      expect(contentJson.html).toContain('<style data-inlined-src="./widget.css">');
+      expect(contentJson.html).toContain(".box { padding: 8px; }");
+      expect(contentJson.html).toContain("Recovered Widget");
+
+      // Traversal outside workspace/scratch must be rejected with 403
+      const deniedRes = await fetch(
+        `${url}/api/interactive-ui/content?path=${encodeURIComponent("../../../etc/passwd")}`,
+        { headers: authHeaders },
+      );
+      expect(deniedRes.status).toBe(403);
+    } finally {
+      await server.stop();
+      await runtime.dispose();
+    }
+  });
 });

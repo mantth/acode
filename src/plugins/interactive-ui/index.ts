@@ -5,5 +5,8 @@ export {
   INTERACTIVE_UI_UNAVAILABLE_MESSAGE,
   type InteractiveUIPluginOptions,
   interactiveUIPlugin,
+  type LoadedInteractiveUIFile,
+  type LoadInteractiveUIFileOptions,
+  loadInteractiveUIHtmlFromFile,
   type RenderUIArgs,
 } from "./interactive-ui.js";

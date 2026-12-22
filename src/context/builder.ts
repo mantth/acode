@@ -1,5 +1,10 @@
 import type { AgentConfig } from "../config/types.js";
-import { type AgentMessage, extractTextFromBlocks, isRuntimeEventMessage } from "../core/types.js";
+import {
+  type AgentMessage,
+  type ContentBlock,
+  extractTextFromBlocks,
+  isRuntimeEventMessage,
+} from "../core/types.js";
 import type { LLMToolSchema } from "../llm/types.js";
 import type { MemoryManager } from "../memory/manager.js";
 import {
@@ -91,9 +96,111 @@ export interface BuildContextInput {
 }
 
 const MICRO_PRUNE_BUCKET_SIZE = 16;
+const MAX_HISTORICAL_RENDER_UI_HTML_CHARS = 1_600;
+const MAX_UNPARSED_RAW_ARGS_CHARS = 600;
+
+function isRealUserTurnMessage(msg: AgentMessage): boolean {
+  return (
+    msg.role === "user" &&
+    !isRuntimeEventMessage(msg) &&
+    msg.metadata?.kind !== "progress_checkpoint"
+  );
+}
+
+function pruneToolCallBlockArgs(
+  block: ContentBlock,
+  options: { pruneRenderUiHtml: boolean; pruneRawArgs: boolean },
+): ContentBlock | null {
+  if (block.type !== "tool_call") return null;
+  const args = block.arguments;
+  if (!args || typeof args !== "object") return null;
+
+  if (
+    options.pruneRawArgs &&
+    typeof args._raw === "string" &&
+    args._raw.length > MAX_UNPARSED_RAW_ARGS_CHARS
+  ) {
+    const raw = args._raw;
+    return {
+      ...block,
+      arguments: {
+        ...args,
+        _raw: `${raw.slice(0, 240)}... [truncated raw tool arguments omitted (${raw.length} chars) to save context]`,
+      },
+    };
+  }
+
+  if (
+    options.pruneRenderUiHtml &&
+    block.name === "render_ui" &&
+    typeof args.html === "string" &&
+    args.html.length > MAX_HISTORICAL_RENDER_UI_HTML_CHARS
+  ) {
+    const title =
+      typeof args.title === "string" && args.title.trim() ? args.title.trim() : "untitled";
+    return {
+      ...block,
+      arguments: {
+        ...args,
+        html:
+          `[Earlier render_ui inline HTML omitted to save context ` +
+          `(title: "${title}", ${args.html.length} chars). ` +
+          `The widget remains visible to the user in the UI; for complex updates, write workspace files and call render_ui with file_path.]`,
+      },
+    };
+  }
+
+  return null;
+}
 
 /**
- * Micro-prunes old, oversized tool results from earlier turns while keeping recent turns intact.
+ * Replaces oversized inline `render_ui.html` payloads from earlier turns (strictly before the
+ * latest real user message) and unparsed `_raw` fallback arguments from truncated calls with short
+ * placeholders before sending context to the LLM.
+ *
+ * Because the turn boundary (`latestRealUserIdx`) stays fixed across all inner tool steps of a
+ * turn, the conversation prefix remains byte-stable for prompt KV caching, while persisted session
+ * messages and GUI widget rendering remain untouched.
+ */
+function pruneHistoricalToolCallPayloads(messages: AgentMessage[]): AgentMessage[] {
+  let latestRealUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const candidate = messages[i];
+    if (candidate && isRealUserTurnMessage(candidate)) {
+      latestRealUserIdx = i;
+      break;
+    }
+  }
+
+  let anyChanged = false;
+  const next = messages.map((msg, idx) => {
+    if (msg.role !== "assistant") return msg;
+    const pruneRenderUiHtml = latestRealUserIdx > 0 && idx < latestRealUserIdx;
+    let msgChanged = false;
+    const content = msg.content.map((block) => {
+      const pruned = pruneToolCallBlockArgs(block, {
+        pruneRenderUiHtml,
+        pruneRawArgs: true,
+      });
+      if (pruned) {
+        msgChanged = true;
+        return pruned;
+      }
+      return block;
+    });
+    if (msgChanged) {
+      anyChanged = true;
+      return { ...msg, content };
+    }
+    return msg;
+  });
+
+  return anyChanged ? next : messages;
+}
+
+/**
+ * Micro-prunes old, oversized tool results and large inline `render_ui` payloads from earlier
+ * steps while keeping recent turns intact.
  * Quantizes the pruning cutoff to fixed buckets so the conversation prefix stays byte-stable
  * across multiple consecutive tool steps instead of invalidating KV cache on every single step.
  */
@@ -109,7 +216,23 @@ function microPruneOldToolResults(
       : rawCutoff;
   if (cutoff === 0) return messages;
   return messages.map((msg, idx) => {
-    if (idx >= cutoff || msg.role !== "tool") return msg;
+    if (idx >= cutoff) return msg;
+    if (msg.role === "assistant") {
+      let changed = false;
+      const content = msg.content.map((block) => {
+        const pruned = pruneToolCallBlockArgs(block, {
+          pruneRenderUiHtml: true,
+          pruneRawArgs: true,
+        });
+        if (pruned) {
+          changed = true;
+          return pruned;
+        }
+        return block;
+      });
+      return changed ? { ...msg, content } : msg;
+    }
+    if (msg.role !== "tool") return msg;
     let changed = false;
     const content = msg.content.map((block) => {
       if (block.type === "tool_result" && block.content.length > maxOldToolChars) {
@@ -196,14 +319,7 @@ export class ContextBuilder {
 
     // 3. Auto-recalled multi-layer memories (based on latest real user prompt, skipping runtime events)
     if (input.config.memory.enabled && input.config.memory.autoRecall && input.memoryManager) {
-      const lastUserMsg = [...input.messages]
-        .reverse()
-        .find(
-          (m) =>
-            m.role === "user" &&
-            !isRuntimeEventMessage(m) &&
-            m.metadata?.kind !== "progress_checkpoint",
-        );
+      const lastUserMsg = [...input.messages].reverse().find(isRealUserTurnMessage);
       const query = lastUserMsg ? extractTextFromBlocks(lastUserMsg.content) : "";
       const recalled = input.memoryManager.recallForTurn(
         query,
@@ -232,7 +348,7 @@ export class ContextBuilder {
     const maxOutputTokens =
       input.maxOutputTokens ?? providerCfg?.maxOutputTokens ?? input.config.context.maxOutputTokens;
 
-    let messages = input.messages;
+    let messages = pruneHistoricalToolCallPayloads(input.messages);
     let budget = evaluateTokenBudget({
       contextWindow,
       maxOutputTokens,

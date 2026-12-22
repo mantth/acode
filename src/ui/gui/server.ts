@@ -78,7 +78,10 @@ import {
 import { LOCALES, type Locale, normalizeLocale } from "../../i18n/index.js";
 import type { ListedModel } from "../../llm/types.js";
 import { resolvePromptTokenAccounting } from "../../llm/usage.js";
-import { INTERACTIVE_UI_TOOL_NAME } from "../../plugins/interactive-ui/index.js";
+import {
+  INTERACTIVE_UI_TOOL_NAME,
+  loadInteractiveUIHtmlFromFile,
+} from "../../plugins/interactive-ui/index.js";
 import { probeRipgrep } from "../../plugins/ripgrep/index.js";
 import type {
   AgentController,
@@ -1969,7 +1972,12 @@ export class GuiServer {
   }> {
     const baseScratchDir = isSessionRuntime(slot.controller)
       ? getSessionScratchDir(slot.controller.workspace, slot.sessionId)
-      : join(this.getEffectiveRootForController(slot.controller), ".acode", "uploads", slot.sessionId);
+      : join(
+          this.getEffectiveRootForController(slot.controller),
+          ".acode",
+          "uploads",
+          slot.sessionId,
+        );
     const uploadsDir = join(baseScratchDir, "uploads");
     mkdirSync(uploadsDir, { recursive: true });
 
@@ -4329,6 +4337,43 @@ export class GuiServer {
       const response: UserQuestionResponse = parsedAnswer.response;
       this.resolvePendingQuestion(id, response);
       sendJson(res, 200, { ok: true, id, response });
+      return;
+    }
+
+    if (pathname === "/api/interactive-ui/content" && method === "GET") {
+      const targetPath = url.searchParams.get("path")?.trim() ?? "";
+      if (!targetPath) {
+        throw new HttpError(400, "Missing 'path' query parameter");
+      }
+      const sessionId = url.searchParams.get("sessionId");
+      const slot = await this.resolveTargetSlot(sessionId);
+      const root = this.getEffectiveRootForController(slot.controller);
+      const extraRoots: string[] = [];
+      if (isSessionRuntime(slot.controller)) {
+        extraRoots.push(slot.controller.workspace.scratchRootDir);
+        extraRoots.push(slot.controller.getWorkspaceRoot());
+      }
+      try {
+        const loaded = loadInteractiveUIHtmlFromFile(targetPath, {
+          workspaceRoot: root,
+          extraAllowedRoots: extraRoots,
+        });
+        sendJson(res, 200, {
+          html: loaded.html,
+          resolvedPath: loaded.resolvedPath,
+          inlinedAssets: loaded.inlinedAssets,
+          skippedAssets: loaded.skippedAssets,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (/escapes|outside|not allowed/i.test(message)) {
+          throw new HttpError(403, message);
+        }
+        if (/ENOENT|no such file/i.test(message)) {
+          throw new HttpError(404, message);
+        }
+        throw new HttpError(400, message);
+      }
       return;
     }
 

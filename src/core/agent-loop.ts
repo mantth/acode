@@ -869,6 +869,7 @@ export class AgentLoop {
                   batch,
                   turnTimeouts.signal,
                   maxParallelTools,
+                  stepStopReason,
                 );
                 for (let b = 0; b < batchResults.length; b++) {
                   const resultBlock = batchResults[b];
@@ -911,7 +912,11 @@ export class AgentLoop {
             }
 
             totalToolCalls++;
-            const resultBlock = await this.executeSingleTool(tc, turnTimeouts.signal);
+            const resultBlock = await this.executeSingleTool(
+              tc,
+              turnTimeouts.signal,
+              stepStopReason,
+            );
             toolResults.push(resultBlock);
             executedToolCalls++;
             if (resultBlock.isError) failedToolCalls++;
@@ -1285,10 +1290,50 @@ export class AgentLoop {
     return isToolParallelSafe(toolDef);
   }
 
+  private buildMalformedToolArgsError(
+    tc: ToolCallContentBlock,
+    stepStopReason?: StopReason,
+  ): string | null {
+    const args = tc.arguments;
+    const keys = Object.keys(args);
+    if (keys.length !== 1 || typeof args._raw !== "string") {
+      return null;
+    }
+    const rawLen = args._raw.length;
+    if (stepStopReason === "length") {
+      if (tc.name === "render_ui") {
+        return (
+          `Tool call arguments for "render_ui" were truncated because the model response hit the output token limit ` +
+          `(stopReason=length, ${rawLen} raw chars). Do NOT retry with a large inline "html" parameter. ` +
+          `Instead, write the HTML (and optional sibling .css/.js files) incrementally to workspace files using ` +
+          `"write" and "edit" (for example under .acode/ui/), then call render_ui with "file_path".`
+        );
+      }
+      return (
+        `Tool call arguments for "${tc.name}" were truncated because the model response hit the output token limit ` +
+        `(stopReason=length, ${rawLen} raw chars). Break the work into smaller incremental steps (for example, ` +
+        `write a smaller skeleton first and expand with "edit") instead of emitting one oversized tool call.`
+      );
+    }
+
+    if (tc.name === "render_ui") {
+      return (
+        `Tool call arguments for "render_ui" could not be parsed as valid JSON (${rawLen} raw chars; ` +
+        `likely truncated or malformed). For complex UIs, write the HTML/CSS/JS to workspace files using ` +
+        `"write"/"edit" and call render_ui with "file_path" instead of passing large inline html.`
+      );
+    }
+    return (
+      `Tool call arguments for "${tc.name}" could not be parsed as valid JSON (${rawLen} raw chars). ` +
+      `Retry with valid, smaller JSON arguments or split the change into smaller steps.`
+    );
+  }
+
   private async executeToolsConcurrently(
     batch: ToolCallContentBlock[],
     signal: AbortSignal,
     maxConcurrency: number,
+    stepStopReason?: StopReason,
   ): Promise<ToolResultContentBlock[]> {
     const results: ToolResultContentBlock[] = new Array(batch.length);
     const workerCount = Math.min(Math.max(1, maxConcurrency), batch.length);
@@ -1300,7 +1345,7 @@ export class AgentLoop {
         if (idx >= batch.length) return;
         const tc = batch[idx];
         if (!tc) return;
-        results[idx] = await this.executeSingleTool(tc, signal);
+        results[idx] = await this.executeSingleTool(tc, signal, stepStopReason);
       }
     };
 
@@ -1311,10 +1356,11 @@ export class AgentLoop {
   private async executeSingleTool(
     tc: ToolCallContentBlock,
     signal: AbortSignal,
+    stepStopReason?: StopReason,
   ): Promise<ToolResultContentBlock> {
     const startedAt = Date.now();
     try {
-      return await this.executeSingleToolBounded(tc, signal);
+      return await this.executeSingleToolBounded(tc, signal, stepStopReason);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const failed: ToolResultContentBlock = {
@@ -1340,6 +1386,7 @@ export class AgentLoop {
   private async executeSingleToolBounded(
     tc: ToolCallContentBlock,
     signal: AbortSignal,
+    stepStopReason?: StopReason,
   ): Promise<ToolResultContentBlock> {
     const { eventBus, sessionId, workspaceId, toolRegistry } = this.deps;
     const toolDef = toolRegistry.get(tc.name);
@@ -1363,6 +1410,27 @@ export class AgentLoop {
       args: tc.arguments,
       timestamp: new Date().toISOString(),
     });
+
+    const malformedError = this.buildMalformedToolArgsError(tc, stepStopReason);
+    if (malformedError) {
+      const failed: ToolResultContentBlock = {
+        type: "tool_result",
+        toolCallId: tc.id,
+        toolName: tc.name,
+        content: malformedError,
+        isError: true,
+      };
+      eventBus.emit({
+        type: "tool_end",
+        sessionId,
+        toolCallId: tc.id,
+        toolName: tc.name,
+        result: failed,
+        durationMs: Date.now() - startedAt,
+        timestamp: new Date().toISOString(),
+      });
+      return failed;
+    }
 
     let effectiveArgs: Record<string, unknown> = tc.arguments;
     const rawResult = await runToolWithTimeout(
@@ -1480,7 +1548,7 @@ export class AgentLoop {
       content: guarded.content,
       isError: rawResult.isError,
       truncated: guarded.truncated,
-      artifactPath: guarded.artifactPath,
+      artifactPath: guarded.artifactPath ?? rawResult.artifactPath,
     };
 
     if (this.deps.onAfterToolCall) {
