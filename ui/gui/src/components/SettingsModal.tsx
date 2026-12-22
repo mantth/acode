@@ -3,7 +3,7 @@ import { guiApi } from "../api/client";
 import type { GuiSettingsResponse, GuiSettingsScope, Locale } from "../types";
 import { resolveDefaultModelForProvider } from "../utils/provider-default-model";
 import { FlatSelect } from "./FlatSelect";
-import { CloseIcon, EyeIcon, PlusIcon, SaveIcon, TrashIcon } from "./Icons";
+import { CheckIcon, CloseIcon, EyeIcon, PlusIcon, SaveIcon, TrashIcon } from "./Icons";
 
 type SettingsTab =
   | "general"
@@ -1935,34 +1935,59 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                             className={`settings-plugin-card${isEnabled ? " enabled" : ""}`}
                           >
                             <div className="settings-plugin-head">
-                              <label className="settings-check settings-plugin-toggle">
-                                <input
-                                  type="checkbox"
-                                  checked={isEnabled}
-                                  onChange={(e) => togglePlugin(plugin.id, e.target.checked)}
-                                />
+                              <div className="settings-plugin-meta">
                                 <span className="settings-plugin-title">
                                   <strong>{isZh ? plugin.labelZh : plugin.labelEn}</strong>
                                   <code className="settings-plugin-id mono">{plugin.id}</code>
                                 </span>
-                              </label>
-                              <div className="settings-plugin-badges">
-                                {isLoaded && (
-                                  <span className="pill success">{isZh ? "已加载" : "Loaded"}</span>
-                                )}
-                                {rgStatus && (
-                                  <span
-                                    className={`pill mono${rgStatus.available ? " accent" : ""}`}
-                                    title={rgStatus.version ?? "rg not found in PATH"}
-                                  >
-                                    {rgStatus.available
-                                      ? (rgStatus.version ?? "rg ok")
-                                      : isZh
-                                        ? "未检测到 rg"
-                                        : "rg not found"}
-                                  </span>
+                                {(isLoaded || rgStatus) && (
+                                  <div className="settings-plugin-badges">
+                                    {isLoaded && (
+                                      <span className="pill success">
+                                        {isZh ? "已加载" : "Loaded"}
+                                      </span>
+                                    )}
+                                    {rgStatus && (
+                                      <span
+                                        className={`pill mono${rgStatus.available ? " accent" : ""}`}
+                                        title={rgStatus.version ?? "rg not found in PATH"}
+                                      >
+                                        {rgStatus.available
+                                          ? (rgStatus.version ?? "rg ok")
+                                          : isZh
+                                            ? "未检测到 rg"
+                                            : "rg not found"}
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
                               </div>
+                              <label
+                                className="settings-switch"
+                                title={
+                                  isEnabled
+                                    ? isZh
+                                      ? "已启用"
+                                      : "Enabled"
+                                    : isZh
+                                      ? "已停用"
+                                      : "Disabled"
+                                }
+                              >
+                                <input
+                                  type="checkbox"
+                                  role="switch"
+                                  aria-checked={isEnabled}
+                                  aria-label={
+                                    isZh ? `启用 ${plugin.labelZh}` : `Enable ${plugin.labelEn}`
+                                  }
+                                  checked={isEnabled}
+                                  onChange={(e) => togglePlugin(plugin.id, e.target.checked)}
+                                />
+                                <span className="settings-switch-track" aria-hidden="true">
+                                  <span className="settings-switch-thumb" />
+                                </span>
+                              </label>
                             </div>
 
                             <p className="settings-plugin-desc">
@@ -2103,19 +2128,25 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                                       : "Allowed Tool Categories (allowedCategories)"}
                                   </span>
                                   <div className="settings-pill-checks">
-                                    {PTC_TOOL_CATEGORIES.map((cat) => (
-                                      <label
-                                        key={cat}
-                                        className={`settings-pill-check${ptcAllowedCategoriesSet.has(cat) ? " active" : ""}`}
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          checked={ptcAllowedCategoriesSet.has(cat)}
-                                          onChange={(e) => togglePtcCategory(cat, e.target.checked)}
-                                        />
-                                        <span className="mono">{cat}</span>
-                                      </label>
-                                    ))}
+                                    {PTC_TOOL_CATEGORIES.map((cat) => {
+                                      const active = ptcAllowedCategoriesSet.has(cat);
+                                      return (
+                                        <label
+                                          key={cat}
+                                          className={`settings-pill-check${active ? " active" : ""}`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={active}
+                                            onChange={(e) =>
+                                              togglePtcCategory(cat, e.target.checked)
+                                            }
+                                          />
+                                          {active && <CheckIcon size={11} />}
+                                          <span className="mono">{cat}</span>
+                                        </label>
+                                      );
+                                    })}
                                   </div>
                                 </div>
 
@@ -2152,55 +2183,59 @@ export function SettingsModal({ open, locale, onClose, onSaved }: SettingsModalP
                       })}
                     </div>
 
-                    <h4 className="settings-section-title">
-                      {isZh ? "自定义 / 外部插件" : "Custom / External Plugins"}
-                    </h4>
-                    <div className="settings-plugin-custom-add">
-                      <input
-                        type="text"
-                        className="mono"
-                        value={newPluginSpecifier}
-                        placeholder={
-                          isZh
-                            ? "输入本地路径或包名，例如 ./plugins/my-plugin.js"
-                            : "Local path or package specifier, e.g. ./plugins/my-plugin.js"
-                        }
-                        onChange={(e) => setNewPluginSpecifier(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            handleAddCustomPlugin();
+                    <div className="settings-plugin-custom-section">
+                      <h4 className="settings-section-title">
+                        {isZh ? "自定义 / 外部插件" : "Custom / External Plugins"}
+                      </h4>
+                      <div className="settings-plugin-custom-add">
+                        <input
+                          type="text"
+                          className="mono"
+                          value={newPluginSpecifier}
+                          placeholder={
+                            isZh
+                              ? "输入本地路径或包名，例如 ./plugins/my-plugin.js"
+                              : "Local path or package specifier, e.g. ./plugins/my-plugin.js"
                           }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        disabled={!newPluginSpecifier.trim()}
-                        onClick={handleAddCustomPlugin}
-                      >
-                        <PlusIcon size={13} />
-                        <span>{isZh ? "添加" : "Add"}</span>
-                      </button>
-                    </div>
-                    {customPlugins.length > 0 && (
-                      <div className="settings-plugin-custom-list">
-                        {customPlugins.map((spec) => (
-                          <div key={spec} className="settings-plugin-custom-row">
-                            <code className="mono">{spec}</code>
-                            <button
-                              type="button"
-                              className="icon-btn danger"
-                              title={isZh ? "移除插件" : "Remove plugin"}
-                              aria-label={isZh ? "移除插件" : "Remove plugin"}
-                              onClick={() => togglePlugin(spec, false)}
-                            >
-                              <TrashIcon size={13} />
-                            </button>
-                          </div>
-                        ))}
+                          onChange={(e) => setNewPluginSpecifier(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddCustomPlugin();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={!newPluginSpecifier.trim()}
+                          onClick={handleAddCustomPlugin}
+                        >
+                          <PlusIcon size={13} />
+                          <span>{isZh ? "添加" : "Add"}</span>
+                        </button>
                       </div>
-                    )}
+                      {customPlugins.length > 0 && (
+                        <div className="settings-plugin-custom-list">
+                          {customPlugins.map((spec) => (
+                            <div key={spec} className="settings-plugin-custom-row">
+                              <code className="mono" title={spec}>
+                                {spec}
+                              </code>
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                title={isZh ? "移除插件" : "Remove plugin"}
+                                aria-label={isZh ? "移除插件" : "Remove plugin"}
+                                onClick={() => togglePlugin(spec, false)}
+                              >
+                                <TrashIcon size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 

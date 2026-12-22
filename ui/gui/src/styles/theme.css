@@ -5737,51 +5737,66 @@ details.settings-hint[open] > summary {
 .settings-plugin-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .settings-plugin-card {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  border-radius: 10px;
   padding: 12px 14px;
-  background: var(--bg-surface);
+  background: var(--bg-subtle);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  transition: border-color 120ms ease, background 120ms ease;
+  gap: 6px;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+
+.settings-plugin-card:hover {
+  border-color: var(--border-subtle);
 }
 
 .settings-plugin-card.enabled {
-  border-color: var(--border-strong);
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .settings-plugin-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 12px;
 }
 
-.settings-plugin-toggle {
-  margin: 0;
+.settings-plugin-meta {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
 }
 
 .settings-plugin-title {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.settings-plugin-title strong {
+  font-weight: 600;
 }
 
 .settings-plugin-id {
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-code);
-  color: var(--text-secondary);
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
 }
 
 .settings-plugin-badges {
@@ -5791,30 +5806,81 @@ details.settings-hint[open] > summary {
   flex-wrap: wrap;
 }
 
+.settings-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.settings-switch input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition:
+    background 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.settings-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  transition: transform 150ms ease;
+}
+
+.settings-switch input[type="checkbox"]:checked + .settings-switch-track {
+  background: var(--accent);
+}
+
+.settings-switch input[type="checkbox"]:checked + .settings-switch-track .settings-switch-thumb {
+  transform: translateX(14px);
+}
+
+.settings-switch input[type="checkbox"]:focus-visible + .settings-switch-track {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .settings-plugin-desc {
   margin: 0;
   font-size: 12.5px;
   color: var(--text-secondary);
-  line-height: 1.45;
-  padding-left: 24px;
+  line-height: 1.5;
 }
 
 .settings-plugin-subconfig {
-  margin-top: 4px;
-  margin-left: 24px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  margin-top: 6px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .settings-plugin-subconfig-title {
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
 }
 
 .settings-pill-checks {
@@ -5825,29 +5891,58 @@ details.settings-hint[open] > summary {
 }
 
 .settings-pill-check {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   background: var(--bg-subtle);
+  color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
   user-select: none;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.settings-pill-check:hover {
+  background: var(--bg-code);
+  color: var(--text-primary);
 }
 
 .settings-pill-check input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
   margin: 0;
-  width: 13px;
-  height: 13px;
+  pointer-events: none;
+}
+
+.settings-pill-check:has(input[type="checkbox"]:focus-visible) {
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .settings-pill-check.active {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.settings-plugin-custom-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.settings-plugin-custom-section .settings-section-title {
+  margin-top: 0;
 }
 
 .settings-plugin-custom-add {
@@ -5859,6 +5954,32 @@ details.settings-hint[open] > summary {
 .settings-plugin-custom-add input {
   flex: 1;
   min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.settings-plugin-custom-add input:focus {
+  border-color: var(--accent);
+}
+
+.settings-plugin-custom-add .btn-secondary {
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border-color: var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.settings-plugin-custom-add .btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .settings-plugin-custom-list {
@@ -5872,11 +5993,24 @@ details.settings-hint[open] > summary {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  padding: 7px 8px 7px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
   background: var(--bg-subtle);
   font-size: 12.5px;
+  transition: border-color 120ms ease;
+}
+
+.settings-plugin-custom-row:hover {
+  border-color: var(--border-subtle);
+}
+
+.settings-plugin-custom-row code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
 }
 
 /* ---------- Inline Interactive UI Widgets (render_ui) ---------- */
