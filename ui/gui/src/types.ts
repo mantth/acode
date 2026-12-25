@@ -49,6 +49,7 @@ export interface ToolResultContentBlock {
   toolCallId: string;
   toolName: string;
   content: string;
+  images?: ImageContentBlock[];
   isError?: boolean;
   truncated?: boolean;
   artifactPath?: string;

@@ -61,6 +61,8 @@ export interface ToolResultContentBlock {
   toolCallId: string;
   toolName: string;
   content: string;
+  /** Optional inline images returned by the tool (e.g. builtin `read` on local image files). */
+  images?: ImageContentBlock[];
   isError?: boolean;
   truncated?: boolean;
   artifactPath?: string;
@@ -386,6 +388,8 @@ export interface ToolExecutionContext {
 
 export interface ToolExecutionResult {
   content: string;
+  /** Optional inline images returned by the tool so vision-capable models can inspect them directly. */
+  images?: ImageContentBlock[];
   isError?: boolean;
   details?: Record<string, unknown>;
   /** Optional persisted artifact path (for example a self-contained interactive UI HTML snapshot). */

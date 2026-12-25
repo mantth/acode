@@ -23,15 +23,27 @@ import {
 import type { ToolDefinition, ToolExecutionContext } from "../../core/types.js";
 import { inspectScopedPath, resolveScopedPath } from "../../core/workspace.js";
 import { applyTextEdit } from "./edit-match.js";
+import { tryReadInlineImage } from "./image-read.js";
 
 const ReadParams = z.object({
   path: z
     .string()
     .describe(
-      "File path relative to workspace root, session scratch artifact path, or an external path (requires explicit user approval)",
+      "File path relative to workspace root, session scratch artifact path, or an external path (requires explicit user approval). Supports both text files and local raster images (PNG, JPEG, GIF, WebP).",
     ),
-  offset: z.number().int().min(1).optional().describe("1-based starting line number"),
-  limit: z.number().int().min(1).max(2000).optional().describe("Maximum number of lines to read"),
+  offset: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe("1-based starting line number (text files only)"),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(2000)
+    .optional()
+    .describe("Maximum number of lines to read (text files only)"),
 });
 
 const WriteParams = z.object({
@@ -197,7 +209,7 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
   const readTool: ToolDefinition<typeof ReadParams> = {
     name: "read",
     description:
-      "Read a text file with line numbers. Supports offset (1-based) and limit for reading slices of large files, scratch artifacts, or external files (with explicit approval).",
+      "Read a text file with line numbers or inspect a local image file (PNG, JPEG, GIF, WebP) inline. Supports offset (1-based) and limit for reading slices of large text files, scratch artifacts, or external files (with explicit approval).",
     category: "read",
     group: "filesystem",
     parallelSafe: true,
@@ -205,6 +217,16 @@ export function createBuiltinTools(options: BuiltinToolsOptions = {}): ToolDefin
     async execute(rawArgs, ctx) {
       const args = rawArgs as z.infer<typeof ReadParams>;
       const filePath = resolveToolPath(args.path, ctx, [ctx.scratchDir]);
+      const imageOutcome = tryReadInlineImage(filePath, args.path);
+      if (imageOutcome.kind === "error") {
+        return { content: imageOutcome.message, isError: true };
+      }
+      if (imageOutcome.kind === "image") {
+        return {
+          content: imageOutcome.summary,
+          images: [imageOutcome.image],
+        };
+      }
       const raw = readFileSync(filePath, "utf8");
       const lines = raw.split("\n");
       const start = Math.max(1, args.offset ?? 1);

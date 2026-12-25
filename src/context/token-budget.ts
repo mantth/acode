@@ -20,11 +20,15 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(asciiChars / 4 + nonAsciiChars / 1.5);
 }
 
+const ESTIMATED_TOKENS_PER_IMAGE = 1_200;
+
 export function estimateMessageTokens(message: AgentMessage): number {
   let tokens = 6; // role + framing overhead
   for (const block of message.content) {
     if (block.type === "text") {
       tokens += estimateTextTokens(block.text);
+    } else if (block.type === "image") {
+      tokens += ESTIMATED_TOKENS_PER_IMAGE;
     } else if (block.type === "thinking") {
       tokens += estimateTextTokens(block.thinking);
     } else if (block.type === "tool_call") {
@@ -32,6 +36,9 @@ export function estimateMessageTokens(message: AgentMessage): number {
         estimateTextTokens(block.name) + estimateTextTokens(JSON.stringify(block.arguments)) + 8;
     } else if (block.type === "tool_result") {
       tokens += estimateTextTokens(block.toolName) + estimateTextTokens(block.content) + 6;
+      if (block.images && block.images.length > 0) {
+        tokens += block.images.length * ESTIMATED_TOKENS_PER_IMAGE;
+      }
     }
   }
   return tokens;

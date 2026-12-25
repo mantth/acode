@@ -1167,7 +1167,15 @@ export class AgentLoop {
     const max = this.deps.maxRepeatedToolResults ?? 2;
     if (max <= 0) return false;
     const key = stableCallFingerprint(call.name, call.arguments);
-    const resultHash = stableSerialize(result.content);
+    const imageFingerprint = result.images?.map(
+      (img) =>
+        `${img.mediaType}:${img.data.length}:${img.data.slice(0, 32)}:${img.data.slice(-32)}`,
+    );
+    const resultHash = stableSerialize(
+      imageFingerprint && imageFingerprint.length > 0
+        ? { content: result.content, images: imageFingerprint }
+        : result.content,
+    );
     const previous = history.get(key);
     if (previous?.resultHash === resultHash) {
       previous.count++;
@@ -1547,6 +1555,7 @@ export class AgentLoop {
       toolCallId: tc.id,
       toolName: tc.name,
       content: guarded.content,
+      ...(rawResult.images && rawResult.images.length > 0 ? { images: rawResult.images } : {}),
       isError: rawResult.isError,
       truncated: guarded.truncated,
       artifactPath: guarded.artifactPath ?? rawResult.artifactPath,

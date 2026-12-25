@@ -109,12 +109,28 @@ function convertMessagesToAnthropic(
     if (msg.role === "tool") {
       const toolResultBlocks = msg.content
         .filter((b) => b.type === "tool_result")
-        .map((b) => ({
-          type: "tool_result",
-          tool_use_id: b.toolCallId,
-          content: b.content,
-          ...(b.isError ? { is_error: true } : {}),
-        }));
+        .map((b) => {
+          const content: string | Array<Record<string, unknown>> =
+            b.images && b.images.length > 0
+              ? [
+                  ...(b.content ? [{ type: "text", text: b.content }] : []),
+                  ...b.images.map((img) => ({
+                    type: "image",
+                    source: {
+                      type: "base64",
+                      media_type: img.mediaType,
+                      data: img.data,
+                    },
+                  })),
+                ]
+              : b.content;
+          return {
+            type: "tool_result",
+            tool_use_id: b.toolCallId,
+            content,
+            ...(b.isError ? { is_error: true } : {}),
+          };
+        });
       if (toolResultBlocks.length > 0) {
         // Merge consecutive user/tool_result turns as required by Anthropic API
         const prev = out[out.length - 1];

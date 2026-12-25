@@ -129,6 +129,12 @@ function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
     }
 
     if (msg.role === "tool") {
+      const toolImages: Array<{
+        toolName: string;
+        mediaType: string;
+        data: string;
+        filename?: string;
+      }> = [];
       for (const block of msg.content) {
         if (block.type === "tool_result") {
           out.push({
@@ -137,7 +143,34 @@ function convertMessagesToOpenAI(request: LLMRequest): OpenAIChatMessage[] {
             name: block.toolName,
             content: block.content,
           });
+          if (block.images && block.images.length > 0) {
+            for (const img of block.images) {
+              toolImages.push({
+                toolName: block.toolName,
+                mediaType: img.mediaType,
+                data: img.data,
+                filename: img.filename,
+              });
+            }
+          }
         }
+      }
+      if (toolImages.length > 0) {
+        const first = toolImages[0];
+        const parts: Array<Record<string, unknown>> = [
+          {
+            type: "text",
+            text:
+              toolImages.length === 1 && first
+                ? `[Inline image returned by tool "${first.toolName}"${first.filename ? `: ${first.filename}` : ""}]`
+                : `[${toolImages.length} inline images returned by preceding tool calls]`,
+          },
+          ...toolImages.map((img) => ({
+            type: "image_url",
+            image_url: { url: `data:${img.mediaType};base64,${img.data}` },
+          })),
+        ];
+        out.push({ role: "user", content: parts });
       }
     }
   }

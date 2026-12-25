@@ -235,18 +235,28 @@ function microPruneOldToolResults(
     if (msg.role !== "tool") return msg;
     let changed = false;
     const content = msg.content.map((block) => {
-      if (block.type === "tool_result" && block.content.length > maxOldToolChars) {
-        changed = true;
+      if (block.type !== "tool_result") return block;
+      const hasImages = Boolean(block.images && block.images.length > 0);
+      const needsTextPrune = block.content.length > maxOldToolChars;
+      if (!hasImages && !needsTextPrune) return block;
+      changed = true;
+      let nextContent = block.content;
+      if (needsTextPrune) {
         const suffix = block.artifactPath
           ? `\n[Earlier tool output pruned; full output at ${block.artifactPath}]`
           : `\n[Earlier tool output pruned (${block.content.length} chars) to save context]`;
-        return {
-          ...block,
-          content: `${block.content.slice(0, maxOldToolChars)}${suffix}`,
-          truncated: true,
-        };
+        nextContent = `${block.content.slice(0, maxOldToolChars)}${suffix}`;
       }
-      return block;
+      if (hasImages) {
+        const imageCount = block.images?.length ?? 0;
+        nextContent += `\n[Earlier ${imageCount} inline image(s) pruned to save context; re-read the file if visual inspection is needed again.]`;
+      }
+      const { images: _prunedImages, ...rest } = block;
+      return {
+        ...rest,
+        content: nextContent,
+        truncated: true,
+      };
     });
     return changed ? { ...msg, content } : msg;
   });

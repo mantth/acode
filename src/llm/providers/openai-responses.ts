@@ -37,7 +37,7 @@ type ResponsesInputItem =
   | {
       type: "function_call_output";
       call_id: string;
-      output: string;
+      output: string | ResponsesContentPart[];
     };
 
 function convertMessagesToResponsesInput(
@@ -113,10 +113,20 @@ function convertMessagesToResponsesInput(
     if (msg.role === "tool") {
       for (const block of msg.content) {
         if (block.type === "tool_result") {
+          const output: string | ResponsesContentPart[] =
+            block.images && block.images.length > 0
+              ? [
+                  ...(block.content ? [{ type: "input_text" as const, text: block.content }] : []),
+                  ...block.images.map((img) => ({
+                    type: "input_image" as const,
+                    image_url: `data:${img.mediaType};base64,${img.data}`,
+                  })),
+                ]
+              : block.content;
           items.push({
             type: "function_call_output",
             call_id: block.toolCallId,
-            output: block.content,
+            output,
           });
         }
       }

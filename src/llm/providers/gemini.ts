@@ -85,17 +85,22 @@ function convertMessagesToGemini(
     }
 
     if (msg.role === "tool") {
-      const parts: GeminiPart[] = msg.content
-        .filter((b) => b.type === "tool_result")
-        .map((b) => ({
-          functionResponse: {
-            name: b.toolName,
-            response: {
-              output: b.content,
-              isError: Boolean(b.isError),
-            },
+      const toolResultBlocks = msg.content.filter((b) => b.type === "tool_result");
+      const parts: GeminiPart[] = toolResultBlocks.map((b) => ({
+        functionResponse: {
+          name: b.toolName,
+          response: {
+            output: b.content,
+            isError: Boolean(b.isError),
           },
-        }));
+        },
+      }));
+      for (const b of toolResultBlocks) {
+        if (!b.images || b.images.length === 0) continue;
+        for (const img of b.images) {
+          parts.push({ inlineData: { mimeType: img.mediaType, data: img.data } });
+        }
+      }
       if (parts.length > 0) contents.push({ role: "user", parts });
     }
   }

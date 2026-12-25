@@ -48,11 +48,17 @@ function serializeMessagesForSummary(messages: AgentMessage[]): string {
     for (const block of msg.content) {
       if (block.type === "text" && block.text.trim()) {
         parts.push(block.text.trim());
+      } else if (block.type === "image") {
+        parts.push(`[image${block.filename ? `: ${block.filename}` : ""} (${block.mediaType})]`);
       } else if (block.type === "tool_call") {
         parts.push(`[call ${block.name}(${JSON.stringify(block.arguments).slice(0, 300)})]`);
       } else if (block.type === "tool_result") {
+        const imageNote =
+          block.images && block.images.length > 0
+            ? ` [+${block.images.length} inline image(s)]`
+            : "";
         parts.push(
-          `[result ${block.toolName}${block.isError ? " ERROR" : ""}]: ${block.content.slice(0, 600)}`,
+          `[result ${block.toolName}${block.isError ? " ERROR" : ""}${imageNote}]: ${block.content.slice(0, 600)}`,
         );
       }
     }
