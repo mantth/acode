@@ -1548,6 +1548,7 @@ export class AgentLoop {
       scratchDir: this.deps.scratchDir,
       toolCallId: tc.id,
       toolName: tc.name,
+      persistArtifact: tc.name !== "read",
     });
 
     let finalBlock: ToolResultContentBlock = {

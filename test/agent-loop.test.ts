@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -289,6 +289,77 @@ describe("AgentLoop (pi-style two-layer loop)", () => {
         expect(readFileSync(block.artifactPath, "utf8")).toBe(bigText);
       }
     }
+  });
+
+  it("truncates oversized read tool output without writing a duplicate scratch artifact", async () => {
+    const dir = makeTempDir();
+    const scratchDir = join(dir, "scratch");
+    const eventBus = new AgentEventBus();
+    const toolRegistry = new ToolRegistry();
+    const bigText = Array.from({ length: 200 }, (_, i) => `${i + 1}: line ${i + 1} content`).join(
+      "\n",
+    );
+
+    toolRegistry.register({
+      name: "read",
+      description: "mock read tool",
+      category: "read",
+      parameters: z.object({ path: z.string() }),
+      async execute() {
+        return { content: bigText };
+      },
+    });
+
+    const provider = createScriptedProvider([
+      () => [
+        {
+          type: "tool_call_complete",
+          id: "call_read_big",
+          name: "read",
+          arguments: { path: "big.txt" },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      () => [
+        { type: "text_delta", delta: "Will narrow offset/limit." },
+        { type: "done", stopReason: "stop" },
+      ],
+    ]);
+
+    const history: AgentMessage[] = [];
+    const loop = new AgentLoop({
+      sessionId: "s-read-trunc",
+      workspaceId: "ws-read-trunc",
+      workspaceRoot: dir,
+      scratchDir,
+      toolOutputMaxBytes: 1000,
+      toolOutputMaxLines: 40,
+      eventBus,
+      toolRegistry,
+      getProvider: () => ({ provider, providerName: "scripted", model: "mock-1" }),
+      buildLLMRequest: async (signal) => ({
+        model: "mock-1",
+        messages: [...history],
+        tools: toolRegistry.toLLMSchemas(),
+        signal,
+      }),
+      onPersistMessage: (msg) => {
+        history.push(msg);
+      },
+    });
+
+    await loop.run("Read big.txt");
+
+    const toolMsg = history.find((m) => m.role === "tool");
+    const block = toolMsg?.content[0];
+    expect(block?.type).toBe("tool_result");
+    if (block?.type === "tool_result") {
+      expect(block.truncated).toBe(true);
+      expect(block.artifactPath).toBeUndefined();
+      expect(block.content).toContain("narrower offset/limit");
+      expect(block.content).not.toContain("Full output saved to:");
+    }
+    expect(existsSync(scratchDir)).toBe(false);
   });
 
   it("supports unlimited maxInnerSteps (0) and enforces maxToolCallsPerTurn with valid tool_result pairing", async () => {
